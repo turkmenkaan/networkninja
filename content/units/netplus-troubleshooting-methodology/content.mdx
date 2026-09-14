@@ -1,0 +1,86 @@
+# The Troubleshooting Methodology
+
+Troubleshooting is the largest domain on the Network+ exam, and it is the one skill that separates someone who has memorized a protocol from someone you would hand a pager to. It is also the most commonly faked. The fake version is a pile of commands run in a hurry until something changes. It works often enough to feel like competence and fails exactly when the problem is interesting.
+
+The real version is boring and repeatable, which is the whole point. Seven steps, in this order.
+
+<StateMachine
+  eyebrow="The seven steps"
+  states={[
+    { id: "identify", label: "Identify the problem", row: 0, note: "gather info, duplicate it, split multiple problems apart" },
+    { id: "theory", label: "Establish a theory", row: 1, note: "one testable cause, questioning the obvious first" },
+    { id: "test", label: "Test the theory", row: 2, note: "one probe that can prove you wrong" },
+    { id: "retheory", label: "New theory or escalate", row: 2, lane: 1, note: "wrong theory is normal, not failure" },
+    { id: "plan", label: "Plan of action", row: 3, note: "what you will change, the blast radius, how to undo it" },
+    { id: "implement", label: "Implement the fix", row: 4, note: "one change at a time" },
+    { id: "verify", label: "Verify full function", row: 5, highlight: true, note: "the user's original task, not just your ping" },
+    { id: "document", label: "Document findings", row: 6, note: "cause, fix, and outcome, written down" },
+  ]}
+  transitions={[
+    { from: "identify", to: "theory" },
+    { from: "theory", to: "test" },
+    { from: "test", to: "retheory", label: "theory disproved" },
+    { from: "retheory", to: "plan", label: "or escalate" },
+    { from: "test", to: "plan", label: "theory confirmed" },
+    { from: "plan", to: "implement" },
+    { from: "implement", to: "verify" },
+    { from: "verify", to: "document" },
+  ]}
+  caption={<>Expect to take the loop back out to a new theory at least once; that is the normal path. What the method forbids is jumping from a symptom straight to a change.</>}
+/>
+
+## Step 1: Identify the problem
+
+This step is longer than it looks, and it is where most incidents are actually won or lost. Three things happen here.
+
+**Gather information.** Not "the internet is down" but what were you doing, what exactly did you see, when did it start, has it ever worked, and what changed. That last question is the highest-yield one in the whole discipline. Networks rarely break spontaneously; somebody deployed, patched, unplugged, or "cleaned up" something.
+
+**Duplicate the problem, if you can.** A fault you can reproduce on demand is a fault you can test a theory against. A fault you cannot reproduce is a rumor, and you need to find its trigger before anything else. If you cannot reproduce it, at least establish its shape: only that user, only that building, only large files, only at 9am.
+
+**Separate multiple problems.** "Nobody can print and the VPN is slow" is very often two unrelated tickets that arrived together, and trying to find one root cause for both will send you somewhere false. Split them, then work the one with the widest impact first.
+
+## Step 2: Establish a theory of probable cause
+
+A theory is a specific, testable statement: "h2's default gateway is wrong", not "something is up with the network". If you cannot say how you would prove it wrong, it is not a theory yet.
+
+Question the obvious first. Is it plugged in, is the interface up, does it have an address, is the address the one you expect. Experienced engineers do not skip these because they are beneath them; they check them because they are cheap and because they are the answer surprisingly often.
+
+## Step 3: Test the theory
+
+Run the smallest probe that can disprove your theory. `ping` the gateway. Read the interface state. Check the route table. Look at one log.
+
+If the test confirms the theory, continue. If it disproves it, you have not failed; you have eliminated a branch and learned something. Form the next theory. If you are out of theories, or the fix is above your authority, or it belongs to a team that owns that system, **escalate**. Escalation is a step in the method, not an admission of defeat. What is unprofessional is sitting on an outage for three hours to avoid making a phone call.
+
+## Step 4: Establish a plan of action
+
+Before you type the change, decide three things: exactly what you are going to change, what else that change could affect, and how you would put it back. On a lab host that takes two seconds. On a production core switch at 2pm it takes a change ticket and a window, because the honest answer to "what else could this affect" is sometimes "everyone".
+
+## Step 5: Implement the solution
+
+One change at a time, then re-test. Changing five things at once and finding that it works leaves you with no idea which one mattered and four unreviewed changes still in place. This is also where "or escalate to a third party" lives officially: if the fix belongs to your ISP or a vendor, implementing the solution means opening that case with the evidence you have already collected.
+
+## Step 6: Verify full system functionality
+
+Your ping succeeding is not the goal. The user being able to do their job is the goal. Go back to the thing in step 1 and confirm *that* works now, ideally with the person who reported it. Then check the neighborhood: did your fix break anything else? A firewall rule that restores the app tier and also exposes a database has not been verified, it has been half done.
+
+This is also where preventive measures go. If a duplicate address caused the outage, the fix is the address, and the preventive measure is the reservation or the documentation that stops it recurring next quarter.
+
+## Step 7: Document findings, actions, and outcomes
+
+Write down the symptom, the root cause, what you changed, and how you proved it fixed. Future you will read this at 3am. So will the person who inherits the network. A fault that is documented once is a five-minute fix forever; a fault that is not gets rediscovered from scratch every time.
+
+## Choosing a direction: three strategies
+
+The seven steps tell you *how* to work. The OSI model tells you *where* to start.
+
+**Bottom-up** starts at layer 1 and climbs: link, addressing, gateway, names, application. Use it when the symptom is broad or physical, when a whole site or a whole host is dark, or when the network is new and has never worked. It is also the right default when you know nothing, because the checks at the bottom are the fastest and the most often guilty.
+
+**Top-down** starts at the application and works down. Use it when one application is broken and everything else on the same machine is fine. If email works and the browser does not, spending your first ten minutes on cables is wasted.
+
+**Divide and conquer** starts in the middle, usually at layer 3, and lets the first result pick a direction. Ping the default gateway: if that fails, everything below you is suspect and you go down. If it succeeds, layers 1 through 3 on your segment are healthy and you go up. This is what experienced engineers actually do most of the time, because one well-chosen probe eliminates half the stack.
+
+The strategies are not rival religions. Pick the one that halves the search space fastest given what you already know, and switch when the evidence points elsewhere.
+
+## What's next
+
+Enough theory. Time to learn the tools you will run these tests with. `netplus-toolbox-tour` boots a small, healthy, already-working network and walks you through reading it: addressing, routes, the ARP cache, reachability, the path, listening sockets, names, and one live capture. Learn to read healthy, and broken becomes obvious.

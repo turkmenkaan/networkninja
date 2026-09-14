@@ -1,0 +1,12 @@
+id: netplus-ipv6-and-dual-stack
+type: lesson
+title: "IPv6 and Dual Stack"
+summary: "Hex notation and zero compression, the three scopes you will actually meet, why every subnet is a /64, how SLAAC replaces DHCP, and the three ways IPv6 coexists with IPv4."
+path: network-plus-labs
+module: addressing
+difficulty: beginner
+estimated_minutes: 14
+prerequisites: [netplus-ipv4-addressing-and-subnetting]
+tags: [network-plus, addressing, ipv6, slaac, dual-stack]
+status: published
+version: 1

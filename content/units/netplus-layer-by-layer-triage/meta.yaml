@@ -1,0 +1,21 @@
+id: netplus-layer-by-layer-triage
+type: lab
+title: "Layer-by-Layer Triage"
+summary: "One host on a three-segment network cannot reach anything. You get symptoms, not steps. Climb the ladder from the bottom and stop the moment you find it."
+path: network-plus-labs
+module: foundations
+difficulty: beginner
+estimated_minutes: 30
+prerequisites: [netplus-toolbox-tour]
+tags: [network-plus, lab, broken, troubleshooting, methodology]
+mode: broken
+
+# Ignored in Tier 1; consumed by the Tier 2 runner for scheduling/sizing.
+runtime:
+  nodes: 4
+  est_ram_mb: 512
+  images: [alpine]
+  est_boot_seconds: 30
+
+status: published
+version: 1

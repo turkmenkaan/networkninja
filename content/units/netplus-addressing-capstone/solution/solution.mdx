@@ -1,0 +1,128 @@
+# Solution: Addressing Capstone
+
+## The reference plan
+
+Requirements sorted largest first, allocated from the start of `10.0.4.0/24`.
+
+| Order | Department | Devices + gateway | Prefix | Subnet | Mask | Network | Broadcast | Usable range | Gateway | Host |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | Front Office | 100 + 1 = 101 | /25 | `10.0.4.0/25` | 255.255.255.128 | 10.0.4.0 | 10.0.4.127 | .1 to .126 | **10.0.4.1** | **10.0.4.126** |
+| 2 | Warehouse | 50 + 1 = 51 | /26 | `10.0.4.128/26` | 255.255.255.192 | 10.0.4.128 | 10.0.4.191 | .129 to .190 | **10.0.4.129** | **10.0.4.190** |
+| 3 | Lab Bench | 20 + 1 = 21 | /27 | `10.0.4.192/27` | 255.255.255.224 | 10.0.4.192 | 10.0.4.223 | .193 to .222 | **10.0.4.193** | **10.0.4.222** |
+| 4 | Kiosks | 4 + 1 = 5 | /29 | `10.0.4.224/29` | 255.255.255.248 | 10.0.4.224 | 10.0.4.231 | .225 to .230 | **10.0.4.225** | **10.0.4.230** |
+
+Left free: **`10.0.4.232/29`** and **`10.0.4.240/28`**, which is 24 addresses in two contiguous pieces at the top of the range. That is what the brief asked for, and it is what allocating in descending size order buys you.
+
+Completed configs: `solution/r1/boot.sh` and `solution/h1..h4/boot.sh`.
+
+## How each prefix was chosen
+
+The only question, four times: what is the smallest prefix whose usable count covers devices plus one for the gateway.
+
+| Department | Needs | /30 | /29 | /28 | /27 | /26 | /25 | Winner |
+|---|---|---|---|---|---|---|---|---|
+| Front Office | 101 | 2 | 6 | 14 | 30 | 62 | **126** | /25 |
+| Warehouse | 51 | 2 | 6 | 14 | 30 | **62** | 126 | /26 |
+| Lab Bench | 21 | 2 | 6 | 14 | **30** | 62 | 126 | /27 |
+| Kiosks | 5 | 2 | **6** | 14 | 30 | 62 | 126 | /29 |
+
+Two places this goes wrong.
+
+**Front Office.** 100 devices makes a /26 look tempting if you forget the gateway, and 62 usable addresses is nowhere near 100 anyway. But a /25's 126 usable against 101 needed feels wasteful, and it is: half the /24 for one department. It is still correct, because the next size down cannot hold it. Right-sizing means smallest that fits, not smallest that feels proportionate.
+
+**Kiosks.** Four devices sounds like a /30, and a /30 is the classic "just two addresses" subnet. But four kiosks plus a gateway is five, and a /30 offers two. The answer is a /29 with six. This is the same trap as the Guest segment in the guided lab, dressed differently.
+
+## The boundaries
+
+Each subnet must begin on a multiple of its own block size:
+
+- `/25`, block size 128: starts at 0. Valid (0 is a multiple of 128).
+- `/26`, block size 64: starts at 128. Valid.
+- `/27`, block size 32: starts at 192. Valid.
+- `/29`, block size 8: starts at 224. Valid.
+
+And they tile without overlap: 128 + 64 + 32 + 8 = 232 addresses used, leaving 24, exactly the two free blocks listed above.
+
+If you allocated in a different order, say Kiosks first, you would have put a /29 at `10.0.4.0` and then had nowhere legal to start a /25, because the next multiple of 128 is 128 and the /25 would no longer fit above it. That is why largest-first is a rule and not a preference.
+
+## The commands
+
+Gateways on the router, first usable address of each subnet, each with its own prefix length:
+
+```bash
+docker exec -it clab-netplus-addressing-capstone-r1 ip addr add 10.0.4.1/25 dev eth1
+docker exec -it clab-netplus-addressing-capstone-r1 ip addr add 10.0.4.129/26 dev eth2
+docker exec -it clab-netplus-addressing-capstone-r1 ip addr add 10.0.4.193/27 dev eth3
+docker exec -it clab-netplus-addressing-capstone-r1 ip addr add 10.0.4.225/29 dev eth4
+```
+
+Hosts, last usable address plus a default route to their own gateway:
+
+```bash
+docker exec -it clab-netplus-addressing-capstone-h1 ip addr add 10.0.4.126/25 dev eth1
+docker exec -it clab-netplus-addressing-capstone-h1 ip route add default via 10.0.4.1
+
+docker exec -it clab-netplus-addressing-capstone-h2 ip addr add 10.0.4.190/26 dev eth1
+docker exec -it clab-netplus-addressing-capstone-h2 ip route add default via 10.0.4.129
+
+docker exec -it clab-netplus-addressing-capstone-h3 ip addr add 10.0.4.222/27 dev eth1
+docker exec -it clab-netplus-addressing-capstone-h3 ip route add default via 10.0.4.193
+
+docker exec -it clab-netplus-addressing-capstone-h4 ip addr add 10.0.4.230/29 dev eth1
+docker exec -it clab-netplus-addressing-capstone-h4 ip route add default via 10.0.4.225
+```
+
+## Why it works
+
+No routing protocol is involved. Each address and mask creates one **connected route** on the device that holds it. r1 has an interface inside all four subnets, so it holds all four connected routes, and `net.ipv4.ip_forward=1` lets it move packets between them. Each host has one connected route for its own segment and one default route for everything else. Longest prefix match does the rest.
+
+The check that proves the prefixes are right is not `ip addr`:
+
+```bash
+docker exec -it clab-netplus-addressing-capstone-h4 ip route get 10.0.4.126
+```
+
+```
+10.0.4.126 via 10.0.4.225 dev eth1 src 10.0.4.230
+```
+
+`via 10.0.4.225` means h4 correctly concluded that the Front Office host is off-segment and handed the packet to its gateway. An answer without `via` would mean a prefix wide enough to swallow another department, which is the fault the previous lab was built around.
+
+## Verifying fully
+
+Full reachability means every pair, in both directions. The quick version, from each host to the other three:
+
+```bash
+for t in 10.0.4.126 10.0.4.190 10.0.4.222 10.0.4.230; do
+  docker exec -it clab-netplus-addressing-capstone-h1 ping -c 2 -W 2 $t
+done
+```
+
+Then the negative test, which matters just as much:
+
+```bash
+docker exec -it clab-netplus-addressing-capstone-h1 ping -c 2 -W 2 10.0.4.250
+```
+
+That must fail. `10.0.4.250` lives in the free space at the top of the range. If it answers, some subnet is wider than the plan allows and the segmentation you were asked to build does not exist.
+
+## The objectives
+
+Every assertion is schema-derived and **TO-CONFIRM** (see `tasks.yaml`):
+
+1. `front-office-host-addressed`: h1 equals `10.0.4.126/25`.
+2. `warehouse-host-addressed`: h2 equals `10.0.4.190/26`.
+3. `lab-bench-host-addressed`: h3 equals `10.0.4.222/27`.
+4. `kiosk-host-addressed`: h4 equals `10.0.4.230/29`.
+5. `gateways-match-plan`: r1's eth1 to eth4 equal `10.0.4.1/25`, `10.0.4.129/26`, `10.0.4.193/27`, `10.0.4.225/29`.
+6. `largest-reaches-smallest`: h1 to 10.0.4.230 is `reachable`.
+7. `smallest-reaches-largest`: h4 to 10.0.4.126 is `reachable`.
+8. `lab-bench-reaches-warehouse`: h3 to 10.0.4.190 is `reachable`.
+9. `free-space-stays-unreachable`: h1 to 10.0.4.250 is `unreachable`.
+10. `mgmt-path-not-used`: h1 has no default route out of eth0.
+
+The address checks join **every** IPv4 address on the interface and compare with `equals`, so a leftover address from an earlier attempt fails rather than hiding behind the correct one. Clean up with `ip addr del` or `ip addr flush dev eth1`.
+
+## Honesty note
+
+This lab has **not yet been deployed**. Every output above is illustrative, derived from documented iproute2 behaviour rather than observed on a live run, and is flagged **TO-CONFIRM**. In particular, objective 5 assumes `ip -4 -j addr show` lists interfaces in eth1 to eth4 order and that the packaged jq supports the `test()` regex filter; if either turns out otherwise, split it into four per-interface checks. See the TO-CONFIRM blocks in `topology.clab.yml` and `tasks.yaml`.

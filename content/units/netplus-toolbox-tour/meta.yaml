@@ -1,0 +1,21 @@
+id: netplus-toolbox-tour
+type: lab
+title: "A Guided Tour of the Toolbox"
+summary: "A healthy three-host, one-router network boots already working. Read it end to end: addressing, routes, neighbors, reachability, the path, sockets, names, and one HTTP request under a capture."
+path: network-plus-labs
+module: foundations
+difficulty: beginner
+estimated_minutes: 25
+prerequisites: [netplus-troubleshooting-methodology, lab-environment-setup]
+tags: [network-plus, lab, observation, tools, tcpdump]
+mode: guided
+
+# Ignored in Tier 1; consumed by the Tier 2 runner for scheduling/sizing.
+runtime:
+  nodes: 4
+  est_ram_mb: 512
+  images: [alpine]
+  est_boot_seconds: 30
+
+status: published
+version: 1

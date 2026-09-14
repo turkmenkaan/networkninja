@@ -1,0 +1,104 @@
+# Solution: Build an Addressing Plan
+
+## The plan
+
+Four requirements, sorted largest first, carved out of `10.0.0.0/24`.
+
+| Order | Department | Devices + gateway | Prefix | Subnet | Mask | Network | Broadcast | Usable range | Gateway | Lab host |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | Sales | 60 + 1 = 61 | /26 | `10.0.0.0/26` | 255.255.255.192 | 10.0.0.0 | 10.0.0.63 | .1 to .62 | **10.0.0.1** | **10.0.0.62** |
+| 2 | Engineering | 28 + 1 = 29 | /27 | `10.0.0.64/27` | 255.255.255.224 | 10.0.0.64 | 10.0.0.95 | .65 to .94 | **10.0.0.65** | **10.0.0.94** |
+| 3 | Ops | 12 + 1 = 13 | /28 | `10.0.0.96/28` | 255.255.255.240 | 10.0.0.96 | 10.0.0.111 | .97 to .110 | **10.0.0.97** | **10.0.0.110** |
+| 4 | Guest | 5 + 1 = 6 | /29 | `10.0.0.112/29` | 255.255.255.248 | 10.0.0.112 | 10.0.0.119 | .113 to .118 | **10.0.0.113** | **10.0.0.118** |
+
+Left free for next year: `10.0.0.120/29` and `10.0.0.128/25`. Note that the larger free block is a clean, contiguous half of the original /24, which is exactly what allocating largest-first buys you.
+
+The completed configs are in `solution/r1/boot.sh` and `solution/h1..h4/boot.sh`.
+
+## How each prefix was chosen
+
+The only question is "what is the smallest prefix whose usable count covers devices plus one".
+
+| Prefix | Addresses | Usable | Covers |
+|---|---|---|---|
+| /26 | 64 | 62 | Sales, 61 needed, 1 spare |
+| /27 | 32 | 30 | Engineering, 29 needed, 1 spare |
+| /28 | 16 | 14 | Ops, 13 needed, 1 spare |
+| /29 | 8 | 6 | Guest, 6 needed, 0 spare |
+
+Guest is the instructive one: **exactly** enough. Five devices and a gateway need six usable addresses, and a /29 provides six. One more guest device and this segment needs a /28. If you gave Guest a /30, that was the right instinct (smallest possible) applied to the wrong number, because a /30's 2 usable addresses cover the gateway and one device only.
+
+And each subnet begins on a multiple of its own block size: 0 is a multiple of 64, 64 is a multiple of 32, 96 is a multiple of 16, 112 is a multiple of 8. If yours did not, that is where an overlap crept in.
+
+## The commands
+
+On r1, the first usable address of each subnet:
+
+```bash
+docker exec -it clab-netplus-build-an-addressing-plan-r1 ip addr add 10.0.0.1/26 dev eth1
+docker exec -it clab-netplus-build-an-addressing-plan-r1 ip addr add 10.0.0.65/27 dev eth2
+docker exec -it clab-netplus-build-an-addressing-plan-r1 ip addr add 10.0.0.97/28 dev eth3
+docker exec -it clab-netplus-build-an-addressing-plan-r1 ip addr add 10.0.0.113/29 dev eth4
+```
+
+On each host, the last usable address plus a default route to its own gateway:
+
+```bash
+docker exec -it clab-netplus-build-an-addressing-plan-h1 ip addr add 10.0.0.62/26 dev eth1
+docker exec -it clab-netplus-build-an-addressing-plan-h1 ip route add default via 10.0.0.1
+
+docker exec -it clab-netplus-build-an-addressing-plan-h2 ip addr add 10.0.0.94/27 dev eth1
+docker exec -it clab-netplus-build-an-addressing-plan-h2 ip route add default via 10.0.0.65
+
+docker exec -it clab-netplus-build-an-addressing-plan-h3 ip addr add 10.0.0.110/28 dev eth1
+docker exec -it clab-netplus-build-an-addressing-plan-h3 ip route add default via 10.0.0.97
+
+docker exec -it clab-netplus-build-an-addressing-plan-h4 ip addr add 10.0.0.118/29 dev eth1
+docker exec -it clab-netplus-build-an-addressing-plan-h4 ip route add default via 10.0.0.113
+```
+
+## Why it works
+
+Each host's address and mask produce a **connected route** covering only its own segment, so every other segment fails the longest-prefix match and falls through to the default route. r1 has an interface inside all four subnets, so all four connected routes exist on the router, and with `net.ipv4.ip_forward=1` it will move a packet between them. Nothing needs a routing protocol: four connected routes and four default routes are the entire control plane.
+
+The check that proves the masks are right is not `ip addr`, it is:
+
+```bash
+docker exec -it clab-netplus-build-an-addressing-plan-h1 ip route get 10.0.0.94
+```
+
+```
+10.0.0.94 via 10.0.0.1 dev eth1 src 10.0.0.62
+```
+
+`via 10.0.0.1` means h1 correctly decided the destination is off-segment. Widen h1's mask to /24 and this line loses the `via` and reports the destination as on-link, which is the fault the next lab is built around.
+
+## The IPv6 half
+
+r1 boots with `2001:db8:0:10::1/64` on eth1 and dnsmasq sending router advertisements. h1 should therefore show a **global** address it was never given:
+
+```
+inet6 2001:db8:0:10:xxxx:xxxx:xxxx:xxxx/64 scope global dynamic
+inet6 fe80::xxxx:xxxx:xxxx:xxxx/64 scope link
+```
+
+The `dynamic` flag and the global scope are what distinguish a SLAAC address from the link-local one every interface always has. One /64 and a router advertisement replaced the whole IPv4 arithmetic above.
+
+## The objectives
+
+Every assertion is schema-derived and **TO-CONFIRM** (see `tasks.yaml`):
+
+1. `sales-segment-addressed`: h1's eth1 IPv4 addresses, joined, equal `10.0.0.62/26`.
+2. `engineering-segment-addressed`: h2 equals `10.0.0.94/27`.
+3. `ops-segment-addressed`: h3 equals `10.0.0.110/28`.
+4. `guest-segment-addressed`: h4 equals `10.0.0.118/29`.
+5. `sales-reaches-guest`: h1 to 10.0.0.118 is `reachable`.
+6. `guest-reaches-engineering`: h4 to 10.0.0.94 is `reachable`.
+7. `sales-ipv6-autoconfigured`: h1 has a global IPv6 address containing `2001:db8:0:10:`.
+8. `mgmt-path-not-used`: h1 has no default route out of eth0.
+
+The address checks join **every** IPv4 address on the interface and compare with `equals`, so a leftover wrong address from an earlier attempt fails rather than hiding behind the correct one. Clean up with `ip addr del` or `ip addr flush dev eth1`.
+
+## Honesty note
+
+This lab has **not yet been deployed**. Every output above is illustrative, derived from documented iproute2 and dnsmasq behaviour rather than observed on a live run, and is flagged **TO-CONFIRM**. The least certain part is IPv6 SLAAC in a container, which the curriculum doc lists as an open technical question: it depends on IPv6 not being disabled in the container, on `accept_ra`, and on dnsmasq's `enable-ra` with an `ra-only` range. The IPv6 objective is deliberately written to accept any global `2001:db8:0:10::` address, so a static fallback also satisfies it. See the TO-CONFIRM blocks in `topology.clab.yml` and `tasks.yaml`.

@@ -1,0 +1,98 @@
+# Lab name -> containers are named clab-netplus-addressing-capstone-<node>.
+#
+# ============================ TO-CONFIRM ============================
+# This lab has NOT been run through a `containerlab deploy`. Confirm on a
+# Linux + Docker host during the verification pass:
+#
+#   1. IMAGE: alpine:3.22 is the only tag verified in this repo (see
+#      content/units/snmp-observe-a-walk). The base image ships busybox
+#      only, so every node `apk add`s its tools at boot, which needs CDN
+#      reachability from inside the lab. A pre-baked image is the fix.
+#   2. PACKAGES: iproute2 (busybox `ip` has no `-j` JSON output), iputils,
+#      jq. TO-CONFIRM on alpine:3.22.
+#   3. PRIVILEGES: r1 sets net.ipv4.ip_forward, which needs a writable
+#      /proc/sys. Confirm containerlab grants that.
+#   4. MANAGEMENT DEFAULT ROUTE: containerlab attaches eth0 to its own
+#      management network with a default route out of it. Every boot.sh
+#      deletes it, which is what forces the learner's own addressing and
+#      routing to be the only path that works.
+#   5. INTERFACE NAMING: r1's veths are assumed to appear as eth1..eth4 in
+#      the order the links are declared below. The gateway-addresses
+#      objective in tasks.yaml asserts on ifname, so this matters.
+#
+# CHALLENGE MODE: configs/ deliberately contains NO addressing and no
+# TODO markers. Interfaces come up, forwarding is on, the management
+# default route is gone, and that is all. Everything else is the
+# learner's design.
+#
+# Every node's `cmd` guards its own bind mount: Docker silently creates
+# the host side of a bind as an empty DIRECTORY when it cannot see the
+# source path, so without this a node boots on defaults, silently.
+# ===================================================================
+
+name: netplus-addressing-capstone
+
+topology:
+  nodes:
+    r1:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/r1/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - on macOS this happens when the lab directory sits outside the
+        paths your Docker VM shares (usually only your home directory).
+        Move the lab under your home directory and redeploy.';
+        exit 1; fi; exec sh /boot.sh"
+
+    h1:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/h1/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+    h2:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/h2/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+    h3:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/h3/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+    h4:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/h4/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+  links:
+    # Front Office  r1 eth1 <----> h1 eth1
+    - endpoints: ["r1:eth1", "h1:eth1"]
+    # Warehouse     r1 eth2 <----> h2 eth1
+    - endpoints: ["r1:eth2", "h2:eth1"]
+    # Lab Bench     r1 eth3 <----> h3 eth1
+    - endpoints: ["r1:eth3", "h3:eth1"]
+    # Kiosks        r1 eth4 <----> h4 eth1
+    - endpoints: ["r1:eth4", "h4:eth1"]

@@ -1,0 +1,85 @@
+# Reference: What a Healthy Network Looks Like
+
+This is an **observation lab**, so there is no puzzle and nothing to configure. The files under `configs/` are already the complete, final configuration: addresses, routes, forwarding, the DNS zone, and the web server all boot ready. This page is a reference for what each command should have shown you, so you can confirm what you read and come back to it when a later lab looks wrong.
+
+> Honesty note: this lab has **not yet been deployed**. Every output below is illustrative, derived from the documented behaviour of the tools and the configs in this directory, not observed on a live run. The image, the package names, the interface naming, and every `tasks.yaml` assertion are flagged **TO-CONFIRM** until the verification pass runs this on a real Linux and Docker host. See the TO-CONFIRM blocks in `topology.clab.yml` and `tasks.yaml`.
+
+## The reference facts
+
+| Node | Segment | Address | Gateway | Role |
+|---|---|---|---|---|
+| h1 | Sales, 10.0.10.0/24 | 10.0.10.11/24 | 10.0.10.1 | client, where the tour is driven from |
+| h2 | Engineering, 10.0.20.0/24 | 10.0.20.11/24 | 10.0.20.1 | the far end of a routed ping |
+| h3 | Ops, 10.0.30.0/24 | 10.0.30.11/24 | 10.0.30.1 | web server, busybox httpd on TCP 80 |
+| r1 | all three | .1 on eth1, eth2, eth3 | none needed | router, forwarding on, plus DNS for lab.example |
+
+Every node also has an `eth0` on containerlab's management network. Its default route is deliberately deleted in each `boot.sh`, so lab traffic cannot leak out of it.
+
+## Addressing
+
+```
+eth1             UP             10.0.10.11/24
+```
+
+Interface `UP` (layers 1 and 2), an address (layer 3), and a prefix length that defines the local neighbourhood. The `/24` is the field people skip and the field that causes the most confusing faults.
+
+## Routing
+
+```
+default via 10.0.10.1 dev eth1
+10.0.10.0/24 dev eth1 proto kernel scope link src 10.0.10.11
+```
+
+The connected route came free with the address. The default route catches everything else. Longest prefix match picks between them, which is why `10.0.10.50` goes direct and `10.0.30.11` goes to r1. `ip route get 10.0.30.11` should report `via 10.0.10.1 dev eth1`.
+
+## Reachability and the path
+
+`ping -c 3 10.0.10.1` (the gateway) and `ping -c 3 10.0.20.11` (across r1) both answer. The second one is the interesting one: it proves h1 has a default route, r1 is forwarding, and h2 has a route back.
+
+`traceroute 10.0.30.11` shows two hops, `10.0.10.1` then `10.0.30.11`.
+
+## Neighbours
+
+```
+10.0.10.1 dev eth1 lladdr aa:c1:ab:.. REACHABLE
+```
+
+The gateway is here because h1 needed its MAC address to build the frame. `10.0.20.11` is **not** here, even after a successful ping, because it is not on this segment and its MAC was never needed. That absence is the lesson.
+
+## Listening sockets
+
+```
+LISTEN   0  9   0.0.0.0:80   0.0.0.0:*   users:(("httpd",...))
+```
+
+Bound to `0.0.0.0`, so reachable from the network. A service bound to `127.0.0.1:80` would work from the server and be invisible to everyone else.
+
+## Names
+
+`dig @10.0.10.1 h3.lab.example` answers `10.0.30.11` from an A record. `dig -x 10.0.30.11 @10.0.10.1` answers `h3.lab.example.` from the matching PTR record, **with a trailing dot** (which is why no check in this path uses `equals` on a reverse lookup).
+
+Both records come from the `host-record` lines in `configs/r1/dnsmasq.conf`, which create the forward and reverse entry together.
+
+## The capture
+
+`tcpdump -n -i eth1 -e tcp port 80` on h3, while h1 runs `curl http://10.0.30.11/`, should show the TCP handshake (`[S]`, `[S.]`, `[.]`) followed by a data packet carrying `GET /`.
+
+The detail worth confirming: the **source MAC is r1's, not h1's**. h1's original frame was consumed by r1, which built a new frame for the Ops segment. The IP addresses are unchanged end to end. That is the per-hop nature of layer 2 and the end-to-end nature of layer 3, in one line of output.
+
+## The objectives
+
+All seven checks are read-only confirmations that a healthy network exists to observe. Every assertion is schema-derived and **TO-CONFIRM** (see `tasks.yaml`):
+
+1. `sales-host-addressed`: h1's eth1 IPv4 addresses, joined, equal `10.0.10.11/24`.
+2. `lab-default-route`: h1's default route equals `10.0.10.1 dev eth1`.
+3. `gateway-reachable`: h1 to 10.0.10.1 is `reachable`.
+4. `routed-reachability`: h1 to 10.0.20.11 is `reachable`.
+5. `web-server-listening`: `ss -ltn` on h3 shows a listener on :80.
+6. `name-resolution-works`: `dig +short @10.0.10.1 h3.lab.example` equals `10.0.30.11`.
+7. `http-request-succeeds`: curl from h1 to h3 returns `200`.
+
+`tcpdump` is deliberately absent from every check: it blocks, and it depends on live traffic. It teaches here, it never grades.
+
+## Note
+
+Because this is an observation lab, there are intentionally **no corrected config files** under `solution/`. The files in `configs/` already are the full configuration; nothing in this lab is meant to be changed.

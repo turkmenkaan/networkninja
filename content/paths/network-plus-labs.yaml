@@ -27,27 +27,27 @@ summary: >
   objectives you can practice at a keyboard, and built to run alongside a video
   course. Not affiliated with or endorsed by CompTIA.
 network_os: linux + frr
-status: planned
+status: in-progress
 
 modules:
   - id: foundations
     title: "Foundations: The Stack and the Toolbox"
     units:
-      - { id: netplus-osi-and-encapsulation,             status: planned }
-      - { id: netplus-ports-protocols-and-traffic-types, status: planned }
-      - { id: netplus-troubleshooting-methodology,       status: planned }
-      - { id: lab-environment-setup,                     status: planned }
-      - { id: netplus-toolbox-tour,                      status: planned }
-      - { id: netplus-layer-by-layer-triage,             status: planned }
+      - { id: netplus-osi-and-encapsulation,             status: published }
+      - { id: netplus-ports-protocols-and-traffic-types, status: published }
+      - { id: netplus-troubleshooting-methodology,       status: published }
+      - { id: lab-environment-setup,                     status: published }
+      - { id: netplus-toolbox-tour,                      status: published }
+      - { id: netplus-layer-by-layer-triage,             status: published }
 
   - id: addressing
     title: "Addressing: IPv4, Subnetting, and IPv6"
     units:
-      - { id: netplus-ipv4-addressing-and-subnetting,    status: planned }
-      - { id: netplus-ipv6-and-dual-stack,               status: planned }
-      - { id: netplus-build-an-addressing-plan,          status: planned }
-      - { id: netplus-broken-addressing,                 status: planned }
-      - { id: netplus-addressing-capstone,               status: planned }
+      - { id: netplus-ipv4-addressing-and-subnetting,    status: published }
+      - { id: netplus-ipv6-and-dual-stack,               status: published }
+      - { id: netplus-build-an-addressing-plan,          status: published }
+      - { id: netplus-broken-addressing,                 status: published }
+      - { id: netplus-addressing-capstone,               status: published }
 
   - id: switching
     title: "Switching, VLANs, and the Layer-2 Path"

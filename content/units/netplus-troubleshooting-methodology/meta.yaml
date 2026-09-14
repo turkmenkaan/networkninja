@@ -1,0 +1,12 @@
+id: netplus-troubleshooting-methodology
+type: lesson
+title: "The Troubleshooting Methodology"
+summary: "The seven steps in order, why the order is the point, and how to choose between top-down, bottom-up, and divide-and-conquer."
+path: network-plus-labs
+module: foundations
+difficulty: beginner
+estimated_minutes: 12
+prerequisites: [netplus-ports-protocols-and-traffic-types]
+tags: [network-plus, troubleshooting, methodology]
+status: published
+version: 1

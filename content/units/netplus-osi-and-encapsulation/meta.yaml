@@ -1,0 +1,12 @@
+id: netplus-osi-and-encapsulation
+type: lesson
+title: "The OSI Model and Encapsulation"
+summary: "The seven layers, what lives at each, the PDU names, which device works where, and how a web request gets wrapped on the way out and unwrapped on the way in."
+path: network-plus-labs
+module: foundations
+difficulty: beginner
+estimated_minutes: 14
+prerequisites: []
+tags: [network-plus, fundamentals, osi, encapsulation]
+status: published
+version: 1
