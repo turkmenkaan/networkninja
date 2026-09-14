@@ -5,6 +5,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { parse as parseYaml } from "yaml";
+import { isLive } from "./types";
 import type {
   LearningPath,
   Objective,
@@ -183,15 +184,16 @@ export function listPathIds(): string[] {
 }
 
 /**
- * Flatten a path to its ordered, BUILT-and-PUBLISHED units. This is the spine
- * for prev/next navigation and progress counting. Planned/unbuilt units are
+ * Flatten a path to its ordered, BUILT-and-LIVE units (published or verified).
+ * This is the spine for prev/next navigation and progress counting, and via
+ * sitemap.ts it decides what gets indexed. Draft/planned/unbuilt units are
  * excluded because there's nothing to navigate to.
  */
 export function flattenPath(p: LearningPath): PathFlatUnit[] {
   const flat: PathFlatUnit[] = [];
   for (const m of p.modules) {
     for (const u of m.units) {
-      if (u.status === "published" && u.meta) {
+      if (isLive(u.status) && u.meta) {
         flat.push({
           id: u.id,
           moduleId: m.id,
@@ -218,17 +220,23 @@ export function findPathForUnit(
   return null;
 }
 
-/** Summary counts for a path (built units, labs, lessons). */
+/**
+ * Summary counts for a path (built units, labs, lessons).
+ *
+ * `live` counts everything a visitor can actually open: published AND verified.
+ * It is deliberately not named `published`, so a verified unit can never be
+ * dropped from a count by a future reader assuming an exact status match.
+ */
 export function pathStats(p: LearningPath) {
-  let published = 0;
+  let live = 0;
   let planned = 0;
   let labs = 0;
   let lessons = 0;
   let totalMinutes = 0;
   for (const m of p.modules) {
     for (const u of m.units) {
-      if (u.status === "published" && u.meta) {
-        published += 1;
+      if (isLive(u.status) && u.meta) {
+        live += 1;
         if (u.meta.type === "lab") labs += 1;
         else lessons += 1;
         totalMinutes += u.meta.estimated_minutes;
@@ -237,7 +245,7 @@ export function pathStats(p: LearningPath) {
       }
     }
   }
-  return { published, planned, labs, lessons, totalMinutes };
+  return { live, planned, labs, lessons, totalMinutes };
 }
 
 /** Recursively list file paths under `dir`, relative to it (posix separators). */

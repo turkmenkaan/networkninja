@@ -7,11 +7,13 @@ import {
   flattenPath,
   pathStats,
 } from "@/lib/content/paths";
+import { isLive } from "@/lib/content/types";
 import type { PathModule, PathUnitRef } from "@/lib/content/types";
 import {
   DifficultyBadge,
   TypeBadge,
   StatusBadge,
+  VerifiedBadge,
   MinutesBadge,
   ArrowIcon,
 } from "@/components/ui";
@@ -108,7 +110,7 @@ export default function PathPage({ params }: { params: { pathId: string } }) {
   const faqItems = pathFaqItems(
     path.id,
     path.modules.length,
-    stats.published,
+    stats.live,
     stats.totalMinutes,
   );
 
@@ -198,7 +200,7 @@ export default function PathPage({ params }: { params: { pathId: string } }) {
           </p>
           <div className="mt-5 flex flex-wrap gap-2 font-mono text-xs text-paper-faint">
             <span className="rounded-full border border-ink-line px-2.5 py-1">
-              {stats.published} live units
+              {stats.live} live units
             </span>
             <span className="rounded-full border border-ink-line px-2.5 py-1">
               {stats.labs} labs · {stats.lessons} lessons
@@ -234,9 +236,7 @@ export default function PathPage({ params }: { params: { pathId: string } }) {
 }
 
 function ModuleSection({ mod, index }: { mod: PathModule; index: number }) {
-  const liveCount = mod.units.filter(
-    (u) => u.status === "published" && u.meta,
-  ).length;
+  const liveCount = mod.units.filter((u) => isLive(u.status) && u.meta).length;
 
   return (
     <section>
@@ -262,7 +262,7 @@ function ModuleSection({ mod, index }: { mod: PathModule; index: number }) {
 }
 
 function UnitRow({ unit }: { unit: PathUnitRef }) {
-  const live = unit.status === "published" && unit.meta;
+  const live = isLive(unit.status) && unit.meta;
 
   if (!live) {
     // Locked / coming-soon treatment.
@@ -305,6 +305,7 @@ function UnitRow({ unit }: { unit: PathUnitRef }) {
         </div>
 
         <div className="hidden shrink-0 items-center gap-2.5 sm:flex">
+          <VerifiedBadge status={unit.status} />
           <TypeBadge type={meta.type} mode={meta.mode} />
           <DifficultyBadge difficulty={meta.difficulty} />
           <MinutesBadge minutes={meta.estimated_minutes} />

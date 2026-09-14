@@ -94,6 +94,10 @@ After the agents finish, **you** (not the agents) flip the new units in
 `content/paths/<path>.yaml` from `status: planned` → `status: published`. Doing this from one
 place is what prevents write conflicts during the parallel build.
 
+Authoring never goes past `published`. `status: verified` is a separate, owner-only flip that
+happens after §6's real run passes, and it is applied to **both** the manifest entry and the
+unit's `meta.yaml`.
+
 ### Step 4: Verify labs
 Run the verification pass on any new labs (see §6). Confirm the FRR session/route state and
 that every `tasks.yaml` JSON path matches real FRR output; fix assertions in place. Record
@@ -119,9 +123,24 @@ difficulty: beginner          # beginner | intermediate | advanced
 estimated_minutes: 12
 prerequisites: [bgp-why-bgp-exists]   # other unit ids -> dependency graph
 tags: [bgp, fundamentals, asn]
-status: published             # draft | planned | published
+status: published             # draft | planned | published | verified
 version: 1
 ```
+
+**Status vocabulary.** `draft` -> `planned` -> `published` -> `verified`:
+
+- `draft`: being written; not listed anywhere.
+- `planned`: announced but unbuilt; the site renders it as "coming soon".
+- `published`: written and live, but **not yet run end to end on real infrastructure**.
+- `verified`: a human personally ran it and it passed. For a lab, a real
+  `containerlab deploy` on Linux where **every** `tasks.yaml` assertion was observed against
+  real output. See §6: a clean static or schema review is **PARTIAL** and never earns this.
+
+`published` and `verified` are **both live** (the app gates on `isLive()` in
+`web/src/lib/content/types.ts`, never on an exact match to `"published"`). Status is carried in
+**both** this `meta.yaml` and the per-unit entry in `content/paths/<path>.yaml`; the manifest is
+authoritative for what is listed and indexed, so the two must be flipped together.
+**Authoring agents always write `status: draft` or `status: published`, never `verified`.**
 
 **Lab** adds:
 ```yaml
@@ -242,6 +261,17 @@ unless they were actually run through a live FRR and observed. Until a real depl
 they are *schema-derived* — say exactly that (in the `tasks.yaml` comments and the report) and
 flag them as needing a real run. A clean static/schema review is **PARTIAL**, not **PASS**.
 
+**This rule governs `status: verified`.** The `verified` status is the honesty rule expressed in
+the content model, so it is earned only by a **PASS** from a real run: a real
+`containerlab deploy` on Linux where **every** `tasks.yaml` assertion was observed against real
+output (for a lesson, a human read it through and confirmed the commands and output it shows).
+A **PARTIAL** verdict leaves the unit at `published`, no matter how clean the static review was.
+Record the run in `docs/verification/<name>.md`: date, host/platform, image tags, the commands
+run, and the observed output per assertion, ending in an explicit **PASS** or **PARTIAL**
+verdict. That report is the evidence for the flip: no report, no `verified`. Only the owner
+flips it, on both the manifest entry and the unit's `meta.yaml`. If a later change touches a
+verified lab's topology, configs or assertions, drop it back to `published` until it is re-run.
+
 ```bash
 cd content/units/<unit-id>
 containerlab deploy -t topology.clab.yml
@@ -308,6 +338,9 @@ containerlab destroy -t topology.clab.yml
 - [ ] Any `broken` lab verified to boot failing *and* to pass once `solution/` is applied.
 - [ ] Manifest `content/paths/<path>.yaml` updated to `published` (by the parent, not agents).
 - [ ] New labs verified (or verification status documented in `docs/verification/`).
+- [ ] No unit left at `status: verified` that a real run did not PASS. Authoring stops at
+      `published`; `verified` is an owner-only flip backed by a report in `docs/verification/`
+      (§6), applied to both the manifest entry and `meta.yaml`.
 - [ ] No em dash (`—`) characters anywhere in the authored content.
 - [ ] `find` sanity check confirms all files landed.
 ```

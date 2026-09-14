@@ -35,7 +35,7 @@ export function AvailablePathCard({ path, stats }: PathCardProps) {
       </p>
       <div className="mt-5 flex flex-wrap gap-2 font-mono text-xs text-paper-faint">
         <span className="rounded-full border border-ink-line px-2.5 py-1">
-          {stats.published} live units
+          {stats.live} live units
           {stats.planned > 0 ? ` · ${stats.planned} coming` : ""}
         </span>
         <span className="rounded-full border border-ink-line px-2.5 py-1">
@@ -58,7 +58,7 @@ export function AvailablePathCard({ path, stats }: PathCardProps) {
  * A path with no live units yet: rendered as a dashed "coming soon" card.
  */
 export function ComingSoonPathCard({ path, stats }: PathCardProps) {
-  const plannedCount = stats.published + stats.planned;
+  const plannedCount = stats.live + stats.planned;
   return (
     <Link
       href={`/paths/${path.id}`}

@@ -108,10 +108,22 @@ runtime:                   # ignored in Tier 1, consumed in Tier 2
   est_ram_mb: 768
   images: [frrouting/frr]
   est_boot_seconds: 20
-status: published          # draft | published
+status: published          # draft | planned | published | verified
 version: 1
 ```
 `prerequisites` across all units forms a **dependency graph** that drives ordering, unlocks, and "what's next" — derived, not hand-maintained.
+
+### Publish status
+A unit's `status` progresses `draft` -> `planned` -> `published` -> `verified`:
+
+- **`draft`**: being written. Not listed anywhere.
+- **`planned`**: announced but unbuilt. The site renders it as "coming soon".
+- **`published`**: written and live, but **nobody has run it end to end on real infrastructure**.
+- **`verified`**: a human personally ran it and it passed. For a lab that means a real `containerlab deploy` on Linux where **every** `tasks.yaml` assertion was observed against real output. A clean static or schema review is **PARTIAL** and does **not** earn `verified` (see the honesty rule in `.claude/skills/network-ninja-module-creator/SKILL.md` §6).
+
+`published` and `verified` are **both live**: a verified unit is listed, linked and indexed exactly like a published one, plus a small "verified" badge. Status is carried in **both** the path manifest (`content/paths/*.yaml`, per unit) and the unit's own `meta.yaml`; the **manifest is authoritative** for what is listed and indexed, so flip both together. Only the owner flips a unit to `verified`, after the run that justifies it is recorded in `docs/verification/`.
+
+In code, gate on `isLive(status)` from `web/src/lib/content/types.ts` rather than comparing to `"published"`, so adding another live status stays a one-line change.
 
 ### Lab modes
 - **`guided`** — nodes boot partially configured (base connectivity present, protocol config to complete), stepwise tasks, hints inline.

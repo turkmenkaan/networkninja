@@ -13,6 +13,7 @@ import { SolutionReveal } from "@/components/SolutionReveal";
 import {
   DifficultyBadge,
   TypeBadge,
+  VerifiedBadge,
   MinutesBadge,
   ArrowIcon,
 } from "@/components/ui";
@@ -143,6 +144,8 @@ export default function UnitPage({ params }: { params: { id: string } }) {
               <TypeBadge type={meta.type} mode={meta.mode} />
               <DifficultyBadge difficulty={meta.difficulty} />
               <MinutesBadge minutes={meta.estimated_minutes} />
+              {/* Renders only when this unit's meta.yaml says `verified`. */}
+              <VerifiedBadge status={meta.status} />
             </div>
             <h1 className="mt-4 font-display text-4xl font-extrabold leading-tight tracking-tight text-paper sm:text-[2.75rem]">
               {meta.title}

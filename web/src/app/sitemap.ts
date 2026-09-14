@@ -6,7 +6,7 @@ import { listFieldNotes } from "@/lib/content/field-notes";
 /**
  * Static sitemap: the home page, every learning path (including "coming soon"
  * ones, which are real indexable pages), and every unit a path manifest marks
- * published. Generated at build time.
+ * live (published or verified). Generated at build time.
  */
 export default function sitemap(): MetadataRoute.Sitemap {
   const now = new Date();
@@ -42,7 +42,8 @@ export default function sitemap(): MetadataRoute.Sitemap {
   // same thing the path pages use to lock or link a unit. A unit's own
   // meta.yaml status is deliberately NOT consulted, so the two can never drift
   // into indexing a page its path still shows as "coming soon". flattenPath()
-  // keeps only units that are published in the manifest AND built on disk; the
+  // keeps only units that are live (published or verified) in the manifest via
+  // isLive(), AND built on disk; the
   // Set dedupes units shared across paths (e.g. lab-environment-setup).
   const liveUnitIds = new Set<string>();
   for (const pathId of listPathIds()) {

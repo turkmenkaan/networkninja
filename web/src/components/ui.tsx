@@ -2,6 +2,7 @@
  * Small presentational primitives shared across pages: difficulty/type/status
  * badges and a generic pill. Server-safe (no client hooks).
  */
+import { isLive } from "@/lib/content/types";
 import type { Difficulty, LabMode, PublishStatus, UnitType } from "@/lib/content/types";
 
 export function Pill({
@@ -61,12 +62,32 @@ export function TypeBadge({ type, mode }: { type: UnitType; mode?: LabMode }) {
   );
 }
 
+/**
+ * The "not available yet" marker. Renders nothing for any LIVE status, so a
+ * verified unit never gets a "coming soon" lock badge. Its positive signal is
+ * VerifiedBadge below, rendered separately by the pages that want it.
+ */
 export function StatusBadge({ status }: { status: PublishStatus }) {
-  if (status === "published") return null;
+  if (isLive(status)) return null;
   return (
     <Pill tone="ember">
       <LockIcon className="h-3 w-3" />
       coming soon
+    </Pill>
+  );
+}
+
+/**
+ * Shown only on units whose status is `verified`: a human ran this end to end
+ * on real infrastructure and it passed. Published-but-unverified units get no
+ * badge at all, so the site does not read as full of caveats.
+ */
+export function VerifiedBadge({ status }: { status: PublishStatus }) {
+  if (status !== "verified") return null;
+  return (
+    <Pill tone="blade" className="whitespace-nowrap">
+      <CheckIcon className="h-3 w-3" />
+      verified
     </Pill>
   );
 }

@@ -42,16 +42,16 @@ export default function HomePage() {
 
   // Other paths beyond the featured one, driven by the manifest directory so
   // new paths appear here automatically. A path with at least one live unit is
-  // shown as available; only paths with nothing published yet are "coming soon".
+  // shown as available; only paths with nothing live yet are "coming soon".
   const otherPaths = listPathIds()
     .filter((id) => id !== "bgp-fundamentals")
     .map((id) => loadPath(id))
     .filter((p): p is NonNullable<typeof p> => p != null)
     .map((p) => ({ path: p, stats: pathStats(p) }));
   const alsoAvailable = otherPaths
-    .filter((e) => e.stats.published > 0)
-    .sort((a, b) => b.stats.published - a.stats.published);
-  const upcomingPaths = otherPaths.filter((e) => e.stats.published === 0);
+    .filter((e) => e.stats.live > 0)
+    .sort((a, b) => b.stats.live - a.stats.live);
+  const upcomingPaths = otherPaths.filter((e) => e.stats.live === 0);
 
   const orgId = `${SITE_URL}/#organization`;
   const structuredData = {
@@ -147,7 +147,7 @@ export default function HomePage() {
       {stats && (
         <section className="grid grid-cols-2 gap-px overflow-hidden rounded-2xl border border-ink-line bg-ink-line sm:grid-cols-4">
           <Stat label="Modules" value={moduleCount} />
-          <Stat label="Live units" value={stats.published} />
+          <Stat label="Live units" value={stats.live} />
           <Stat label="Hands-on labs" value={stats.labs} accent />
           <Stat label="Minutes of content" value={stats.totalMinutes} />
         </section>
@@ -200,7 +200,7 @@ export default function HomePage() {
                 </p>
                 <div className="mt-5 flex flex-wrap gap-2 font-mono text-xs text-paper-faint">
                   <span className="rounded-full border border-ink-line px-2.5 py-1">
-                    {stats.published} live · {stats.planned} coming
+                    {stats.live} live · {stats.planned} coming
                   </span>
                   <span className="rounded-full border border-ink-line px-2.5 py-1">
                     {stats.labs} labs
