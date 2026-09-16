@@ -35,6 +35,8 @@ Standardize on **free, redistributable** network OS images: **FRR**, **Nokia SR 
 - **Per-lab deliverable:** lesson page, topology diagram, downloadable `.clab.yml`, copy-paste verification commands.
 
 ### Tier 2 (design now, build later)
+> **Full design:** [`docs/architecture/tier2-cloud-labs.md`](architecture/tier2-cloud-labs.md) — components, `SandboxProvider` seam, session lifecycle, data model, grader reuse, and the cost model.
+
 - **Isolation boundary is the key early decision.** Default: **VM-per-session** (Firecracker microVMs or cloud VM per user) — strong isolation for privileged container workloads from untrusted users.
 - **Orchestration:** control plane that, on "Start lab," boots a sandbox, runs `containerlab deploy`, exposes a **web terminal (ttyd/Wetty over WebSocket)** + topology view to the browser.
 - **Session lifecycle is the whole economic game:** idle timeouts, max duration, hard RAM caps, one-active-lab-per-user.
