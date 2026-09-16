@@ -1,0 +1,176 @@
+# Objectives + verification for netplus-static-routing-and-default-route.
+#
+# The routing this file grades:
+#   r1  10.0.23.0/24 via 10.0.12.2 dev eth2
+#       10.0.30.0/24 via 10.0.12.2 dev eth2 metric 100   <- primary, the long way
+#       10.0.30.0/24 via 10.0.13.3 dev eth3 metric 200   <- floating backup
+#   r2  10.0.30.0/24 via 10.0.23.3 dev eth2
+#       default      via 10.0.12.1 dev eth1              <- covers LAN A + 10.0.13.0/24
+#   r3  10.0.12.0/24 via 10.0.23.2 dev eth1
+#       10.0.10.0/24 via 10.0.23.2 dev eth1 metric 100   <- primary return path
+#       10.0.10.0/24 via 10.0.13.1 dev eth3 metric 200   <- r3's own floating backup
+#
+# LINUX HAS NO ADMINISTRATIVE DISTANCE. The kernel does longest prefix match
+# and then takes the LOWEST METRIC among equal-length prefixes. A floating
+# static here is therefore the same prefix at a higher metric, which is what
+# objective `backup-route-installed` grades. See the lesson
+# netplus-routing-and-route-selection, which states the same thing.
+#
+# Each check is read-only and idempotent. Tier 1 renders these as a self-verify
+# checklist (the learner sees display_command). Tier 2 runs the `check` blocks.
+#
+# ============================ TO-CONFIRM ============================
+# NOTHING HERE HAS BEEN RUN. Every assertion is derived from documented
+# JSON schemas and tool behaviour, not from a live deploy. Confirm:
+#
+#   - `ip -j route show <prefix>` SHAPE AND, CRITICALLY, ITS CARDINALITY.
+#     Objectives 3 and 4 both assume that `ip -j route show 10.0.30.0/24`
+#     dumps EVERY matching route in the main table, i.e. BOTH the metric-100
+#     and the metric-200 entry, as objects carrying `dst`, `gateway`, `dev`
+#     and `metric`. That is the documented behaviour of a filtered table dump
+#     (as opposed to `ip route get`, which performs a lookup and returns only
+#     the selected route). If it turns out to return ONLY the active route:
+#       * objective 3 still passes unchanged, but
+#       * objective 4 will report "route-missing" and MUST be switched to one
+#         of these fallbacks:
+#           a) `ip -j route show table all 10.0.30.0/24`, or
+#           b) text parsing, which needs no JSON support at all:
+#              sh -c 'ip route show 10.0.30.0/24 | grep -c "via 10.0.13.3"'
+#                | jq -R '{value: .}'   with assert equals "1"
+#     Pin this in the baseline deploy; roughly half this file depends on it.
+#
+#   - `metric` KEY PRESENCE. A route added with an explicit `metric 100` is
+#     expected to carry `"metric": 100`. Routes at metric 0 may omit the key
+#     entirely, so every filter below defaults it with `// 0` rather than
+#     assuming it exists.
+#
+#   - `ip -j route show default` printing the device name in `dev`, which is
+#     what objective 5 greps for.
+#
+#   - jq present on every node running a check (installed in each boot.sh).
+#
+#   - OBJECTIVES 3 AND 4 DESCRIBE THE STEADY STATE, all links up. If the
+#     learner runs the grader immediately after the failure test in
+#     content.mdx without restoring r1's eth2 and r3's eth1, objective 3 is
+#     EXPECTED to fail: the primary really is gone. content.mdx says so and
+#     gives the restore commands.
+#
+# A clean static review of this file is PARTIAL, never PASS.
+# ===================================================================
+
+objectives:
+  - id: lan-a-reaches-lan-b
+    description: "h1 (10.0.10.11) reaches h2 (10.0.30.11), so a packet crosses all three routers and every hop has a route for it."
+    display_command: "docker exec -it clab-netplus-static-routing-and-default-route-h1 ping -c 3 10.0.30.11"
+    check:
+      node: h1
+      command: >-
+        sh -c 'ping -c 3 -W 2 10.0.30.11 >/dev/null 2>&1 && echo reachable || echo unreachable' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "reachable"   # TO-CONFIRM on a real deploy.
+    hint: >
+      A ping is a round trip, so this one line needs a forward route on r1, r2
+      and r3 AND a return route on all three. Do not debug it as one thing.
+      Walk it outward: from h1, can you reach 10.0.10.1, then 10.0.12.2, then
+      10.0.23.3, then 10.0.30.11? The first address that stops answering is the
+      router that is missing a route, or the first one whose reply cannot get
+      home.
+
+  - id: lan-b-reaches-lan-a
+    description: "h2 (10.0.30.11) reaches h1 (10.0.10.11). The return direction is its own set of routes and its own way to fail."
+    display_command: "docker exec -it clab-netplus-static-routing-and-default-route-h2 ping -c 3 10.0.10.11"
+    check:
+      node: h2
+      command: >-
+        sh -c 'ping -c 3 -W 2 10.0.10.11 >/dev/null 2>&1 && echo reachable || echo unreachable' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "reachable"   # TO-CONFIRM on a real deploy.
+    hint: >
+      This is not a duplicate of the previous objective. Routers do not
+      remember that a packet came past them, so the way back is a completely
+      separate set of table entries. A network that works in one direction only
+      is the single most common result of hand-written static routing, and it
+      is always a missing route on the return leg.
+
+  - id: primary-path-preferred
+    description: "On r1, the ACTIVE route to 10.0.30.0/24 leaves via 10.0.12.2 (the long way through r2), proving the lower metric wins."
+    display_command: "docker exec -it clab-netplus-static-routing-and-default-route-r1 ip route show 10.0.30.0/24"
+    check:
+      node: r1
+      # Of every route to this prefix, take the one with the lowest metric:
+      # that is the one the kernel selects. `// 0` covers a route that omits
+      # the metric key; `// \"none\"` turns an empty table into a clean failure
+      # rather than a null. TO-CONFIRM that this dump lists both routes; see
+      # the header. `ip -j route get 10.0.30.11` is the more authoritative
+      # lookup and is the documented fallback if the dump misbehaves.
+      command: >-
+        ip -j route show 10.0.30.0/24 | jq '{value: ([.[] | select(.gateway != null)] | min_by(.metric // 0) | .gateway // "none")}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "10.0.12.2"   # TO-CONFIRM against real `ip -j route show` output.
+    hint: >
+      The counter-intuitive part of this lab: the PRIMARY path is the long one,
+      through r2, and the direct r1-to-r3 link is the backup. Nothing about
+      hop count decides that. You decided it with the metric, and the lower
+      number wins. If this shows 10.0.13.3, your two metrics are the wrong way
+      round.
+
+  - id: backup-route-installed
+    description: "r1's table also holds a route to 10.0.30.0/24 via 10.0.13.3 at a HIGHER metric than the primary, so it is present but dormant."
+    display_command: "docker exec -it clab-netplus-static-routing-and-default-route-r1 ip route show 10.0.30.0/24"
+    check:
+      node: r1
+      # Graded as a RELATIONSHIP, not as a magic number: the backup's metric
+      # must simply exceed the primary's. A learner who used 10 and 20 instead
+      # of 100 and 200 built the same thing and passes.
+      # TO-CONFIRM (see header): if `ip -j route show <prefix>` returns only the
+      # ACTIVE route, this reports "route-missing" and must move to
+      # `ip -j route show table all 10.0.30.0/24` or to text parsing:
+      #   sh -c 'ip route show 10.0.30.0/24 | grep -c "via 10.0.13.3"' | jq -R '{value: .}'
+      command: >-
+        ip -j route show 10.0.30.0/24 | jq '{value: ((([.[] | select(.gateway == "10.0.12.2") | (.metric // 0)])[0]) as $primary | (([.[] | select(.gateway == "10.0.13.3") | (.metric // 0)])[0]) as $backup | if $primary == null or $backup == null then "route-missing" elif $backup > $primary then "backup-floats-above-primary" else "backup-not-higher" end)}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "backup-floats-above-primary"   # TO-CONFIRM: depends on the dump listing BOTH routes.
+    hint: >
+      A floating static is not a second path the router load balances over. It
+      is the same destination, sitting in the table at a worse metric, doing
+      nothing at all until the better route stops being usable. On Cisco gear
+      you would float it with a higher administrative distance. Linux has no
+      such field, so you float it with a higher metric instead.
+
+  - id: no-management-leak
+    description: "NEGATIVE: r1 has no default route pointing out of eth0, so nothing is quietly escaping through containerlab's management network."
+    display_command: "docker exec -it clab-netplus-static-routing-and-default-route-r1 ip route show default"
+    check:
+      node: r1
+      # Note what this does NOT assert: that there is no default route at all.
+      # r2 legitimately HAS one (via 10.0.12.1 out eth1). The fault being
+      # caught is specifically a default route out of eth0, the management
+      # interface, which would give a router somewhere to dump packets it has
+      # no real route for and make an unrouted network look healthy.
+      #
+      # TO-CONFIRM / KNOWN LIMITATION: a `check` runs on ONE node, so this
+      # grades r1, where a leak most directly fakes success for objective 1.
+      # The display_command above is the per-node form; content.mdx has the
+      # learner run the same check on r2 and r3 by hand. If the runner ever
+      # supports multi-node checks, split this into three.
+      command: >-
+        sh -c 'if ip route show default | grep -q eth0; then echo mgmt-default-present; else echo mgmt-default-absent; fi' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "mgmt-default-absent"   # TO-CONFIRM: route output prints the dev name.
+    hint: >
+      Containerlab gives every node an eth0 on its own management network with
+      a default route out of it, and every boot.sh in this lab deletes it on
+      purpose. Leave it in place and a router always has somewhere to send a
+      packet it has no route for, so the network appears to work while your
+      static routes do nothing. This objective is here so the lab cannot pass
+      by accident.

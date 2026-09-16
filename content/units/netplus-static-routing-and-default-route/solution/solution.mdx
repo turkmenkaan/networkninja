@@ -1,0 +1,100 @@
+# Solution: Static Routes and a Floating Backup
+
+## The whole routing table, on one page
+
+Five subnets, three routers. Every router is directly connected to some of them and has to be told about the rest.
+
+| Subnet | What it is | r1 | r2 | r3 |
+|---|---|---|---|---|
+| `10.0.10.0/24` | LAN A | connected (eth1) | **static** | **static, plus a backup** |
+| `10.0.12.0/24` | r1 to r2, primary leg 1 | connected (eth2) | connected (eth1) | **static** |
+| `10.0.23.0/24` | r2 to r3, primary leg 2 | **static** | connected (eth2) | connected (eth1) |
+| `10.0.13.0/24` | r1 to r3, the backup link | connected (eth3) | **static** | connected (eth3) |
+| `10.0.30.0/24` | LAN B | **static, plus a backup** | **static** | connected (eth2) |
+
+Every bold cell is a line you had to type. The connected ones appeared by themselves when the interface got an address.
+
+## The commands
+
+On r1:
+
+```bash
+ip route add 10.0.23.0/24 via 10.0.12.2 dev eth2
+ip route add 10.0.30.0/24 via 10.0.12.2 dev eth2 metric 100
+ip route add 10.0.30.0/24 via 10.0.13.3 dev eth3 metric 200
+```
+
+On r2:
+
+```bash
+ip route add 10.0.30.0/24 via 10.0.23.3 dev eth2
+ip route add default via 10.0.12.1 dev eth1
+```
+
+On r3:
+
+```bash
+ip route add 10.0.12.0/24 via 10.0.23.2 dev eth1
+ip route add 10.0.10.0/24 via 10.0.23.2 dev eth1 metric 100
+ip route add 10.0.10.0/24 via 10.0.13.1 dev eth3 metric 200
+```
+
+The completed files are `solution/r1/boot.sh`, `solution/r2/boot.sh` and `solution/r3/boot.sh`.
+
+## Why r2 gets a default route and the others do not
+
+r2 is missing three subnets: LAN A, LAN B, and the backup link. Look at where each one lives from r2's point of view:
+
+- LAN B is behind **r3**.
+- LAN A is behind **r1**.
+- the backup link is behind **r1** (either end works, but r1 is the sensible one).
+
+Two of the three point the same way, out of eth1 at r1, and between them they cover everything r2 does not already know. That is the definition of a default route: not "the internet", just "everything else, that way". So `default via 10.0.12.1` replaces both lines.
+
+The route to LAN B has to stay explicit, and longest prefix match is what keeps it working. A packet for `10.0.30.11` matches both `10.0.30.0/24` and `0.0.0.0/0`, and the /24 is the longer prefix, so it wins and the packet goes to r3. The default only catches what nothing more specific claimed.
+
+This is also why a default route on a transit router is safe here but would be a trap on r1 or r3: those two have a **choice** of paths to make, and a default route makes choices invisible.
+
+## Why the primary is the long way round
+
+Nothing physical decided this. `10.0.30.0/24` reachable via `10.0.12.2` at metric 100 beats the same prefix via `10.0.13.3` at metric 200 because **100 is less than 200**, and that is the entire comparison the Linux kernel makes once prefix lengths tie.
+
+That is a deliberately counter-intuitive setup: the direct r1-to-r3 link is one hop and the chosen path is two. Real networks look like this constantly. The direct link is the cheap DSL backup, the long way is the expensive MPLS circuit you already pay for, and hop count has nothing to do with which one you want carrying production traffic.
+
+### The Linux caveat, restated
+
+On Cisco gear a floating static floats because you gave it a **higher administrative distance** than the route it backs up. The Linux kernel has no administrative distance field at all. It does longest prefix match, then takes the **lowest metric**. Same idea, different knob. The lesson [routing and route selection](/units/netplus-routing-and-route-selection) covers the distinction; this lab is the Linux half of it, and the two do not contradict each other.
+
+## Why r3 needs a backup too, and this is the real lesson
+
+The most common way to get this lab almost right is to build the floating backup on r1 only. It looks complete. It even half works.
+
+Here is what happens when r1's eth2 goes down with only r1 floating:
+
+1. r1 loses its metric-100 route, falls back to metric 200, and sends h1's ping to r3 over the direct link. **The request arrives.**
+2. h2 replies. r3 looks up `10.0.10.0/24` and finds its metric-100 route via **r2**, which is still perfectly healthy as far as r3 can see, because the link that broke was r1's, not r3's.
+3. The reply goes r3 to r2. r2 hands it to `10.0.12.1`, which is unreachable. The reply dies there.
+
+The result is a one-way network and a ping that still fails, which feels like the failover did not work at all. It did. It just only happened on one of the two routers that needed it.
+
+**A static route reacts to its own link, and to nothing else.** r3 cannot see r1's failure, so r3 has to be given a reason of its own to fail over. In this lab that reason is the same event: if r2 lost power, r1's eth2 and r3's eth1 both lose carrier, and both routers float independently to the direct link. That is why the failure test in the lab downs an interface on each of them.
+
+This single fact is the entire argument for dynamic routing protocols. OSPF would have told r3 about r1's failure in a second or two, without anyone predicting the failure in advance or pre-writing a backup for it.
+
+## The objectives
+
+Every assertion is schema-derived and **TO-CONFIRM** (see `tasks.yaml`):
+
+1. `lan-a-reaches-lan-b`: h1 to 10.0.30.11 is `reachable`.
+2. `lan-b-reaches-lan-a`: h2 to 10.0.10.11 is `reachable`, graded separately because the return path is a separate set of routes.
+3. `primary-path-preferred`: on r1, the lowest-metric route to `10.0.30.0/24` has gateway `10.0.12.2`.
+4. `backup-route-installed`: on r1, the `10.0.13.3` route's metric is greater than the `10.0.12.2` route's. Graded as a relationship, so 10 and 20 pass just as well as 100 and 200.
+5. `no-management-leak`: r1 has no default route out of eth0.
+
+Objectives 3 and 4 describe the **steady state**. Run them straight after the failure test without restoring the links and objective 3 is supposed to fail, because the primary really is gone.
+
+## Honesty note
+
+This lab has **not yet been deployed**. Every output shown in `content.mdx` is illustrative, derived from documented iproute2 behaviour rather than observed on a live run, and is flagged **TO-CONFIRM**.
+
+The least certain part is the failover step, and it is worth naming precisely. It assumes the kernel stops selecting a route whose gateway sits on an interface that just went down. Confirm two things on a real host: that the metric-100 route is actually withdrawn on `ip link set eth2 down`, and whether it comes back when the link does (a manually added gateway route is expected **not** to return, unlike the connected route, which is why the restore step re-adds it). Each router also sets `net.ipv4.conf.all.ignore_routes_with_linkdown=1`, which is the knob that makes a route over a carrier-down link lose selection; that sysctl's presence and its behaviour on a veth whose far end was downed are both TO-CONFIRM. See the TO-CONFIRM blocks in `topology.clab.yml` and `tasks.yaml`.

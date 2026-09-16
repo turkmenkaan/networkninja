@@ -1,0 +1,159 @@
+# Objectives + verification for netplus-switching-capstone (CHALLENGE mode).
+#
+# Blank slate: configs/ carries addressing only. Every VLAN, every trunk and
+# every router subinterface asserted below is something the learner derived
+# from the spec in content.mdx.
+#
+# The reference design:
+#   sw1 eth1  access VLAN 10 untagged   h1 10.0.10.11/24
+#   sw1 eth2  access VLAN 20 untagged   h2 10.0.20.12/24
+#   sw1 eth3  trunk  VLAN 10            to sw2
+#   sw1 eth4  trunk  VLAN 10, 20        to r1
+#   sw2 eth1  access VLAN 10 untagged   h3 10.0.10.13/24
+#   sw2 eth2  access VLAN 30 untagged   h4 10.0.30.14/24
+#   sw2 eth3  trunk  VLAN 10            to sw1
+#   r1  eth1.10 10.0.10.1/24 , eth1.20 10.0.20.1/24 , no eth1.30
+#
+# Three of the six objectives are negative. They exist because the positive
+# three can all be satisfied by trunking every VLAN everywhere and routing all
+# of them, which would meet the letter of "these flows work" while destroying
+# the requirement the spec actually cares about.
+#
+# Each check is read-only and idempotent. Hints are collapsed in challenge
+# mode, so they are written as a last resort rather than as guidance.
+#
+# ============================ TO-CONFIRM ============================
+# NOTHING HERE HAS BEEN RUN. Every assertion is derived from documented
+# JSON schemas and tool behaviour, not from a live deploy. Confirm:
+#   - That `vlan_filtering 1` can be enabled on a bridge inside a
+#     containerlab node at all. If it cannot, every objective here is
+#     moot and Module 3 needs a different switch implementation.
+#   - `ip -j route get <dst>` shape: [{dst, gateway, dev, prefsrc}], and
+#     specifically that `gateway` IS present for an off-link destination
+#     and ABSENT for an on-link one. Objective 3 depends entirely on this.
+#   - `bridge -j vlan show` schema, which varies across iproute2
+#     versions (older builds emit a flat list, newer ones an array of
+#     {ifname, vlans:[{vlan, flags}]}). No objective below asserts on it
+#     yet, precisely because it is unpinned; the display_commands use the
+#     human-readable `bridge vlan show` instead. Pin the JSON schema in
+#     the baseline deploy before any future objective relies on it.
+#   - jq present on every node running a check (installed in each boot.sh).
+#
+# KNOWN GRADER GAP, to settle during verification. Objectives 4, 5 and 6
+# are all ping-based, and h4 has no default route by design. That means
+# they would also pass for a learner who wrongly trunked VLAN 30
+# everywhere and gave r1 an eth1.30: h4 could receive an echo request but
+# still could not route a reply, so the ping fails either way and the
+# objective goes green for the wrong reason. The fix is a seventh,
+# structural objective asserting that r1 holds no address in
+# 10.0.30.0/24, e.g. `ip -4 -j addr show | jq '{value: ([.[].addr_info[]?
+# | select(.local | startswith("10.0.30.")) ] | length)}'` equals 0.
+# It is not added here because this file is pinned at six objectives;
+# raise it with the owner.
+# A clean static review of this file is PARTIAL, never PASS.
+# ===================================================================
+
+objectives:
+  - id: vlan10-spans-both-switches
+    description: "h1 reaches h3 (10.0.10.13), so VLAN 10 crosses the inter-switch link."
+    display_command: "docker exec -it clab-netplus-switching-capstone-h1 ping -c 3 10.0.10.13"
+    check:
+      node: h1
+      command: >-
+        sh -c 'ping -c 3 -W 2 10.0.10.13 >/dev/null 2>&1 && echo reachable || echo unreachable' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "reachable"   # TO-CONFIRM on a real deploy.
+    hint: >
+      These two hosts share a subnet, so no router is involved and nothing here
+      is a routing problem. A VLAN with members on two switches has to be a
+      member of the port that joins them, on both of those switches.
+
+  - id: inter-vlan-routing-10-to-20
+    description: "h1 reaches h2 (10.0.20.12), so VLAN 10 and VLAN 20 are routed to each other."
+    display_command: "docker exec -it clab-netplus-switching-capstone-h1 ping -c 3 10.0.20.12"
+    check:
+      node: h1
+      command: >-
+        sh -c 'ping -c 3 -W 2 10.0.20.12 >/dev/null 2>&1 && echo reachable || echo unreachable' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "reachable"   # TO-CONFIRM on a real deploy.
+    hint: >
+      Three things have to be true at once: both VLANs reach the router's port,
+      the router has an interface inside each subnet, and each of those
+      interfaces holds the address the hosts already point their default route
+      at. Check all three before changing any of them.
+
+  - id: vlan10-routes-via-router
+    description: "On h1, the path to 10.0.20.12 leaves through gateway 10.0.10.1, proving the traffic is routed rather than bridged into one flat VLAN."
+    display_command: "docker exec -it clab-netplus-switching-capstone-h1 ip route get 10.0.20.12"
+    check:
+      node: h1
+      # `// "none"` keeps an on-link answer (no gateway field) from erroring the
+      # expression: it fails the assertion with a readable value instead.
+      command: >-
+        ip -j route get 10.0.20.12 | jq '{value: (.[0].gateway // "none")}'
+      parse: json
+      assert:
+        path: "$.value"
+        # TO-CONFIRM that `ip -j route get` emits `gateway` for an off-link
+        # destination. If the key is named differently in the packaged
+        # iproute2, this assertion needs rewriting, not relaxing.
+        equals: "10.0.10.1"
+    hint: >
+      This objective is aimed at a specific wrong answer: putting both subnets
+      into one VLAN, which makes the previous ping succeed with no router
+      involved. If the answer here is "none", h1 believes 10.0.20.12 is a
+      neighbour on its own segment, and your two VLANs are one VLAN.
+
+  - id: guest-cannot-reach-vlan10
+    description: "NEGATIVE: h4 cannot reach h1 (10.0.10.11). VLAN 30 has no way into VLAN 10."
+    display_command: "docker exec -it clab-netplus-switching-capstone-h4 ping -c 2 -W 2 10.0.10.11"
+    check:
+      node: h4
+      command: >-
+        sh -c 'ping -c 2 -W 2 10.0.10.11 >/dev/null 2>&1 && echo reachable || echo unreachable' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "unreachable"   # TO-CONFIRM on a real deploy.
+    hint: >
+      Isolation is not a rule you add, it is a connection you never make. If
+      this fails, something is carrying VLAN 30 somewhere it has no member, or
+      the router has an interface in a subnet it was never asked to serve.
+
+  - id: guest-cannot-reach-vlan20
+    description: "NEGATIVE: h4 cannot reach h2 (10.0.20.12). VLAN 30 has no way into VLAN 20 either."
+    display_command: "docker exec -it clab-netplus-switching-capstone-h4 ping -c 2 -W 2 10.0.20.12"
+    check:
+      node: h4
+      command: >-
+        sh -c 'ping -c 2 -W 2 10.0.20.12 >/dev/null 2>&1 && echo reachable || echo unreachable' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "unreachable"   # TO-CONFIRM on a real deploy.
+    hint: >
+      The spec says h4 reaches nothing outside its own VLAN, which means every
+      other VLAN, not just the interesting one. A design that walls VLAN 30 off
+      from VLAN 10 but not from VLAN 20 has not understood what it built.
+
+  - id: guest-unreachable-from-inside
+    description: "NEGATIVE: h1 cannot reach h4 (10.0.30.14). The isolation holds in the other direction too."
+    display_command: "docker exec -it clab-netplus-switching-capstone-h1 ping -c 2 -W 2 10.0.30.14"
+    check:
+      node: h1
+      command: >-
+        sh -c 'ping -c 2 -W 2 10.0.30.14 >/dev/null 2>&1 && echo reachable || echo unreachable' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "unreachable"   # TO-CONFIRM on a real deploy.
+    hint: >
+      Reachability is a round trip, so this is a different question from the
+      previous two even though it involves the same pair of segments. Ask what
+      route r1 would have to hold for this ping to succeed, then confirm it
+      does not hold it.

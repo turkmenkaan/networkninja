@@ -1,0 +1,21 @@
+id: netplus-router-on-a-stick
+type: lab
+title: "Router on a Stick"
+summary: "Two VLANs that cannot talk, one router, one trunk. Build a subinterface per VLAN and watch frames gain and lose their tag as traffic crosses between broadcast domains."
+path: network-plus-labs
+module: switching
+difficulty: beginner
+estimated_minutes: 30
+prerequisites: [netplus-build-vlans-and-a-trunk]
+tags: [network-plus, lab, vlan, inter-vlan-routing, subinterface]
+mode: guided
+
+# Ignored in Tier 1; consumed by the Tier 2 runner for scheduling/sizing.
+runtime:
+  nodes: 4
+  est_ram_mb: 512
+  images: [alpine]
+  est_boot_seconds: 25
+
+status: published
+version: 1

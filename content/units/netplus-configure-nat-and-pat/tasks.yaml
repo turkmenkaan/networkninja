@@ -1,0 +1,153 @@
+# Objectives + verification for netplus-configure-nat-and-pat.
+#
+# The end state these objectives grade:
+#   gw eth1 192.168.10.1/24  inside, h1's gateway
+#   gw eth2 192.168.20.1/24  inside, www's gateway
+#   gw eth3 203.0.113.1/24   outside, the one public address
+#   nat postrouting: oifname "eth3" masquerade                 (PAT, outbound)
+#   nat prerouting : iifname "eth3" tcp dport 8080
+#                    dnat to 192.168.20.20:80                  (port forward)
+#
+# GRADE BEHAVIOUR, NOT RULE TEXT. Not one check reads `nft list ruleset`.
+# Every objective is a probe in one direction of the policy matrix, so any
+# ruleset that produces the right behaviour passes, and a ruleset copied
+# verbatim that does not work fails. The negative objective is what stops a
+# learner from passing by routing the private space instead of translating it.
+#
+# Each check is read-only in the sense that matters: it observes state and
+# changes no configuration. Several send traffic (ping, curl), which is
+# unavoidable when the thing being graded is reachability.
+#
+# ============================ TO-CONFIRM ============================
+# NOTHING HERE HAS BEEN RUN. Every assertion is derived from documented
+# tool behaviour, not from a live deploy. Confirm:
+#   - NFTABLES WORKS AT ALL IN THIS CONTAINER. Everything below depends
+#     on it. See item 1 of the TO-CONFIRM block in topology.clab.yml.
+#   - busybox httpd CGI support and the REMAT... the REMOTE_ADDR variable,
+#     which objective 2 depends on entirely. FALLBACK if CGI does not
+#     work in this build: grade objective 2 from gw's conntrack table
+#     instead, with this check on node gw:
+#       sh -c 'conntrack -L 2>/dev/null | grep "src=192.168.10.11" | grep -q "dst=203.0.113.1 " && echo seen-as-gateway || echo not-seen' | jq -R '{value: .}'
+#     asserting "seen-as-gateway". That reads the same fact (the reply
+#     tuple is addressed to the gateway, not to h1) from the other end,
+#     and it duplicates objective 3's mechanism, which is why it is the
+#     fallback and not the first choice.
+#   - conntrack-tools inside a container: whether `conntrack -L` can read
+#     the namespace's table at all, and the EXACT text of an entry, which
+#     objective 3 greps. TO-CONFIRM whether this build offers JSON output
+#     (`-o json` or similar); these checks assume it does NOT and wrap
+#     text with `jq -R`. If JSON turns out to be available, rewrite
+#     objective 3 to assert on a field rather than on a grep.
+#   - CONNTRACK ENTRIES EXPIRE. An ICMP entry lives roughly 30 seconds
+#     after the last packet. Objective 3 therefore expects to run shortly
+#     after objective 1's probe; run these objectives IN ORDER. If
+#     objective 3 fails while objectives 1 and 2 pass, re-run objective
+#     1's ping and check again before believing it.
+#   - jq present on every node running a check (installed in each boot.sh).
+#   - `curl -s -m 5` failing produces an empty body, so the `; echo` in
+#     those checks is what keeps `jq -R` fed with exactly one line.
+# A clean static review of this file is PARTIAL, never PASS.
+# ===================================================================
+
+objectives:
+  - id: inside-reaches-outside
+    description: "h1 (192.168.10.11) reaches net (203.0.113.10), which it cannot do without translation because net has no route back into private space."
+    display_command: "docker exec -it clab-netplus-configure-nat-and-pat-h1 ping -c 3 203.0.113.10"
+    check:
+      node: h1
+      command: >-
+        sh -c 'ping -c 3 -W 2 203.0.113.10 >/dev/null 2>&1 && echo reachable || echo unreachable' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "reachable"   # TO-CONFIRM on a real deploy.
+    hint: >
+      A reply proves the ROUND trip, and the return half is the hard half here.
+      Check net's routing table: it has one connected route and nothing else, so
+      it can never deliver a packet addressed to 192.168.10.11. If the echo
+      request is leaving gw with its original source address, there is nothing
+      for the reply to come back to. Make the packet look like it came from gw.
+
+  - id: outside-sees-only-the-gateway
+    description: "Asked who it thinks it is talking to, net answers 203.0.113.1 (the gateway), not 192.168.10.11 (h1). Many inside hosts, one outside identity."
+    display_command: "docker exec -it clab-netplus-configure-nat-and-pat-h1 curl -s http://203.0.113.10/cgi-bin/whoami"
+    check:
+      node: h1
+      # net's CGI script echoes REMOTE_ADDR, the source address of the TCP
+      # connection as net saw it. `; echo` guarantees exactly one line for
+      # `jq -R` even when curl fails and prints nothing.
+      # TO-CONFIRM: busybox httpd CGI and REMOTE_ADDR. Conntrack-based fallback
+      # is written out in the header block above.
+      command: >-
+        sh -c 'curl -s -m 5 http://203.0.113.10/cgi-bin/whoami 2>/dev/null | tr -d "\r\n"; echo' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "203.0.113.1"   # TO-CONFIRM on a real deploy.
+    hint: >
+      This is the one objective that shows you NAT from the outside. If the
+      answer is empty, the request never completed and this is really objective
+      1 failing again. If the answer is 192.168.10.11, packets are being
+      forwarded rather than translated, and you are looking at the private
+      address leaking onto the public segment.
+
+  - id: translation-table-has-the-flow
+    description: "On gw, the connection tracking table holds an entry for h1's traffic whose reply is addressed to 203.0.113.1, which is the translation written down."
+    display_command: "docker exec -it clab-netplus-configure-nat-and-pat-gw conntrack -L"
+    check:
+      node: gw
+      # An entry is two tuples: what the sender sent, then what the reply is
+      # expected to look like. A src=192.168.10.11 entry whose REPLY tuple is
+      # addressed to dst=203.0.113.1 is proof of source translation. The
+      # trailing space in "dst=203.0.113.1 " keeps it from matching
+      # dst=203.0.113.10, which is the untranslated destination.
+      # TO-CONFIRM: that conntrack-tools can read the table here at all, and
+      # the exact entry text. Entries expire; see the header block.
+      command: >-
+        sh -c 'conntrack -L 2>/dev/null | grep "src=192.168.10.11" | grep -q "dst=203.0.113.1 " && echo translated || echo no-translation' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "translated"   # TO-CONFIRM on a real deploy.
+    hint: >
+      This table is why the return traffic finds its way home, and it is built
+      per FLOW, not per rule. If it is empty, either nothing has sent anything
+      recently (send a ping and look again within half a minute) or no NAT hook
+      is registered, in which case the kernel has no reason to track anything.
+
+  - id: port-forward-reaches-the-inside-server
+    description: "From net, http://203.0.113.1:8080/ returns the page served by www on 192.168.20.20:80. One port on the public address is mapped to one inside server."
+    display_command: "docker exec -it clab-netplus-configure-nat-and-pat-net curl -s http://203.0.113.1:8080/"
+    check:
+      node: net
+      # Graded on the BODY, so only a request that actually reached www can
+      # satisfy it. `; echo` guarantees one line for `jq -R` when curl fails.
+      command: >-
+        sh -c 'curl -s -m 5 http://203.0.113.1:8080/ 2>/dev/null | tr -d "\r\n"; echo' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        contains: "the inside web server"   # TO-CONFIRM on a real deploy.
+    hint: >
+      net is connecting to the GATEWAY's address on a port the gateway does not
+      serve. Something has to rewrite the destination early enough for the
+      routing decision to send it to www, which means the prerouting hook. Note
+      the two different port numbers: 8080 outside, 80 inside.
+
+  - id: outside-cannot-reach-inside-directly
+    description: "NEGATIVE: from net, the inside address 192.168.10.11 is unreachable. Private space stays private; only the one forwarded port is a way in."
+    display_command: "docker exec -it clab-netplus-configure-nat-and-pat-net ping -c 2 -W 2 192.168.10.11"
+    check:
+      node: net
+      command: >-
+        sh -c 'ping -c 2 -W 2 192.168.10.11 >/dev/null 2>&1 && echo reachable || echo unreachable' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "unreachable"   # TO-CONFIRM on a real deploy.
+    hint: >
+      This one passes at deploy time and your job is to not break it. It is here
+      because there is a way to make objective 1 look like it works that is not
+      NAT at all: give net a route back into the private space and let gw
+      forward. That would open the entire inside network to the entire outside
+      world, and this objective is what notices.

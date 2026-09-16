@@ -1,0 +1,154 @@
+# Solution: Routing Capstone
+
+## The design in one paragraph
+
+Three sites, two of them spokes and one of them a hub that is also the internet edge. The spokes have exactly one way out, so each needs exactly one route: a default pointing at the hub. The hub has three ways out and has to distinguish between them, so it needs a route per remote site LAN and cannot collapse them into a default. On top of that, and completely independent of it, the hub translates: source NAT outbound on the edge interface only, and a single destination NAT rule inbound for the one forwarded port. The two jobs share a box and share nothing else.
+
+## What each router needs
+
+| Router | Role | Routes it needs | Translation |
+|---|---|---|---|
+| r1 | Site A spoke | `default via 10.0.12.2` | none |
+| r3 | Site C spoke | `default via 10.0.23.2` | none |
+| r2 | hub and internet edge | `192.168.10.0/24 via 10.0.12.1` and `192.168.30.0/24 via 10.0.23.3` | masquerade out eth4, DNAT 8080 to h1:80 |
+
+Completed configs: `solution/r1/boot.sh`, `solution/r2/boot.sh`, `solution/r3/boot.sh`. The hosts and `net` were already complete; nothing about them changes.
+
+## Why the spokes get away with one route each
+
+r1 boots with two connected routes, `192.168.10.0/24` on eth1 and `10.0.12.0/24` on eth2. Everything else in the universe, the other two site LANs and the entire outside, is reachable through exactly one next hop: 10.0.12.2. When every destination you do not already know takes the same first step, a default route is not a shortcut, it is the accurate description.
+
+The same three explicit routes would also pass:
+
+```bash
+ip route add 192.168.20.0/24 via 10.0.12.2
+ip route add 192.168.30.0/24 via 10.0.12.2
+ip route add 203.0.113.0/24 via 10.0.12.2
+```
+
+Three lines that say what one line already said. Worth writing once to see that they are the same statement, then deleting.
+
+## Why the hub needs the most
+
+r2 boots with four connected routes: its own LAN, both WAN links, and the outside segment. Two prefixes are missing, `192.168.10.0/24` and `192.168.30.0/24`, and they are not in the same direction. One is behind r1 on eth2, the other is behind r3 on eth3. A default route can only name one next hop, so it can only ever be right about one of them.
+
+```bash
+ip route add 192.168.10.0/24 via 10.0.12.1
+ip route add 192.168.30.0/24 via 10.0.23.3
+```
+
+That is the entire routing answer for the hub, and it is what makes Site A to Site C work. A packet from h1 to h3 is handled three times: r1 sends it to r2 because of its default, r2 sends it to r3 because of the second line above, and r3 delivers it on its connected LAN. The reply retraces the same three decisions in reverse, which is why the transitive objective fails when any one of the three routers is right and the other two are not.
+
+r2 needs no default route of its own. `net` is directly connected, and there is nothing behind `net`.
+
+## Why masquerade belongs only on the edge interface
+
+The rule that gives every inside host one outside identity:
+
+```bash
+nft add table ip nat
+nft 'add chain ip nat postrouting { type nat hook postrouting priority srcnat ; policy accept ; }'
+nft add rule ip nat postrouting ip saddr 192.168.0.0/16 oifname eth4 masquerade
+```
+
+`oifname eth4` is the load-bearing half. Postrouting sees every packet r2 forwards, including Site A to Site C transit, which enters on eth2 and leaves on eth3. Drop the interface match and that transit traffic gets rewritten too: h3 starts seeing Site A's packets sourced from one of r2's addresses, replies go back to r2 instead of to h1, and the inter-site objectives break. They break in a way that reads as a routing fault, because the symptom is asymmetric reachability, and the cause is a translation rule with too wide a scope. Time lost to that is the most expensive hour in this lab.
+
+`masquerade` rather than `snat to 203.0.113.1` is a small convenience: masquerade takes the outgoing interface's current address, so the rule survives a readdressed edge. On a static edge like this one, the two are equivalent.
+
+Why `192.168.0.0/16` as the source match rather than three separate rules: all three site LANs are inside it, and nothing else in the lab is. It is one statement of the idea "private space goes out translated".
+
+## Why the port forward needs a DNAT rule and a route back
+
+The inbound half:
+
+```bash
+nft 'add chain ip nat prerouting { type nat hook prerouting priority dstnat ; policy accept ; }'
+nft add rule ip nat prerouting iifname eth4 tcp dport 8080 dnat to 192.168.10.11:80
+```
+
+That rewrites the destination of `203.0.113.1:8080` to `192.168.10.11:80` before routing happens, which is why the rule lives in prerouting: the routing decision has to be made against the new destination, or the packet gets delivered locally to r2 instead of forwarded to Site A.
+
+Now follow the reply. h1 answers, and its answer is addressed to 203.0.113.10, because DNAT rewrote only the destination and left the source alone. h1 sends it to its default gateway, r1. r1 has to know what to do with `203.0.113.0/24`, and the only thing that tells it is the default route added in the routing half of the solution. Without that route, the request arrives, h1 answers, r1 drops the answer, and `curl` on `net` hangs until it times out. From the outside that failure is indistinguishable from the DNAT rule not existing.
+
+Then, back on r2, connection tracking recognises the reply as belonging to the DNAT'd flow and reverses the translation, so `net` sees an answer from `203.0.113.1:8080`, which is what it asked. That reversal is the kernel's job and not something the config states. If the request reaches h1 and the reply reaches r2 and still nothing comes out, connection tracking is where to look.
+
+Three separate things, one objective. This is the lab's real lesson: a packet that routes correctly can still be dropped for want of a translation, and a packet that is translated correctly can still be dropped for want of a route back.
+
+## The commands, in order
+
+```bash
+# Site A spoke
+docker exec -it clab-netplus-routing-capstone-r1 ip route add default via 10.0.12.2
+
+# Site C spoke
+docker exec -it clab-netplus-routing-capstone-r3 ip route add default via 10.0.23.2
+
+# Hub: the two prefixes it cannot infer
+docker exec -it clab-netplus-routing-capstone-r2 ip route add 192.168.10.0/24 via 10.0.12.1
+docker exec -it clab-netplus-routing-capstone-r2 ip route add 192.168.30.0/24 via 10.0.23.3
+
+# Edge: outbound translation, edge interface only
+docker exec -it clab-netplus-routing-capstone-r2 nft add table ip nat
+docker exec -it clab-netplus-routing-capstone-r2 nft 'add chain ip nat postrouting { type nat hook postrouting priority srcnat ; policy accept ; }'
+docker exec -it clab-netplus-routing-capstone-r2 nft add rule ip nat postrouting ip saddr 192.168.0.0/16 oifname eth4 masquerade
+
+# Edge: one port inbound
+docker exec -it clab-netplus-routing-capstone-r2 nft 'add chain ip nat prerouting { type nat hook prerouting priority dstnat ; policy accept ; }'
+docker exec -it clab-netplus-routing-capstone-r2 nft add rule ip nat prerouting iifname eth4 tcp dport 8080 dnat to 192.168.10.11:80
+```
+
+Live `ip` and `nft` commands do not survive `containerlab destroy`. To keep the answer, copy `solution/r1/boot.sh`, `solution/r2/boot.sh` and `solution/r3/boot.sh` over the matching files in `configs/` and redeploy; the topology binds `configs/`, not `solution/`.
+
+## Reading your own work
+
+Routing first, because translation cannot fix a missing route:
+
+```bash
+docker exec -it clab-netplus-routing-capstone-r2 ip route show
+docker exec -it clab-netplus-routing-capstone-r1 ip route get 192.168.30.11
+```
+
+`ip route get` is the fastest diagnostic in the lab. It reports the decision a router would actually make for one destination, which is a different and more useful thing than the table you meant to build.
+
+Then translation, from the only vantage point that can prove it, the outside:
+
+```bash
+docker exec -it clab-netplus-routing-capstone-h3 curl -s http://203.0.113.10/cgi-bin/whoami
+```
+
+`net` reports the source address it sees. Behind PAT that is `203.0.113.1` no matter which site asked. If it reports a `192.168` address, translation is not happening; if `curl` returns nothing at all, the packet either never arrived or arrived untranslated, and `net` has no route to answer a private address.
+
+The translation table on r2 says the same thing from the inside, while an entry is still live:
+
+```bash
+docker exec -it clab-netplus-routing-capstone-r2 conntrack -L -p icmp
+```
+
+Each entry carries both tuples. The original is `src=192.168.30.11 dst=203.0.113.10`; the reply is `src=203.0.113.10 dst=203.0.113.1`, and that reply destination is the translated address. ICMP entries expire in roughly thirty seconds, so generate traffic and look immediately.
+
+## The objectives
+
+Every assertion is schema-derived and **TO-CONFIRM** (see `tasks.yaml`):
+
+1. `site-a-reaches-site-b`: h1 to 192.168.20.11 is `reachable`.
+2. `site-b-reaches-site-c`: h2 to 192.168.30.11 is `reachable`.
+3. `site-a-reaches-site-c`: h1 to 192.168.30.11 is `reachable`.
+4. `sites-reach-the-internet`: h3 to 203.0.113.10 is `reachable`.
+5. `outside-sees-one-address`: net reports the source address as `203.0.113.1`.
+6. `port-forward-reaches-site-a`: net gets h1's page from `http://203.0.113.1:8080/`.
+7. `outside-cannot-reach-inside` (negative): net to 192.168.20.11 is `unreachable`.
+8. `mgmt-path-not-used` (negative): r2 has no default route out eth0.
+
+Objectives 7 and 8 are there so that solving the problem asked is the only way through. A route into private space on `net`, or a translation rule wide enough to cover more than the single forwarded port, buys objective 6 and loses objective 7. A surviving management default route on r2 can make traffic appear to work for reasons that have nothing to do with the network you built.
+
+## Honesty note
+
+This lab has **not been deployed**. Every command and every output above is derived from documented iproute2 and nftables behaviour rather than observed on a live run, and is flagged **TO-CONFIRM**.
+
+Three things carry real uncertainty, in descending order:
+
+1. **nftables inside a container.** The `ip nat` table needs NET_ADMIN and the host kernel's `nf_tables`, `nf_nat` and `nf_conntrack` modules. If `nft` fails with "Operation not supported", objectives 5, 6 and 7 are all unreachable, and that is a lab bug rather than a learner error.
+2. **Connection tracking reversing the DNAT** on the reply path, which objective 6 depends on and no line of config states.
+3. **busybox CGI support on alpine:3.22**, which objective 5's mechanism uses. `tasks.yaml` documents two fallbacks: reading `conntrack -L` on r2, or `tcpdump -n -i eth1` on `net`.
+
+See the TO-CONFIRM blocks in `topology.clab.yml` and `tasks.yaml` for the full list.

@@ -1,0 +1,127 @@
+# Solution: Configure DHCP and DNS
+
+The finished file is `solution/svc/dnsmasq.conf`. Everything the learner writes lives in that one file; no other node in the lab is theirs to touch.
+
+## The whole configuration, in order
+
+```
+# listen only on the lab segments, never on containerlab's management network
+interface=eth1
+interface=eth2
+interface=eth3
+bind-interfaces
+
+# DNS: no upstream, no /etc/hosts, one zone
+no-resolv
+no-hosts
+domain=lab.example
+
+log-dhcp
+log-queries
+
+# two scopes, one per client segment
+dhcp-range=set:seg51,192.168.51.100,192.168.51.150,255.255.255.0,2m
+dhcp-range=set:seg52,192.168.52.100,192.168.52.150,255.255.255.0,2m
+
+# options 3, 6 and 15
+dhcp-option=tag:seg51,option:router,192.168.51.1
+dhcp-option=tag:seg51,option:dns-server,192.168.51.1
+dhcp-option=tag:seg52,option:router,192.168.52.1
+dhcp-option=tag:seg52,option:dns-server,192.168.52.1
+dhcp-option=option:domain-name,lab.example
+
+# the reservation, keyed on the MAC read from h2 during the lab
+dhcp-host=<h2's MAC>,192.168.52.60
+
+# A record and PTR record in one directive
+host-record=srv.lab.example,192.168.53.20
+```
+
+Apply it with `docker restart clab-netplus-configure-dhcp-and-dns-svc`. dnsmasq reads its config once, at startup, and runs as PID 1 in that container.
+
+## Why there is no exclusion range in this file
+
+Because dnsmasq does not have them.
+
+On a Windows or Cisco DHCP server, a scope is the whole subnet and exclusions are holes you punch in it: serve `192.168.51.0/24`, exclude `.1` through `.99`, exclude `.151` through `.254`. Two separate concepts, configured separately, and the exam treats them that way.
+
+dnsmasq has one concept. The range bounds are the pool, and every address outside them is excluded by never having been offered. `dhcp-range=...,192.168.51.100,192.168.51.150,...` leaves `.1` (the gateway) and everything from `.151` up untouched.
+
+The intent is identical in both designs, and it is the part worth remembering: **the pool must never be able to hand out an address something else already owns.** A client that gets the gateway's address takes the segment down, and it does it in a way that looks like a hardware fault.
+
+Teaching this honestly matters more than smoothing it over. A learner who comes away thinking "dnsmasq exclusions go here" has learned a fact that does not exist.
+
+## Why the reservation sits outside the pool
+
+`192.168.52.60` is not in the `.100` to `.150` range. That is deliberate, and it is the convention on any DHCP server: if the pool cannot reach the reserved address, a dynamic lease can never collide with it, regardless of how the server handles the overlap.
+
+The reservation address is also the one value in this lab that cannot be shipped. Containerlab generates a fresh MAC for every node on every deploy, so the learner reads it live:
+
+```bash
+docker exec -it clab-netplus-configure-dhcp-and-dns-h2 ip -j link show eth1 | jq -r '.[0].address'
+```
+
+That is not a lab artifact. It is the actual operational cost of reservations: they bind an address to one piece of hardware, and replacing a failed network card silently breaks the binding.
+
+### Reservation, or static?
+
+srv and h2 both have addresses that never change, and they got there in opposite ways.
+
+srv is **static**: the address is written into srv's own boot script. The DHCP server has never heard of it, which means the DHCP server could hand the same address to somebody else tomorrow. Nothing stops it except the pool bounds.
+
+h2 has a **reservation**: h2 is configured exactly like every other client and the fixed address is one line on the DHCP server, where every other address on the network is already recorded. One place to look, one place to change, and the server knows the address is spoken for.
+
+That is why reservations are the normal answer for printers, cameras, access points and most servers, and why "just set it static" creates a documentation problem that surfaces two years later.
+
+## Why `host-record` and not `address=`
+
+This is the trap in the DNS half, and objective 5 is built to catch it.
+
+- `host-record=srv.lab.example,192.168.53.20` creates the A record **and** the matching PTR record.
+- `address=/srv.lab.example/192.168.53.20` creates the forward answer **only**.
+
+A learner who uses `address=` sees `dig +short srv.lab.example` return the right thing and reasonably concludes DNS is finished. Then `dig +short -x 192.168.53.20` returns nothing.
+
+**Forward and reverse are two separate records pointing in opposite directions through the namespace.** Forward lives under `lab.example`; reverse lives under `53.168.192.in-addr.arpa`. Nothing makes one follow from the other, which is why real networks so often have forward records and broken reverse, and why the things that check reverse (mail servers, SSH logging, monitoring) are usually what discovers it.
+
+## Why the options are written out even though dnsmasq defaults them
+
+dnsmasq fills in option 3 (router) and option 6 (dns-server) with its own address on the receiving interface when you do not specify them. So the five `dhcp-option` lines above are, on this specific server, optional.
+
+They are in the solution anyway, and the lab says plainly why: on every other DHCP server, and in every exam question, those options are yours to set and nothing appears without them. A lab that let the learner skip them would be teaching a dnsmasq habit rather than teaching DHCP.
+
+This also means **objective 2 is weaker than it appears**, and `tasks.yaml` says so in its header. A learner who wrote only the two `dhcp-range` lines still passes it. The objective grades the outcome (the client came up with a working gateway), which is the right thing to grade and the thing that transfers.
+
+## The objectives
+
+Every assertion is schema-derived and **TO-CONFIRM** (see `tasks.yaml`):
+
+1. `client-got-a-lease`: h1's eth1 holds an IPv4 address inside 192.168.51.100 to .150.
+2. `client-got-its-options`: h1's default route via eth1 has gateway 192.168.51.1 (option 3 landed).
+3. `reservation-honoured`: h2's eth1 holds exactly 192.168.52.60.
+4. `forward-lookup-works`: from h1, `dig +short srv.lab.example` is 192.168.53.20, asked of the resolver DHCP supplied rather than one named on the command line, so it grades option 6 at the same time.
+5. `reverse-lookup-works`: from h1, `dig +short -x 192.168.53.20` contains `srv.lab.example`. Matched with `contains` because a PTR answer is fully qualified and ends in a dot.
+6. `no-management-leak`: h1 has no default route out of eth0.
+
+**The objectives must be run in order.** Objective 3 cannot pass before objective 1 has (h2 needs a working scope before it can be moved off one), and objectives 4 and 5 need the resolver objective 1 delivered.
+
+Not one objective reads `dnsmasq.conf` or asks dnsmasq what it believes. Every one of them looks at what a client actually ended up holding, because a scope that is syntactically perfect and never reaches a client is worth nothing. A learner who chose different range bounds still passes 1 and 2.
+
+**tcpdump appears nowhere in `tasks.yaml`**, by rule. It teaches (the DORA capture in Step 4 is the best few seconds in the lab) but it blocks, it needs traffic to occur while it watches, and it leaves nothing durable behind. Every check reads the artifact the exchange left: the address on the interface, the route in the table, the answer from the resolver.
+
+## Honesty note
+
+This lab has **not yet been deployed**. Every output shown in `content.mdx` is illustrative, derived from documented dnsmasq, busybox and iproute2 behaviour rather than observed on a live run, and is flagged **TO-CONFIRM**.
+
+**DHCP inside containerlab is the least proven thing here, and nothing else in this repository has run a DHCP exchange.** The specific unknowns, each of which invalidates everything after it:
+
+- **The client script.** busybox `udhcpc` configures nothing itself. It execs a script, by default `/usr/share/udhcpc/default.script`, and that script is what applies the address, installs the option-3 default route and rewrites `/etc/resolv.conf` from option 6. Confirm it exists and is executable on `alpine:3.22`. If it is missing, every objective fails. Each client's `boot.sh` checks for it and prints a FATAL while staying up, rather than exiting silently.
+- **Broadcast across a containerlab veth.** A DISCOVER goes from 0.0.0.0 to 255.255.255.255 before the client has an address. Confirm it reaches dnsmasq and that the OFFER gets back.
+- **The management network.** Docker addresses eth0 itself rather than running a DHCP server on it, so there should be no second server answering, but confirm it: a rogue OFFER from the management side would make this lab lie. dnsmasq is pinned to eth1, eth2 and eth3 with `bind-interfaces` so it can never serve the management segment in the other direction.
+- **udhcpc flags.** Each client runs `udhcpc -i eth1 -f` as PID 1, foreground, retrying forever. Confirm `-f` is supported by this busybox build and that a failed lease does not make it exit and take the container down.
+- **Applying a config change means restarting svc.** dnsmasq does not re-read its config on SIGHUP and is PID 1, so the lab uses `docker restart`. Confirm a containerlab node keeps its injected veths across a Docker restart; Docker can rebuild a container's network sandbox. `content.mdx` already carries the destroy-and-deploy fallback if it does not.
+- **The out-of-pool reservation.** dnsmasq documents that a `dhcp-host` address need not fall inside a `dhcp-range` as long as a range covers the subnet. If a real deploy refuses, move the reservation to `192.168.52.150` in this file, in the TODO in `configs/svc/dnsmasq.conf`, and in objective 3's expected value, all three together.
+- **NAK-then-rediscover.** Objective 3 assumes that when h2 requests its old pool address after the reservation is added, dnsmasq NAKs it and the client starts over from DISCOVER. Confirm on this busybox build. `content.mdx` gives the learner a flush-and-retry fallback.
+- **The trailing dot** on the generated PTR in objective 5, which is why that assertion uses `contains`.
+
+See the TO-CONFIRM blocks in `topology.clab.yml` and `tasks.yaml` for the full list. Per the repository's honesty rule, a clean static review of this lab is **PARTIAL**, never **PASS**.

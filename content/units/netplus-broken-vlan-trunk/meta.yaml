@@ -1,0 +1,21 @@
+id: netplus-broken-vlan-trunk
+type: lab
+title: "Broken VLAN Trunk"
+summary: "A new switch went in over the weekend and two complaints landed on Monday. One VLAN stops at the trunk, and one host answers from the wrong broadcast domain."
+path: network-plus-labs
+module: switching
+difficulty: beginner
+estimated_minutes: 30
+prerequisites: [netplus-router-on-a-stick]
+tags: [network-plus, lab, broken, vlan, trunking, troubleshooting]
+mode: broken
+
+# Ignored in Tier 1; consumed by the Tier 2 runner for scheduling/sizing.
+runtime:
+  nodes: 6
+  est_ram_mb: 768
+  images: [alpine]
+  est_boot_seconds: 30
+
+status: published
+version: 1

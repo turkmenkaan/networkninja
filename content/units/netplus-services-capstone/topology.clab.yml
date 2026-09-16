@@ -1,0 +1,150 @@
+# Lab name -> containers are named clab-netplus-services-capstone-<node>.
+#
+# Five nodes. One router, one services host, two DHCP clients, one server.
+# Containerlab links are point to point, so every link below is its own /24
+# and r1 is the router for all four of them. That is the shape that makes
+# this a capstone: the DHCP server sits on ONE segment and every client sits
+# on a DIFFERENT one, and routers do not forward broadcasts.
+#
+#   r1:eth1 192.168.60.1/24  <--> svc:eth1 192.168.60.10/24   services, STATIC
+#   r1:eth2 192.168.61.1/24  <--> h1:eth1                     DHCP client
+#   r1:eth3 192.168.70.1/24  <--> h2:eth1                     DHCP client
+#   r1:eth4 192.168.71.1/24  <--> app:eth1 192.168.71.40/24   server, STATIC
+#
+# ============================ TO-CONFIRM ============================
+# This lab has NOT been run through a `containerlab deploy`. NOTHING below
+# has been observed on a live host. Confirm during the verification pass:
+#
+#   1. IMAGE: alpine:3.22 is the only tag verified in this repo (see
+#      content/units/snmp-observe-a-walk). The base image ships busybox
+#      only, so every node `apk add`s its tools at boot, which needs CDN
+#      reachability from inside the lab. A pre-baked image is the fix.
+#   2. PACKAGES: iproute2 (busybox `ip` has no `-j` JSON output), iputils,
+#      bind-tools (for `dig`), jq everywhere; dnsmasq on r1 and svc; chrony
+#      on svc and on the clients. Package names are TO-CONFIRM on
+#      alpine:3.22, and the chrony package name in particular has no
+#      precedent anywhere in this repo.
+#   3. DHCP RELAY INSIDE CONTAINERLAB is the single biggest unknown in this
+#      lab, and every objective except the negative one is downstream of it.
+#      dnsmasq's `dhcp-relay=<local address>,<server>` has to bind to the
+#      client-facing interfaces, receive a broadcast DISCOVER, and re-send it
+#      as a unicast stamped with the receiving interface's own address (the
+#      giaddr field). Confirm that (a) dnsmasq will run in relay mode at all
+#      in this environment, (b) the relay and the server can coexist as
+#      separate dnsmasq processes on separate nodes, and (c) the giaddr stamp
+#      actually arrives, because without it the server cannot pick a scope.
+#      If relaying cannot be made to work, that is a LAB BUG, not a learner
+#      error, and this lab needs redesigning rather than debugging.
+#   4. udhcpc BEHAVIOUR: busybox's DHCP client is what h1 and h2 run. Its
+#      flags (`-i`, `-f`, `-s`), the names of the variables it exports to its
+#      event script (notably `serverid`, `ntpsrv`, `mask` vs `subnet`), and
+#      whether it retries indefinitely rather than giving up before the
+#      learner has built the server are all TO-CONFIRM.
+#   5. /etc/resolv.conf IS A BIND MOUNT. Docker mounts its own resolv.conf
+#      into every container. The stock busybox udhcpc script writes a temp
+#      file and renames it over the target, and renaming over a mount point
+#      fails, so the resolver silently never updates. This lab's client
+#      script truncates and appends in place instead. Confirm that this
+#      works and that containerlab has not mounted the file read-only.
+#   6. CHRONY IN A CONTAINER: containers share the host's clock and cannot
+#      set it. `local stratum 10` is what lets chronyd serve time from its
+#      own unsynchronised clock. Confirm the config path
+#      (/etc/chrony/chrony.conf on Alpine), that chronyd starts without a
+#      writable drift file or RTC, and that `chronyd -Q` works as a one-shot
+#      query on a client. See the honesty note in content.mdx: wall-clock
+#      correctness is deliberately NOT graded, and cannot be.
+#   7. PRIVILEGES: r1 sets net.ipv4.ip_forward, which needs a writable
+#      /proc/sys. Confirm containerlab grants that.
+#   8. MANAGEMENT DEFAULT ROUTE: containerlab attaches eth0 to its own
+#      management network with a default route out of it. Every boot.sh
+#      deletes it. This matters more here than in most labs: containerlab's
+#      management network carries a working DNS resolver, so a surviving
+#      eth0 default route can make the name-resolution objectives pass for
+#      reasons that have nothing to do with the server the learner built.
+#   9. INTERFACE NAMING: veths are assumed to appear with exactly the names
+#      declared in the links below. r1 carries four of them and the roles are
+#      not interchangeable, so this matters more here than usual.
+#
+# CHALLENGE MODE: configs/ carries addressing and nothing else. configs/svc
+# ships a dnsmasq.conf and a chrony.conf that are comment headers only, which
+# is enough for the services to start and not enough for them to do anything.
+# There are no TODO markers and no hints anywhere in configs/.
+#
+# The one exception is the udhcpc event script that configs/h1/boot.sh and
+# configs/h2/boot.sh write out. That is CLIENT plumbing, the part every real
+# operating system already ships, and it is deliberately not part of the
+# puzzle. The exercise is the server side.
+#
+# Every node's `cmd` guards its own bind mount: Docker silently creates the
+# host side of a bind as an empty DIRECTORY when it cannot see the source
+# path, so without this a node boots on defaults, silently.
+# ===================================================================
+
+name: netplus-services-capstone
+
+topology:
+  nodes:
+    r1:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/r1/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - on macOS this happens when the lab directory sits outside the
+        paths your Docker VM shares (usually only your home directory).
+        Move the lab under your home directory and redeploy.';
+        exit 1; fi; exec sh /boot.sh"
+
+    svc:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/svc/boot.sh:/boot.sh
+        - configs/svc/dnsmasq.conf:/etc/dnsmasq.conf
+        - configs/svc/chrony.conf:/etc/chrony/chrony.conf
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+    h1:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/h1/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+    h2:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/h2/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+    app:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/app/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+  links:
+    # SERVICES  192.168.60.0/24: r1 eth1 .1  <----> svc eth1 .10
+    - endpoints: ["r1:eth1", "svc:eth1"]
+    # CLIENT A  192.168.61.0/24: r1 eth2 .1  <----> h1 eth1 (DHCP)
+    - endpoints: ["r1:eth2", "h1:eth1"]
+    # CLIENT B  192.168.70.0/24: r1 eth3 .1  <----> h2 eth1 (DHCP)
+    - endpoints: ["r1:eth3", "h2:eth1"]
+    # SERVERS   192.168.71.0/24: r1 eth4 .1  <----> app eth1 .40
+    - endpoints: ["r1:eth4", "app:eth1"]

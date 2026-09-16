@@ -52,30 +52,30 @@ modules:
   - id: switching
     title: "Switching, VLANs, and the Layer-2 Path"
     units:
-      - { id: netplus-switching-and-mac-learning,        status: planned }
-      - { id: netplus-vlans-and-trunking,                status: planned }
-      - { id: netplus-build-vlans-and-a-trunk,           status: planned }
-      - { id: netplus-router-on-a-stick,                 status: planned }
-      - { id: netplus-broken-vlan-trunk,                 status: planned }
-      - { id: netplus-switching-capstone,                status: planned }
+      - { id: netplus-switching-and-mac-learning,        status: published }
+      - { id: netplus-vlans-and-trunking,                status: published }
+      - { id: netplus-build-vlans-and-a-trunk,           status: published }
+      - { id: netplus-router-on-a-stick,                 status: published }
+      - { id: netplus-broken-vlan-trunk,                 status: published }
+      - { id: netplus-switching-capstone,                status: published }
 
   - id: routing-and-nat
     title: "Routing, NAT, and Path Selection"
     units:
-      - { id: netplus-routing-and-route-selection,       status: planned }
-      - { id: netplus-nat-pat-and-gateway-redundancy,    status: planned }
-      - { id: netplus-static-routing-and-default-route,  status: planned }
-      - { id: netplus-configure-nat-and-pat,             status: planned }
-      - { id: netplus-routing-capstone,                  status: planned }
+      - { id: netplus-routing-and-route-selection,       status: published }
+      - { id: netplus-nat-pat-and-gateway-redundancy,    status: published }
+      - { id: netplus-static-routing-and-default-route,  status: published }
+      - { id: netplus-configure-nat-and-pat,             status: published }
+      - { id: netplus-routing-capstone,                  status: published }
 
   - id: network-services
     title: "Core Network Services: DHCP, DNS, and NTP"
     units:
-      - { id: netplus-dhcp-and-dora,                     status: planned }
-      - { id: netplus-dns-fundamentals,                  status: planned }
-      - { id: netplus-configure-dhcp-and-dns,            status: planned }
-      - { id: netplus-broken-name-resolution,            status: planned }
-      - { id: netplus-services-capstone,                 status: planned }
+      - { id: netplus-dhcp-and-dora,                     status: published }
+      - { id: netplus-dns-fundamentals,                  status: published }
+      - { id: netplus-configure-dhcp-and-dns,            status: published }
+      - { id: netplus-broken-name-resolution,            status: published }
+      - { id: netplus-services-capstone,                 status: published }
 
   - id: security
     title: "Network Security"

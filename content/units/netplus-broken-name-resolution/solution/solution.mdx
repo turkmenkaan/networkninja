@@ -1,0 +1,388 @@
+# Solution: Broken Name Resolution
+
+> Work the problem first. The value in a break-fix lab is the symptom-to-cause mapping, not the three lines of fix at the end of it.
+
+## The faults
+
+Three independent faults. Two of them share a file, which is a coincidence of where configuration lives and not a shared cause.
+
+| # | Ticket | File | What was wrong | Symptom it caused |
+|---|---|---|---|---|
+| 1 | "The internet is down" | `configs/svc/dnsmasq.conf` | The design floor scope hands out `option:dns-server,192.168.53.99`. Nothing has ever listened on that address. | h1 gets a correct address, mask, gateway and lease, reaches everything by address, and resolves no name at all. |
+| 2 | "It can't connect at all" | `configs/svc/dnsmasq.conf` | The warehouse scope is two addresses wide, `192.168.52.50` to `.51`, and both are claimed by `dhcp-host` reservations for the two stock cameras. Nothing is left to allocate. | h2 gets no lease, and its boot script stages the link-local address a Windows client would have self-assigned. |
+| 3 | "The dashboard is full of numbers" | `configs/svc/dnsmasq.conf` | `srv.lab.example` is published with `address=/srv.lab.example/192.168.53.20`, which creates a forward answer and no PTR record. | `dig srv.lab.example` works. `dig -x 192.168.53.20` returns nothing. |
+
+Corrected files: `solution/svc/dnsmasq.conf` and `solution/h2/boot.sh`. The three changed lines in the dnsmasq config are each marked `SOLUTION`. The change to `h2/boot.sh` removes staging, not a fault, and is explained at the bottom of this page.
+
+### The faults are independently discoverable
+
+None of them masks another, and no one of them has to be fixed before another's evidence is readable:
+
+| State | h1 resolves a name | h1 pings by address | h2 has a lease | mon reverses .53.20 |
+|---|---|---|---|---|
+| All three present | fails | **works** | fails | fails |
+| Fault 1 fixed only | **works** | works | fails | fails |
+| Fault 2 fixed only | fails | works | **works** | fails |
+| Fault 3 fixed only | fails | works | fails | **works** |
+| All three fixed | works | works | works | works |
+
+That is the property to check during verification: fix each fault alone, from a clean deploy, and confirm it moves exactly one column and leaves the others where they were.
+
+Note the column that is green on every row. h1 reaches `192.168.53.20` by address before anything is fixed, during every intermediate state, and at the end. That is objective 2, and it is in `tasks.yaml` precisely because it never changes.
+
+---
+
+## The diagnostic that separates the whole lab
+
+Before the three tickets, one technique, because two of these three faults get misdiagnosed without it.
+
+**Ping the address. Then ping the name.**
+
+```bash
+docker exec -it clab-netplus-broken-name-resolution-h1 ping -c 3 192.168.53.20
+docker exec -it clab-netplus-broken-name-resolution-h1 ping -c 3 srv.lab.example
+```
+
+Four outcomes, and each one sends you somewhere different:
+
+| Address | Name | What it means |
+|---|---|---|
+| works | works | Not a network fault. Look at the application. |
+| works | fails | **Name resolution.** The data path is proven good by the first command. Stop looking at cables, links, routes, gateways and masks. |
+| fails | fails | Connectivity. The name is a distraction; take it out of the test. |
+| fails | works | The name resolved to something you cannot reach. The lookup worked; the answer or the path is wrong. |
+
+A user cannot give you this information. From a browser, "no route to the server" and "no idea what that name means" produce the same blank page, which is why both arrive as "the internet is down". Two commands turn a two-word ticket into a halved problem, and they cost nothing.
+
+---
+
+## Ticket 1: the resolver points at a server that does not exist
+
+### Symptom
+
+The design floor machine reaches nothing by name. Nothing loads, everything hangs and then fails. The user is certain the network is down.
+
+### Evidence
+
+Start by settling whether the network is actually down, because everything after this depends on the answer.
+
+```bash
+docker exec -it clab-netplus-broken-name-resolution-h1 ip -brief addr show eth1
+```
+
+```
+eth1             UP             192.168.51.63/24
+```
+
+An address in the right subnet with the right mask. Now the route:
+
+```bash
+docker exec -it clab-netplus-broken-name-resolution-h1 ip route show
+```
+
+```
+default via 192.168.51.1 dev eth1
+192.168.51.0/24 dev eth1 scope link  src 192.168.51.63
+```
+
+A default route via the documented gateway, and no management default out of `eth0`. Now the pair that matters:
+
+```bash
+docker exec -it clab-netplus-broken-name-resolution-h1 ping -c 3 192.168.53.20
+docker exec -it clab-netplus-broken-name-resolution-h1 dig +short +time=3 +tries=1 srv.lab.example
+```
+
+The ping gets replies from a host two segments away, through the router, without touching DNS. The `dig` prints nothing and takes its time about it. That is the "works by address, fails by name" row of the table above, and it means this is not a connectivity fault. The DHCP lease is not merely present, it is correct: address, mask and gateway all check out.
+
+So the client is asking somebody a question and not getting an answer. Ask it who it is asking:
+
+```bash
+docker exec -it clab-netplus-broken-name-resolution-h1 cat /etc/resolv.conf
+```
+
+```
+search lab.example
+nameserver 192.168.53.99
+```
+
+Nobody in the service plan has that address. The server segment holds exactly one host, `srv` at `192.168.53.20`. Confirm rather than assume, in two commands: aim a query somewhere you know a resolver lives, and then aim one at `.99`.
+
+```bash
+docker exec -it clab-netplus-broken-name-resolution-h1 dig +short @192.168.51.1 srv.lab.example
+docker exec -it clab-netplus-broken-name-resolution-h1 dig +short +time=3 +tries=1 @192.168.53.99 srv.lab.example
+```
+
+The first returns `192.168.53.20` immediately. The second returns nothing. That is decisive: DNS is working, this client is asking the wrong address, and it never chose that address for itself. The server's log agrees, by omission, because the query never reaches it:
+
+```bash
+docker logs clab-netplus-broken-name-resolution-svc | grep 192.168.51
+```
+
+The DHCP exchange for h1 appears. Queries from h1 do not, except the ones you aimed at `192.168.51.1` by hand.
+
+### Root cause
+
+`configs/svc/dnsmasq.conf`, the design floor scope:
+
+```
+dhcp-option=tag:seg51,option:dns-server,192.168.53.99
+```
+
+DHCP option 6 hands every client on that segment a resolver address that no service has ever answered on. The client did exactly what it was told. Nothing on h1 is misconfigured, and no amount of reading h1's configuration will find this, because h1's configuration is correct: it correctly records a wrong instruction.
+
+### Fix
+
+```
+dhcp-option=tag:seg51,option:dns-server,192.168.51.1
+```
+
+svc is the resolver, and `192.168.51.1` is the address it holds on this client's own segment, which is the one to hand out.
+
+Then make the client ask again, because a DHCP option is only learned at lease time and h1 is holding a perfectly valid twelve-hour lease that says otherwise:
+
+```bash
+docker exec -it clab-netplus-broken-name-resolution-svc killall -HUP dnsmasq
+docker exec -it clab-netplus-broken-name-resolution-h1 udhcpc -i eth1 -s /udhcpc.script -n -q
+```
+
+Durably, edit `configs/svc/dnsmasq.conf` to match `solution/svc/dnsmasq.conf` and redeploy.
+
+### Verify
+
+```bash
+docker exec -it clab-netplus-broken-name-resolution-h1 cat /etc/resolv.conf
+docker exec -it clab-netplus-broken-name-resolution-h1 dig +short srv.lab.example
+docker exec -it clab-netplus-broken-name-resolution-h1 ping -c 3 192.168.53.20
+```
+
+The name resolves, and the address still pings. Run the third command every time. A fix that repairs name resolution by changing the data path has traded one outage for another, and objective 2 exists to catch exactly that.
+
+---
+
+## Ticket 2: the pool has nothing left in it
+
+### Symptom
+
+The warehouse laptop has a `169.254.52.77/16` address and no default route. The user reports that it cannot connect to the network at all, and in a useful sense they are right.
+
+### Evidence
+
+Read the address first, and read it as a sentence rather than a number.
+
+```bash
+docker exec -it clab-netplus-broken-name-resolution-h2 ip -brief addr show eth1
+```
+
+```
+eth1             UP             169.254.52.77/16
+```
+
+A `169.254.0.0/16` address means one thing: this client broadcast a DHCP request and nothing came back, so it fell back to a link-local address it made up. It is a statement about the server, not about the client. Rebooting the laptop, reseating the cable and replacing the patch lead all address the wrong end of the conversation, and the user has already tried two of the three.
+
+The client's side of this is an absence, so go and watch the server's side, which is a presence. Leave the log running and make the client ask again:
+
+```bash
+docker logs -f clab-netplus-broken-name-resolution-svc
+docker exec -it clab-netplus-broken-name-resolution-h2 udhcpc -i eth1 -s /udhcpc.script -n -q
+```
+
+The request arrives. That already rules out the cable, the link and the switch path, because a broadcast that reaches the server got there over all three. What the server logs back is the diagnosis, in dnsmasq's own words: it has no address to offer on that subnet. The exchange stops after `DHCPDISCOVER`, with no `DHCPOFFER` behind it.
+
+Now do the arithmetic, which is where the actual answer is:
+
+```bash
+docker exec -it clab-netplus-broken-name-resolution-svc grep -E '52\.' /etc/dnsmasq.conf
+```
+
+```
+dhcp-range=set:seg52,192.168.52.50,192.168.52.51,255.255.255.0,12h
+dhcp-option=tag:seg52,option:router,192.168.52.1
+dhcp-option=tag:seg52,option:dns-server,192.168.52.1
+dhcp-host=02:00:00:00:52:c1,192.168.52.50,cam-52-01
+dhcp-host=02:00:00:00:52:c2,192.168.52.51,cam-52-02
+```
+
+The scope is two addresses wide, `.50` and `.51`. Both of them are reserved, by address, for the two warehouse stock cameras installed last month. A reserved address is not available to anybody else, so the number of addresses this scope can actually hand out is zero, and has been since the day the reservations went in.
+
+Compare with the design floor scope, which serves its client without complaint and is a hundred addresses wide. Comparing a segment that works with one that does not is faster than reasoning about either alone.
+
+### Root cause
+
+`configs/svc/dnsmasq.conf`:
+
+```
+dhcp-range=set:seg52,192.168.52.50,192.168.52.51,255.255.255.0,12h
+```
+
+The scope is exhausted. Not by leases, which would at least expire, but by two static reservations that consume the entire range permanently. Someone sized the scope, someone else added the reservations, and nothing in either action produced an error.
+
+This is the classic shape of pool exhaustion and it is worth naming the general version: **a scope's usable size is what is left after every reservation, exclusion and live lease is subtracted.** Reservations come out of the pool, they do not sit beside it.
+
+### Fix
+
+Widen the scope. The reservations are correct and stay exactly as they are.
+
+```
+dhcp-range=set:seg52,192.168.52.50,192.168.52.199,255.255.255.0,12h
+```
+
+The cameras keep `.50` and `.51`, and there are now 148 addresses behind them for everything else. Reload the server and make the client ask again:
+
+```bash
+docker exec -it clab-netplus-broken-name-resolution-svc killall -HUP dnsmasq
+docker exec -it clab-netplus-broken-name-resolution-h2 udhcpc -i eth1 -s /udhcpc.script -n -q
+```
+
+Durably, edit `configs/svc/dnsmasq.conf` to match `solution/svc/dnsmasq.conf` and redeploy.
+
+### Verify
+
+```bash
+docker exec -it clab-netplus-broken-name-resolution-h2 ip -brief addr show eth1
+docker exec -it clab-netplus-broken-name-resolution-h2 ip route show
+docker exec -it clab-netplus-broken-name-resolution-h2 dig +short srv.lab.example
+```
+
+An address inside `192.168.52.0/24`, a default route via `192.168.52.1`, and working name resolution. That last one is worth noticing: the warehouse scope always handed out a correct resolver. h2 was never affected by ticket 1, which is one of the ways you can tell the two tickets were never the same fault.
+
+If the link-local address is still there, the client is still holding the fallback from boot. Flush it and ask again:
+
+```bash
+docker exec -it clab-netplus-broken-name-resolution-h2 ip addr flush dev eth1
+docker exec -it clab-netplus-broken-name-resolution-h2 udhcpc -i eth1 -s /udhcpc.script -n -q
+```
+
+---
+
+## Ticket 3: the name exists forwards and not backwards
+
+### Symptom
+
+The monitoring dashboard logs addresses where it used to log names. Nothing is unreachable and no alert is wrong. It is simply unreadable, which is why it arrived as a complaint rather than an outage.
+
+### Evidence
+
+Reverse DNS is what a monitoring system uses to turn an address it saw into a name a human can read. So test the two directions separately, because they are two separate pieces of data:
+
+```bash
+docker exec -it clab-netplus-broken-name-resolution-mon dig +short srv.lab.example
+docker exec -it clab-netplus-broken-name-resolution-mon dig +short -x 192.168.53.20
+```
+
+```
+192.168.53.20
+```
+
+and then nothing. Forwards works, backwards does not. Note what this immediately rules out: the resolver is reachable, it is the right resolver, it answers queries, and it knows about this exact host. mon's resolver configuration is fine, which the first command proved before you had to go and check it.
+
+Now find a control. There is a second static host with a name, and it behaves:
+
+```bash
+docker exec -it clab-netplus-broken-name-resolution-mon dig +short -x 192.168.54.30
+```
+
+```
+mon.lab.example.
+```
+
+Two hosts, same server, same zone, same query type: one reverses and one does not. The difference is not in the client, the network or the resolver, so it is in what the server was told about each host. Go and look:
+
+```bash
+docker exec -it clab-netplus-broken-name-resolution-svc grep -E 'host-record|address=' /etc/dnsmasq.conf
+```
+
+```
+host-record=svc.lab.example,192.168.51.1
+host-record=mon.lab.example,192.168.54.30
+address=/srv.lab.example/192.168.53.20
+```
+
+The two hosts that reverse correctly are published one way. The one that does not is published a different way.
+
+Ask without `+short` to see what the server actually said, rather than what `dig` chose to print:
+
+```bash
+docker exec -it clab-netplus-broken-name-resolution-mon dig -x 192.168.53.20
+```
+
+The answer section is empty. This is not a timeout, a refusal or an unreachable server: the server answered, promptly, that it has no such record. An empty answer and no answer are very different findings and only the long form of the command tells them apart, which is a good reason not to live entirely in `+short`.
+
+### Root cause
+
+`configs/svc/dnsmasq.conf`:
+
+```
+address=/srv.lab.example/192.168.53.20
+```
+
+dnsmasq's `address=` is a forward-only wildcard. It answers A queries for the name (and for anything under it) and it creates **no PTR record at all**. `host-record=` creates the A record and the matching PTR together, which is why `svc` and `mon` reverse correctly and `srv` does not.
+
+The general point outlives dnsmasq. Forward and reverse are separate records in separate zones, and most tooling will happily let you create one without the other. A host added to DNS by someone thinking only about "can people reach it" gets a forward record and nothing else, works perfectly for months, and shows up as a row of raw addresses in somebody else's logs.
+
+### Fix
+
+```
+host-record=srv.lab.example,192.168.53.20
+```
+
+Reload and confirm:
+
+```bash
+docker exec -it clab-netplus-broken-name-resolution-svc killall -HUP dnsmasq
+docker exec -it clab-netplus-broken-name-resolution-mon dig +short -x 192.168.53.20
+```
+
+```
+srv.lab.example.
+```
+
+Durably, edit `configs/svc/dnsmasq.conf` to match `solution/svc/dnsmasq.conf` and redeploy.
+
+### Verify
+
+```bash
+docker exec -it clab-netplus-broken-name-resolution-mon dig +short srv.lab.example
+docker exec -it clab-netplus-broken-name-resolution-mon dig +short -x 192.168.53.20
+```
+
+Both directions. Check the forward one as well as the reverse: the fix replaced the directive that was publishing the forward record, so leaving the forward lookup untested would be an easy way to trade ticket 3 for a worse ticket 1.
+
+---
+
+## About h2's boot script
+
+`solution/h2/boot.sh` differs from `configs/h2/boot.sh` by one block: the `169.254` fallback is gone.
+
+That fallback was never a fault and fixing it would have fixed nothing. It exists because **Linux does not self-assign an APIPA address.** On Windows, a client that gets no DHCP reply gives itself a `169.254.x.x/16` link-local address (RFC 3927), and reading that address is a Network+ skill this lab is built to exercise. busybox `udhcpc` on Alpine does no such thing: it retries, gives up, and leaves the interface bare. So `configs/h2/boot.sh` assigns the link-local address explicitly when the lease request fails, to reproduce a Windows symptom on a Linux host. The script says so in a comment block at the top, in the lab itself, and in `content.mdx`.
+
+It is removed in the solution so the end state is unambiguous. With the scope widened, the fallback would never fire anyway, but if something else were to go wrong after the fix, a bare interface fails loudly while a link-local address looks like the original symptom returning. `tasks.yaml` distinguishes all three outcomes for exactly that reason: `leased` passes, while `link-local` and `no-address` each fail with their own name.
+
+Do not read this as "APIPA is fake". It is real, it is on the exam, and you will meet it on Windows clients. What is staged here is only the act of reproducing it on an operating system that does not implement it.
+
+## The write-up
+
+Three tickets, three unrelated causes, three entries:
+
+> **Design floor:** the client could reach every address and resolve no name. Cause: DHCP option 6 on that scope handed out `192.168.53.99`, an address with no DNS service on it. Evidence: the ping to the server's address succeeded while the lookup of its name timed out; `/etc/resolv.conf` showed the bad address; a query aimed by hand at the real resolver succeeded immediately. Fix: corrected option 6 to the segment gateway and forced a lease renewal. Verified both that names now resolve and that the address path is unchanged.
+>
+> **Warehouse office:** the client had a link-local address and no lease. Cause: the scope was two addresses wide and both were consumed by static reservations for the stock cameras added last month, leaving nothing to allocate. Evidence: the DHCP request was visible arriving at the server with no offer behind it; the scope and the reservations, read together, came to zero available addresses. Fix: widened the scope, leaving the reservations in place. Verified a real lease, a default route, and working name resolution.
+>
+> **NOC:** the monitoring dashboard logged addresses instead of names. Cause: the server was published with a forward-only DNS directive, so the A record existed and the PTR record did not. Evidence: the forward lookup succeeded while the reverse returned an empty answer, and a second host on the same server reversed correctly. Fix: republished the host with a directive that creates both records. Verified both directions.
+>
+> Also raised separately: the warehouse scope had zero available addresses from the moment the camera reservations were added, and nothing alerted on it. Any client that had tried to join that segment at any point since would have failed the same way. That is a monitoring gap, not just a closed ticket.
+
+## Honesty note
+
+This lab has **not yet been deployed**. Every output above is illustrative, derived from documented dnsmasq, busybox udhcpc, iproute2 and dig behaviour rather than observed on a live run, and is flagged **TO-CONFIRM**.
+
+The least certain parts, in order of how much depends on them:
+
+1. **Pool exhaustion by reservation.** Fault 2 assumes dnsmasq will not hand a `dhcp-host` reserved address to a client with a different MAC, leaving a two-address scope with two reservations completely empty. If that assumption is wrong, h2 receives a lease and fault 2 does not reproduce at all. The fallback is to seed `/var/lib/misc/dnsmasq.leases` from `configs/svc/boot.sh` before dnsmasq starts, with two entries in the documented format (`<expiry-epoch> <mac> <address> <hostname> <client-id>`) and a far-future expiry so they are not pruned at startup. This is the single most important item to check first.
+2. **The udhcpc handler.** h1 and h2 write their own small udhcpc script rather than using Alpine's packaged `/usr/share/udhcpc/default.script`, because Docker bind-mounts `/etc/resolv.conf` and a handler that renames a temp file over it fails. TO-CONFIRM: that the handler runs at all, that `/etc/resolv.conf` really is writable in place, and that busybox udhcpc exports `mask` as a prefix length (the handler falls back to `subnet` if not). If this is wrong, h1 gets no resolver from DHCP and fault 1 stops being the fault it is supposed to be.
+3. **The trailing dot** on `dig +short -x` output. Objective 4 asserts `srv.lab.example.` with the dot. If the bind-tools build in `alpine:3.22` prints it without, the assertion changes, not the lab.
+4. **`address=` really creating no PTR, and `host-record=` really creating one.** This is the documented distinction between the two directives and the whole of fault 3 rests on it.
+5. **The exact failure mode of the bad resolver.** With nothing answering at `192.168.53.99`, `dig` on h1 may time out slowly or may fail quickly if svc returns an ICMP unreachable for the ARP that never resolves. Either way name resolution fails, so the fault reproduces, but the described "hangs and then gives up" wording may need adjusting to match what actually happens.
+6. **Interface ordering on svc.** dnsmasq matches scopes to interfaces by subnet, so if the veths come up in a different order than `topology.clab.yml` declares, the two client segments swap and the two client-side faults swap with them.
+7. **Objective 5 samples one node.** The `check` block runs on h1 only, because the schema runs a command on a single node; the `display_command` sweeps all five so a human sees the whole picture.
+
+Verification must prove both halves of a broken lab: that it boots with the three symptoms `content.mdx` describes, and that applying `solution/` makes every objective in `tasks.yaml` pass. It must also confirm independent discoverability by fixing each fault alone from a clean deploy and checking it moves exactly one column of the table near the top of this page. See the TO-CONFIRM blocks in `topology.clab.yml` and `tasks.yaml`.

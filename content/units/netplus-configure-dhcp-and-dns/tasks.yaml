@@ -1,0 +1,246 @@
+# Objectives + verification for netplus-configure-dhcp-and-dns.
+#
+# The end state these objectives grade, all of it inside
+# configs/svc/dnsmasq.conf:
+#   dhcp-range=set:seg51,192.168.51.100,192.168.51.150,255.255.255.0,2m
+#   dhcp-range=set:seg52,192.168.52.100,192.168.52.150,255.255.255.0,2m
+#   dhcp-option=tag:seg51,option:router,192.168.51.1        <- option 3
+#   dhcp-option=tag:seg51,option:dns-server,192.168.51.1    <- option 6
+#   dhcp-option=tag:seg52,option:router,192.168.52.1
+#   dhcp-option=tag:seg52,option:dns-server,192.168.52.1
+#   dhcp-option=option:domain-name,lab.example              <- option 15
+#   dhcp-host=<h2's MAC>,192.168.52.60                      <- the reservation
+#   host-record=srv.lab.example,192.168.53.20               <- A + PTR
+#
+# WHAT IS GRADED IS THE CLIENT, NOT THE SERVER. Not one check reads
+# dnsmasq.conf or asks dnsmasq what it thinks it is doing. Every objective
+# looks at what a client actually ended up holding, because that is the only
+# evidence that the exchange completed: a scope that is syntactically perfect
+# and never reaches a client is worth nothing, and a learner who solved it
+# with different range bounds still passes objectives 1 and 2.
+#
+# TCPDUMP NEVER GRADES. The DORA capture in content.mdx is how you SEE the
+# exchange, but it blocks, it needs traffic to happen while it watches, and it
+# proves nothing durable. Every check below reads the artifact the exchange
+# left behind instead: the address on the interface, the route in the table,
+# the answer from the resolver.
+#
+# Each check is read-only and idempotent. Tier 1 renders these as a self-verify
+# checklist (the learner sees display_command). Tier 2 runs the `check` blocks.
+#
+# ============================ TO-CONFIRM ============================
+# NOTHING HERE HAS BEEN RUN. Every assertion is derived from documented
+# JSON schemas and tool behaviour, not from a live deploy. DHCP inside
+# containerlab is the least proven thing in this repo; see item 3 of the
+# TO-CONFIRM block in topology.clab.yml, which every objective here
+# depends on. Confirm:
+#
+#   - `ip -j addr show eth1` SHAPE. Objectives 1 and 3 assume a
+#     single-element array whose `addr_info` holds one object per address,
+#     each with `family` ("inet" / "inet6") and `local`. They filter on
+#     family rather than indexing addr_info[0], because IPv4 vs IPv6
+#     link-local ORDERING IN addr_info IS AN OPEN QUESTION across
+#     iproute2 versions (it is called out in the path's conventions doc).
+#     `[...] | .[0]` then takes the first IPv4 address, which is the only
+#     one a client should have.
+#
+#   - `ip -j route show default` SHAPE for objective 2: an array of route
+#     objects carrying `gateway` and `dev`. TO-CONFIRM that a default
+#     route installed by udhcpc's script prints `dev` as expected. Text
+#     fallback if the JSON disappoints:
+#       sh -c 'ip route show default | grep -c "via 192.168.51.1"' | jq -R '{value: .}'
+#     asserting equals "1".
+#
+#   - OBJECTIVE 2 IS WEAKER THAN IT LOOKS, and honesty requires saying so
+#     here. dnsmasq DEFAULTS option 3 (router) and option 6 (dns-server)
+#     to its own address on the receiving interface, so a learner who
+#     wrote only the dhcp-range and skipped every dhcp-option line will
+#     still pass this objective. It grades the OUTCOME (the client came up
+#     with a working gateway), which is the right thing to grade and the
+#     thing that transfers to every other DHCP server. content.mdx and the
+#     config comments both state the default plainly rather than letting
+#     the learner believe their option lines are what did it.
+#
+#   - THE RESERVED ADDRESS IN OBJECTIVE 3 (192.168.52.60) sits OUTSIDE the
+#     .100-.150 pool. dnsmasq documents that a dhcp-host address need not
+#     be inside a dhcp-range as long as a range covers the subnet. If a
+#     real deploy shows it refusing to hand out an out-of-pool
+#     reservation, move the reservation to 192.168.52.150 in
+#     solution/svc/dnsmasq.conf, in the TODO in configs/svc/dnsmasq.conf,
+#     and in this objective's `equals`, all three together.
+#
+#   - OBJECTIVE 3 ALSO DEPENDS ON h2 GIVING UP ITS OLD LEASE. h2 will
+#     already be holding a pool address from earlier in the lab when the
+#     reservation is added. It has to re-REQUEST before this passes, and
+#     the expectation is that dnsmasq NAKs its request for the old address
+#     and the client then takes .60. TO-CONFIRM that NAK-then-rediscover
+#     behaviour on this busybox udhcpc. content.mdx gives the learner both
+#     the forced-renew command and a flush-and-retry fallback.
+#
+#   - `dig` OUTPUT SHAPE for objectives 4 and 5. `dig +short` prints the
+#     answer alone on one line and prints NOTHING on failure, so both
+#     commands append an empty line and take the first one, guaranteeing
+#     `jq -R` is fed exactly one line either way. A failure therefore
+#     grades as "" rather than crashing the runner.
+#
+#   - OBJECTIVES 4 AND 5 DELIBERATELY DO NOT PASS `@192.168.51.1`. They
+#     use whatever resolver the client was given, so they also prove
+#     option 6 landed and that udhcpc's script rewrote /etc/resolv.conf.
+#     If they fail, check `cat /etc/resolv.conf` on h1 BEFORE suspecting
+#     the DNS records.
+#
+#   - THE TRAILING DOT in objective 5. dnsmasq's generated PTR is expected
+#     to answer the fully qualified "srv.lab.example." WITH the dot, which
+#     is why this assertion uses `contains` and not `equals` (the path's
+#     conventions doc pins this rule for every reverse lookup). Confirm
+#     the exact string on a real deploy.
+#
+#   - jq present on every node running a check (installed in each boot.sh).
+#
+#   - THE ORDER OF THE OBJECTIVES IS THE ORDER OF THE LAB. Objective 3
+#     cannot pass before objective 1 has (h2 needs a working scope before
+#     it can be moved off it), and objectives 4 and 5 need objective 1's
+#     resolver. Run them in order before believing a failure.
+#
+# A clean static review of this file is PARTIAL, never PASS.
+# ===================================================================
+
+objectives:
+  - id: client-got-a-lease
+    description: "h1 booted with no address at all and now holds one from the configured pool on eth1, which means a full DHCP exchange completed."
+    display_command: "docker exec -it clab-netplus-configure-dhcp-and-dns-h1 ip -brief addr show eth1"
+    check:
+      node: h1
+      # Filter addr_info by family rather than indexing it: IPv4 vs IPv6
+      # link-local ordering inside addr_info is an open question across
+      # iproute2 versions. TO-CONFIRM, see the header.
+      command: >-
+        ip -j addr show eth1 | jq '{value: ([.[0].addr_info[]? | select(.family == "inet") | .local] | if length == 0 then "no-address" elif (.[0] | startswith("192.168.51.")) then ((.[0] | split(".") | .[3] | tonumber) as $h | if $h >= 100 and $h <= 150 then "lease-from-pool" else "address-outside-pool" end) else "wrong-subnet" end)}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "lease-from-pool"   # TO-CONFIRM on a real deploy.
+    hint: >
+      Nothing on h1 is yours to fix. The client is already asking, over and
+      over, and it will keep asking forever until something answers, so the
+      fault is always on svc. Two things have to be true there: a dhcp-range
+      covering 192.168.51.0/24 has to exist in the config, and dnsmasq has to
+      have been restarted since you wrote it, because it reads that file only
+      at startup. `docker logs clab-netplus-configure-dhcp-and-dns-svc` shows
+      you the DISCOVER arriving, or shows you that it never did.
+
+  - id: client-got-its-options
+    description: "h1 has a default route via 192.168.51.1, so it received more than an address: option 3 told it how to leave its own segment."
+    display_command: "docker exec -it clab-netplus-configure-dhcp-and-dns-h1 ip route show default"
+    check:
+      node: h1
+      command: >-
+        ip -j route show default | jq '{value: ([.[] | select(.dev == "eth1") | .gateway] | if length == 0 then "no-default-via-eth1" else .[0] end)}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "192.168.51.1"   # TO-CONFIRM against real `ip -j route show` output.
+    hint: >
+      An address alone gets a host exactly as far as its own subnet. This route
+      did not come from any command run on h1: it arrived in the ACK as option
+      3 and udhcpc's script installed it. So if it is missing, ask which half
+      failed. Is there an address on eth1 at all (then the exchange worked and
+      the option did not), or is there nothing (then you are still debugging
+      the previous objective)? Be aware that dnsmasq fills in option 3 with its
+      own interface address by default, so this can pass even if you never
+      wrote the dhcp-option line.
+
+  - id: reservation-honoured
+    description: "h2 holds exactly 192.168.52.60, the address reserved for its MAC, instead of whatever the pool would have handed it."
+    display_command: "docker exec -it clab-netplus-configure-dhcp-and-dns-h2 ip -brief addr show eth1"
+    check:
+      node: h2
+      command: >-
+        ip -j addr show eth1 | jq '{value: ([.[0].addr_info[]? | select(.family == "inet") | .local] | if length == 0 then "no-address" else .[0] end)}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "192.168.52.60"   # TO-CONFIRM: see the out-of-pool note in the header.
+    hint: >
+      Two different failures look identical here, and they are told apart by
+      WHICH address h2 is holding. A pool address like 192.168.52.103 means the
+      reservation is not matching: check that the MAC in your dhcp-host line is
+      the one h2 is actually using right now (`ip -j link show eth1` on h2,
+      read it again, it changes on every deploy) and remember MACs are matched
+      as text. No address at all means the scope itself broke when you edited
+      the file. And a client that already holds a lease does not ask again just
+      because you changed the server: force it with
+      `udhcpc -i eth1 -n -q` on h2.
+
+  - id: forward-lookup-works
+    description: "From h1, the name srv.lab.example resolves to 192.168.53.20, using the resolver DHCP handed out rather than one typed in by hand."
+    display_command: "docker exec -it clab-netplus-configure-dhcp-and-dns-h1 dig +short srv.lab.example"
+    check:
+      node: h1
+      # No `@server`: this deliberately uses whatever /etc/resolv.conf says, so
+      # it grades option 6 and the DNS record together. `{ ...; echo; } | head -n 1`
+      # guarantees jq -R gets exactly one line even when dig answers nothing.
+      command: >-
+        sh -c '{ dig +short srv.lab.example 2>/dev/null; echo; } | head -n 1' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "192.168.53.20"   # TO-CONFIRM on a real deploy.
+    hint: >
+      This one line is three things in a trench coat: h1 has to know a
+      resolver, the resolver has to be reachable, and the record has to exist.
+      Check them in that order, because they fail in that order.
+      `cat /etc/resolv.conf` on h1 should name 192.168.51.1. If it does, ask
+      the server directly with `dig @192.168.51.1 +short srv.lab.example`: an
+      answer there but not here means the resolver never reached the client,
+      and no answer either way means the record is missing on svc.
+
+  - id: reverse-lookup-works
+    description: "From h1, 192.168.53.20 resolves BACK to srv.lab.example, which is a separate record in a separate zone and a separate way to fail."
+    display_command: "docker exec -it clab-netplus-configure-dhcp-and-dns-h1 dig +short -x 192.168.53.20"
+    check:
+      node: h1
+      # `contains`, not `equals`: a PTR answer is a fully qualified name and is
+      # expected to carry the trailing dot ("srv.lab.example."). The path's
+      # conventions doc pins this rule for every reverse lookup.
+      command: >-
+        sh -c '{ dig +short -x 192.168.53.20 2>/dev/null; echo; } | head -n 1' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        contains: "srv.lab.example"   # TO-CONFIRM the exact string and trailing dot.
+    hint: >
+      A name that resolves forward tells you nothing about reverse. They are
+      two records pointing in opposite directions, and plenty of real networks
+      have one without the other. In dnsmasq the difference is which directive
+      you used: host-record creates the A record AND the PTR, while
+      `address=/name/ip` creates only the forward answer. If forward works and
+      this does not, that is almost certainly the line you wrote.
+
+  - id: no-management-leak
+    description: "NEGATIVE: h1 has no default route pointing out of eth0, so its gateway and its resolver really came from your DHCP server and not from containerlab's management network."
+    display_command: "docker exec -it clab-netplus-configure-dhcp-and-dns-h1 ip route show default"
+    check:
+      node: h1
+      # The fault this catches is specific: a default route out of eth0, the
+      # management interface. It does NOT assert that there is no default route
+      # at all, because h1 is supposed to have one, via 192.168.51.1, from
+      # option 3.
+      #
+      # TO-CONFIRM / KNOWN LIMITATION: a `check` runs on ONE node, so this
+      # grades h1, where a leak most directly fakes success for objectives 2, 4
+      # and 5. content.mdx has the learner run the same check on all four nodes
+      # by hand. If the runner ever supports multi-node checks, split this up.
+      command: >-
+        sh -c 'if ip route show default | grep -q eth0; then echo mgmt-default-present; else echo mgmt-default-absent; fi' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "mgmt-default-absent"   # TO-CONFIRM: route output prints the dev name.
+    hint: >
+      Containerlab gives every node an eth0 on its own management network, with
+      a default route out of it and a /etc/resolv.conf pointing at Docker's
+      resolver. Every boot.sh in this lab deletes that route on purpose. Leave
+      it in place and a client with no lease at all still reaches things and
+      still resolves names, so a completely unconfigured DHCP server looks like
+      a working one. This objective is here so the lab cannot pass by accident.

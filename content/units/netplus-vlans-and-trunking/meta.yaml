@@ -1,0 +1,12 @@
+id: netplus-vlans-and-trunking
+type: lesson
+title: "VLANs and Trunking"
+summary: "A VLAN is a broadcast domain you drew in software. Learn access ports, trunks, the 802.1Q tag, and the native VLAN trap that catches everyone once."
+path: network-plus-labs
+module: switching
+difficulty: beginner
+estimated_minutes: 16
+prerequisites: [netplus-switching-and-mac-learning]
+tags: [network-plus, vlan, trunking, 802.1q, switching]
+status: published
+version: 1

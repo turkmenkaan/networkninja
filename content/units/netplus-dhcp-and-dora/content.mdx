@@ -1,0 +1,108 @@
+# DHCP and the DORA Exchange
+
+A host that just booted has a working NIC, a link light, and nothing else. It has no address, so it cannot send a normal unicast packet. It has no mask, no gateway, no resolver, and no idea whether a DHCP server exists on this segment, let alone what address it answers on.
+
+So it has to ask for an address using a packet it is not yet qualified to send, addressed to a server it cannot name. That is the bootstrap problem, and DHCP solves it with four packets and one clever cheat: broadcast.
+
+## DORA, packet by packet
+
+**D**iscover, **O**ffer, **R**equest, **A**cknowledge. Memorize the word, but learn the addresses: that is where the exam questions live.
+
+<PacketExchange
+  eyebrow="A lease, from nothing to configured"
+  actors={[
+    { id: "client", label: "Client", sublabel: "no address yet" },
+    { id: "server", label: "DHCP server", sublabel: "10.10.0.5" },
+  ]}
+  messages={[
+    { from: "client", to: "server", label: "DISCOVER", note: "0.0.0.0:68 to 255.255.255.255:67, carrying the client MAC" },
+    { from: "server", to: "client", label: "OFFER", note: "10.10.0.5:67 to the client, proposing 10.10.0.50", dashed: true },
+    { from: "client", to: "server", label: "REQUEST", note: "0.0.0.0:68 to 255.255.255.255:67, still broadcast, and on purpose", accent: "blade" },
+    { from: "server", to: "client", label: "ACK", note: "10.10.0.5:67, lease confirmed, options attached", dashed: true, accent: "sakura" },
+  ]}
+  caption={<>The client does not configure anything until packet four. Everything before the ACK is negotiation, sent by a host that still answers to no address at all.</>}
+/>
+
+**Discover.** The client broadcasts from source `0.0.0.0` port 68 to destination `255.255.255.255` port 67. Source `0.0.0.0` because it has no address, and the all-ones broadcast because it has no idea who to ask. Its MAC rides along in the packet, the only identity it owns.
+
+**Offer.** A server that heard the Discover proposes a lease: an address, a mask, a lease time, and options. Getting that reply back is awkward, because a host will not accept a unicast packet addressed to an IP it has not configured yet. So the client sets a **broadcast flag** in its Discover asking to be answered by broadcast, and servers honour it. With that flag clear, the server may instead unicast the Offer to the client's MAC and proposed IP. Both are legal, and both show up in captures.
+
+**Request.** The client picks one Offer and **broadcasts** its acceptance. The broadcast is not about the client still being addressless, though it is. It is broadcast so that *every other server that made an offer hears it lose*. Two servers on one segment will both offer, but only one is named in the Request. The others see the broadcast, notice they were not chosen, and release their reserved address back to the pool.
+
+**Acknowledge.** The server confirms the lease and repeats the options. Now, and only now, does the client configure the address on its interface.
+
+Ports: **67 is the server, 68 is the client**, both UDP. Both directions use both ports, which is why a firewall rule for DHCP is never one-way. See [ports, protocols, and traffic types](/units/netplus-ports-protocols-and-traffic-types) for the wider table.
+
+## Scope, pool, exclusion, reservation
+
+A **scope** is the server's definition of one subnet: the network, the mask, and the range it may hand out. The **pool** is the addresses inside that scope currently free to lease.
+
+An **exclusion** carves addresses out of the pool so the server never offers them. That is how you protect the router, the switches, and anything addressed statically. A **reservation** goes the other way: it binds a specific address to a specific MAC, so that host gets the same address every time while still learning its gateway, DNS, and the rest from DHCP. Reservations give a server a stable address without ever touching the server.
+
+The **lease time** is how long the client may keep it. Short leases reclaim addresses quickly and suit guest wifi; long leases cut churn and suit workstations that never move.
+
+## Renewal is two packets, not four
+
+A client does not wait for expiry; two timers fire first.
+
+**T1**, at **50%** of the lease, the client **unicasts** a Request straight to the server it leased from. It can unicast now, because it has a working address. An Acknowledge comes back and the clock resets.
+
+**T2**, at **87.5%**, means T1 went unanswered. The client gives up on its original server and **broadcasts** the Request, hoping any server will renew it. If nothing answers by expiry, the client drops the address and starts over at Discover.
+
+Renewal is **two packets, Request and Acknowledge**. There is no Discover and no Offer: the client already holds an address and is only asking to keep it.
+
+## Options: the rest of the identity
+
+The address alone gets you nowhere: a host with no gateway cannot leave the subnet, and with no resolver it cannot look anything up. DHCP carries the rest of the identity as numbered **options**, and these are the ones to know.
+
+| Option | Carries |
+|---|---|
+| 1 | Subnet mask |
+| 3 | Default gateway (router) |
+| 6 | DNS servers |
+| 15 | Domain name |
+| 42 | NTP servers |
+| 51 | Lease time |
+| 66 / 67 | TFTP server name and boot file name |
+
+Options 66 and 67 are how an IP phone or diskless workstation finds the image it boots from, which is why "the phones come up but never load firmware" is a DHCP question.
+
+## Relay agents, and why you do not need a server per subnet
+
+DHCP runs on broadcast, and **routers do not forward broadcasts**. The consequence is brutal: a Discover dies at the first router it meets, so every subnet in the building would need its own DHCP server. Dozens of scopes, dozens of things to get wrong.
+
+A **relay agent**, configured on the router with what most vendors call an **IP helper address**, fixes it. The router listens for DHCP broadcasts on that interface and, instead of dropping them, forwards each as a **unicast** to the server you named. Crucially, it stamps the packet with the address of the interface the broadcast arrived on, so the server can tell which subnet is asking and pick the matching scope. One central server, correct addressing everywhere.
+
+<PacketExchange
+  eyebrow="One server, a different subnet"
+  actors={[
+    { id: "client", label: "Client", sublabel: "subnet 10.10.0.0/24" },
+    { id: "relay", label: "Router", sublabel: "relay, 10.10.0.1" },
+    { id: "server", label: "DHCP server", sublabel: "10.20.0.5" },
+  ]}
+  messages={[
+    { from: "client", to: "relay", label: "DISCOVER", note: "broadcast, and it would stop right here" },
+    { from: "relay", to: "server", label: "DISCOVER, relayed", note: "unicast to 10.20.0.5:67, stamped with 10.10.0.1", accent: "blade" },
+    { from: "server", to: "relay", label: "OFFER", note: "unicast back to 10.10.0.1:67, scope chosen from that stamp", dashed: true },
+    { from: "relay", to: "client", label: "OFFER", note: "broadcast onto the client subnet, port 68", dashed: true, accent: "sakura" },
+  ]}
+  caption={<>The relay is a translator between broadcast and unicast. The stamp is the load-bearing part: strip it and the server has no way to know which of its scopes to lease from.</>}
+/>
+
+When one subnet gets addresses and another gets nothing, check the helper address first. The server is usually fine; nobody told the router to speak for that subnet.
+
+## 169.254: the address that means nobody answered
+
+If a client sends Discovers and hears silence, it may self-assign from **169.254.0.0/16**. This is **APIPA**, one of the special-use ranges from [IPv4 addressing and subnetting](/units/netplus-ipv4-addressing-and-subnetting). It is not routable and gets you nowhere beyond the local segment.
+
+Treat it as a diagnosis, not a configuration. A 169.254 address says the host's stack works, the NIC is up, and **DHCP did not answer**. So look at the server, the scope (is the pool exhausted?), the relay, or the layer 2 path between them.
+
+This matters here, because the labs in this path run Linux: **APIPA self-assignment is standard Windows behaviour, and Linux hosts generally do not do it**. A Linux client whose DHCP request goes unanswered usually ends up with no IPv4 address at all rather than a 169.254 one. Same fault, different symptom. On Windows you look for the telltale range; on Linux, for an interface that is up with nothing on it.
+
+## IPv6 answers the same question differently
+
+IPv6 can skip the server entirely. With **SLAAC**, a router advertises the prefix on the link and the host builds its own address from that prefix plus an interface identifier it generates itself. No server, no lease, no DORA. **Stateful DHCPv6** remains for when you need central control: a record of which host holds which address, or options SLAAC cannot hand out. In practice the two often run together, the advertisement supplying the prefix and DHCPv6 the rest. [IPv6 and dual stack](/units/netplus-ipv6-and-dual-stack) covers it.
+
+## What's next
+
+An address without a resolver is half an identity, and option 6 is where that resolver comes from. [DNS fundamentals](/units/netplus-dns-fundamentals) takes the next step: the hierarchy, the record types, and the resolution walk that turns a name into an address.

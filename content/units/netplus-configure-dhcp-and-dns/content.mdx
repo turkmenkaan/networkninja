@@ -1,0 +1,394 @@
+# Configure DHCP and DNS
+
+A host that has just booted knows nothing. It has no address, no idea where the exit is, and no way to turn a name into a number. Within a couple of seconds it has all three, and nobody typed anything.
+
+That is two services doing two completely different jobs, and this lab runs both of them on one box. **DHCP hands out identity**: an address, a gateway, a resolver, a domain. **DNS answers questions**: given a name, what is the address, and given an address, what is the name. You will configure them in that order, because that is the order a real client needs them in, and because DNS is not much use to a client that cannot reach the resolver yet.
+
+Two clients in this lab boot with nothing at all and sit there failing. They are not broken. They are waiting for you.
+
+## Topology
+
+<ASTopology
+  eyebrow="Lab topology"
+  nodes={[
+    { id: "h1", name: "h1", shape: "host", sublabel: ["DHCP client", "no address yet"], col: 0, row: 0 },
+    { id: "h2", name: "h2", shape: "host", sublabel: ["DHCP client", "gets the reservation"], col: 0, row: 1 },
+    { id: "svc", name: "svc", shape: "router", sublabel: ["eth1 192.168.51.1", "eth2 192.168.52.1", "eth3 192.168.53.1"], col: 1, row: 1 },
+    { id: "srv", name: "srv", shape: "host", sublabel: ["static 192.168.53.20", "srv.lab.example"], col: 2, row: 1 },
+  ]}
+  links={[
+    { from: "h1", to: "svc", label: "192.168.51.0/24" },
+    { from: "h2", to: "svc", label: "192.168.52.0/24" },
+    { from: "svc", to: "srv", label: "192.168.53.0/24" },
+  ]}
+  legend="One services host: router for three segments, DHCP server for two of them, DNS server for all of them."
+  caption={<>Containerlab links are point-to-point, so there is no shared LAN segment to put everybody on. Instead svc has three interfaces and each one is its own /24. That is not the shape a small office would have, and it buys something real: two DHCP scopes instead of one, so "which pool does this client draw from" becomes a question with an answer worth knowing. srv is deliberately static, because the machine other machines find by name should not be renegotiating its address every few minutes.</>}
+/>
+
+## Deploy the lab
+
+Download the lab and unzip it. From inside the unzipped folder:
+
+```bash
+containerlab deploy -t topology.clab.yml
+```
+
+Each node installs its tools from the Alpine package repositories at boot, so give it half a minute. The node names are long, so set a shortcut:
+
+```bash
+export L=clab-netplus-configure-dhcp-and-dns
+```
+
+## Step 1: Look at a host that has nothing
+
+Start with the client, because the client is the evidence for everything else in this lab.
+
+```bash
+docker exec -it $L-h1 ip -brief addr show
+```
+
+```
+lo               UNKNOWN        127.0.0.1/8
+eth0             UP             172.20.20.3/24
+eth1             UP
+```
+
+**eth1 is up and has no address.** That is exactly what a freshly booted machine looks like: a live link and nothing to say on it. eth0 is containerlab's management interface, which is not part of the lab, and every node in this lab has already deleted the default route that came with it. That deletion is what makes this lab honest, and there is an objective devoted to it.
+
+The client is not idle. It is asking, right now, and has been since it booted:
+
+```bash
+docker logs $L-h1 --tail 5
+```
+
+```
+udhcpc: broadcasting discover
+udhcpc: broadcasting discover
+udhcpc: broadcasting discover
+```
+
+**A DISCOVER is broadcast from 0.0.0.0 to 255.255.255.255**, which is the one genuinely strange thing about DHCP: the client has to send a packet before it has an address to send it from. Nothing is answering, so it keeps asking, forever, backing off between tries. When you configure the scope later in this lab, you will not need to tell h1 anything. It will simply be answered.
+
+Prove the rest of the damage while you are here:
+
+```bash
+docker exec -it $L-h1 ip route show
+docker exec -it $L-h1 cat /etc/resolv.conf
+```
+
+No routes worth the name, and no nameserver. The host cannot leave its segment and cannot resolve anything. Now look at the server:
+
+```bash
+docker exec -it $L-svc ip -brief addr show
+```
+
+```
+lo               UNKNOWN        127.0.0.1/8
+eth0             UP             172.20.20.2/24
+eth1             UP             192.168.51.1/24
+eth2             UP             192.168.52.1/24
+eth3             UP             192.168.53.1/24
+```
+
+svc is addressed, it is forwarding, and dnsmasq is running on it. It is serving nothing at all, because its config has no scope and no records. That file is the lab.
+
+## Step 2: Read h2's MAC before you need it
+
+You will write a reservation in a few steps, and a reservation is keyed on a MAC address. **Containerlab generates a new MAC for every node on every deploy**, so there is no value in this repository or anywhere else that you can copy. You have to go and look:
+
+```bash
+docker exec -it $L-h2 ip -j link show eth1 | jq -r '.[0].address'
+```
+
+```
+aa:c1:ab:3e:7f:02
+```
+
+Write that down, or keep the terminal open. It is different on your machine than on anyone else's, and it will be different again after your next `containerlab destroy`.
+
+This is not a containerlab quirk. It is the actual operational cost of reservations: they are tied to one piece of hardware, and the day someone swaps a failed network card the reservation stops matching and the machine quietly moves onto a pool address.
+
+## Step 3: Write the scope
+
+Open `configs/svc/dnsmasq.conf` in your editor. It is bind-mounted straight into the container at `/etc/dnsmasq.conf`, so editing it on your machine edits the server's config.
+
+Find the TODO block and add the two scopes:
+
+```
+dhcp-range=set:seg51,192.168.51.100,192.168.51.150,255.255.255.0,2m
+dhcp-range=set:seg52,192.168.52.100,192.168.52.150,255.255.255.0,2m
+```
+
+Read what you just wrote, because it contains a real difference between this tool and what the exam describes.
+
+> **dnsmasq has no exclusion list.** On a Windows or Cisco DHCP server you define the whole subnet as a scope and then carve out exclusion ranges: "hand out 192.168.51.0/24, except .1 to .99, and except .151 to .254". dnsmasq has no such directive. **You express an exclusion by choosing where the range starts and stops**, and everything outside those two bounds is excluded by never having been included. The exam will ask you about exclusion ranges as a distinct concept, and it is right to: on most DHCP servers they are a distinct thing you configure. Here the pool bounds are the only mechanism there is. What both designs are protecting is identical, and worth stating in plain terms: the gateway on .1 and any static server addresses must never be handed to a client that then fights the real owner for them.
+
+The `set:seg51` part tags every client served by that range, so options can be aimed at one segment and not the other. `2m` is the lease time, two minutes, which is absurd for a real network (hours or days is normal) and exactly right for a lab where you want to watch a renewal happen. Two minutes is also dnsmasq's documented minimum.
+
+Now the options. Add these below the ranges:
+
+```
+dhcp-option=tag:seg51,option:router,192.168.51.1
+dhcp-option=tag:seg51,option:dns-server,192.168.51.1
+dhcp-option=tag:seg52,option:router,192.168.52.1
+dhcp-option=tag:seg52,option:dns-server,192.168.52.1
+dhcp-option=option:domain-name,lab.example
+```
+
+The exam names these by number, dnsmasq names them in words, and they are the same three options: **3 is the router**, **6 is the DNS server**, **15 is the domain name**. An address on its own only gets a host as far as its own subnet. Option 3 is what makes it able to leave, and option 6 is what makes names work. The lease is not the interesting part of DHCP. The options are.
+
+> **Being straight with you about these five lines:** dnsmasq already defaults options 3 and 6 to its own address on the interface a request arrived on, so a client would get a gateway and a resolver even if you deleted every `dhcp-option` line above. Write them anyway, and know why you are writing them. On every other DHCP server you will touch, and in every exam question, those options are yours to set and nothing appears without them.
+
+Apply it by restarting the server:
+
+```bash
+docker restart $L-svc
+```
+
+dnsmasq reads its config file once, at startup, and it is PID 1 in this container, so a restart of the node is the restart of the service. Give it a few seconds to come back and reinstall its packages.
+
+> **If a restart breaks the lab's links**, which is a real possibility that this lab has not yet been able to test (Docker sometimes rebuilds a container's network sandbox on restart, and containerlab injects the eth1/eth2/eth3 veths from outside), fall back to a full redeploy after each edit:
+> ```bash
+> containerlab destroy -t topology.clab.yml && containerlab deploy -t topology.clab.yml
+> ```
+> That costs you h2's MAC, since a redeploy generates a new one. Read it again before writing the reservation.
+
+## Step 4: Watch DORA happen
+
+The lease you are about to see is four packets. Catch them in flight.
+
+Open a second terminal and start a capture on the client:
+
+```bash
+docker exec -it $L-h1 tcpdump -i eth1 -n port 67 or port 68
+```
+
+That filter is the whole protocol: **port 67 is the server, port 68 is the client**, both UDP. Leave it running and, in your first terminal, force h1 to ask again right now instead of waiting for its backoff timer:
+
+```bash
+docker exec -it $L-h1 udhcpc -i eth1 -n -q
+```
+
+The capture shows four packets:
+
+```
+IP 0.0.0.0.68 > 255.255.255.255.67: BOOTP/DHCP, Request from aa:c1:ab:3e:7f:01, length 300
+IP 192.168.51.1.67 > 192.168.51.100.68: BOOTP/DHCP, Reply, length 300
+IP 0.0.0.0.68 > 255.255.255.255.67: BOOTP/DHCP, Request from aa:c1:ab:3e:7f:01, length 300
+IP 192.168.51.1.67 > 192.168.51.100.68: BOOTP/DHCP, Reply, length 300
+```
+
+<PacketExchange
+  eyebrow="What those four packets are"
+  actors={[
+    { id: "c", label: "h1", sublabel: "client, port 68" },
+    { id: "s", label: "svc", sublabel: "server, port 67" },
+  ]}
+  messages={[
+    { from: "c", to: "s", label: "DISCOVER", note: "from 0.0.0.0 to 255.255.255.255: is anyone there?" },
+    { from: "s", to: "c", label: "OFFER", note: "192.168.51.100, plus options 3, 6 and 15", dashed: true },
+    { from: "c", to: "s", label: "REQUEST", note: "broadcast again: I accept that one" },
+    { from: "s", to: "c", label: "ACK", note: "yours for 2 minutes", dashed: true, accent: "sakura" },
+  ]}
+  caption={<>tcpdump prints all four as "BOOTP/DHCP" because DHCP is built on top of BOOTP and shares its packet format. The message type that tells DISCOVER from REQUEST is an option inside the payload, which is why the summary lines look so similar. Add -v to your tcpdump if you want it to decode the options and show you the type by name.</>}
+/>
+
+Note the third packet. **The REQUEST is broadcast too**, even though the client has just been offered an address by a specific server and could perfectly well answer it directly. That is deliberate: on a network with two DHCP servers, both of them made an offer, and the broadcast REQUEST is how the one that lost finds out to put its address back in the pool.
+
+The same exchange from the server's side, in its log:
+
+```bash
+docker logs $L-svc --tail 20
+```
+
+```
+dnsmasq-dhcp: DHCPDISCOVER(eth1) aa:c1:ab:3e:7f:01
+dnsmasq-dhcp: DHCPOFFER(eth1) 192.168.51.100 aa:c1:ab:3e:7f:01
+dnsmasq-dhcp: DHCPREQUEST(eth1) 192.168.51.100 aa:c1:ab:3e:7f:01
+dnsmasq-dhcp: DHCPACK(eth1) 192.168.51.100 aa:c1:ab:3e:7f:01
+```
+
+That log is the single most useful troubleshooting tool in this lab. A DISCOVER with no OFFER after it means the request arrived and the server had nothing to give: no scope for that subnet, or a pool with nothing free in it. No DISCOVER at all means it never arrived, which is a different problem entirely and lives on the wire, not in the config.
+
+Stop the capture with Ctrl-C. **You will not see tcpdump again in this lab and it does not appear in a single objective.** It blocks, it needs traffic to happen while it watches, and it leaves nothing behind to grade. Everything from here reads the durable artifact the exchange left: the address on the interface, the route in the table, the answer from the resolver.
+
+## Step 5: Confirm the lease landed
+
+```bash
+docker exec -it $L-h1 ip -brief addr show eth1
+```
+
+```
+eth1             UP             192.168.51.100/24
+```
+
+An address inside your pool. Now the part that matters more:
+
+```bash
+docker exec -it $L-h1 ip route show
+docker exec -it $L-h1 cat /etc/resolv.conf
+```
+
+```
+default via 192.168.51.1 dev eth1
+192.168.51.0/24 dev eth1 scope link  src 192.168.51.100
+```
+
+```
+search lab.example
+nameserver 192.168.51.1
+```
+
+**Nobody ran a command on h1 to produce any of that.** The address, the default route, the nameserver and the search domain all arrived inside one ACK as options 3, 6 and 15, and the DHCP client's script applied them. A host that booted knowing nothing now knows where it is, how to leave, and who to ask.
+
+Prove it can leave:
+
+```bash
+docker exec -it $L-h1 ping -c 3 192.168.53.20
+```
+
+That crosses two segments, which works because svc is forwarding and because h1 has a gateway to hand the packet to. Names still fail, because you have not configured any:
+
+```bash
+docker exec -it $L-h1 dig +short srv.lab.example
+```
+
+Nothing comes back. That is Step 7.
+
+**Optional, and worth the two minutes it costs:** watch the lease renew. Run `docker exec -it $L-svc tail -f /var/lib/misc/dnsmasq.leases` or just watch the server log. Halfway through the lease, at the 50% mark (one minute here), the client wakes up and asks to keep what it has. The renewal is a two-packet exchange, REQUEST and ACK, sent **unicast directly to the server it already knows**, with no DISCOVER and no OFFER. A renewing client is not looking for a server. It has one.
+
+## Step 6: Pin h2 with a reservation
+
+Check what h2 got from the pool:
+
+```bash
+docker exec -it $L-h2 ip -brief addr show eth1
+```
+
+```
+eth1             UP             192.168.52.100/24
+```
+
+A perfectly good address that is not guaranteed to be the same tomorrow. Now give this one machine an address that is. In `configs/svc/dnsmasq.conf`, using the MAC you read in Step 2:
+
+```
+dhcp-host=aa:c1:ab:3e:7f:02,192.168.52.60
+```
+
+**192.168.52.60 is outside the .100 to .150 pool**, and that is the normal way to do this. The reservation can never collide with a dynamic lease if the pool cannot reach it. Restart the server:
+
+```bash
+docker restart $L-svc
+```
+
+h2 is still holding its old lease and has no reason to ask for anything, so push it:
+
+```bash
+docker exec -it $L-h2 udhcpc -i eth1 -n -q
+docker exec -it $L-h2 ip -brief addr show eth1
+```
+
+```
+eth1             UP             192.168.52.60/24
+```
+
+What happened there is worth naming. h2 did not DISCOVER, it REQUESTed the address it already had. The server now disagrees about which address belongs to that MAC, so it answered with a **NAK** instead of an ACK, and the client, told no, started over from DISCOVER and got .60.
+
+> **Reservation versus static.** Compare h2 to srv, which is hardcoded to 192.168.53.20 in its own boot script. Both machines have a fixed address. The difference is where the decision lives. srv's address is knowledge that exists only on srv, and the DHCP server can happily hand it to somebody else because it has never heard of it. h2's address is a line on the DHCP server, where every other address on the network is already recorded, and h2 itself is configured exactly like every other client. That is why reservations are the answer for printers, cameras, access points and most servers: one place to look, one place to change.
+
+## Step 7: Answer names, both directions
+
+DHCP is done. Now the second service. In `configs/svc/dnsmasq.conf`:
+
+```
+host-record=srv.lab.example,192.168.53.20
+```
+
+Restart the server, then ask it from the client:
+
+```bash
+docker restart $L-svc
+docker exec -it $L-h1 dig +short srv.lab.example
+```
+
+```
+192.168.53.20
+```
+
+Notice what you did not type in that `dig` command: a server to ask. h1 had no resolver at all when this lab started, and it is now using 192.168.51.1 because option 6 told it to. **That one line is testing DHCP and DNS at the same time**, which is exactly why the objective is written without an `@server`.
+
+Now the other direction:
+
+```bash
+docker exec -it $L-h1 dig +short -x 192.168.53.20
+```
+
+```
+srv.lab.example.
+```
+
+**`dig -x` is a reverse lookup: address in, name out.** Note the trailing dot, which is not a typo. It marks a fully qualified name, one that is complete all the way up to the root, and every PTR answer carries it.
+
+Reverse worked here because of which directive you chose, and it is worth knowing what the alternative would have done. `host-record` creates the A record **and** the matching PTR. The other obvious way to write this, `address=/srv.lab.example/192.168.53.20`, creates the forward answer only, and `dig -x` would have come back empty while `dig` looked perfect.
+
+> **Forward and reverse are two separate records pointing in opposite directions.** A name resolving forward proves nothing whatsoever about reverse. Plenty of production networks have one and not the other, and it stays invisible until something that checks reverse (mail servers, SSH logging, monitoring tools) starts complaining about a host that "works fine".
+
+The domain name option is doing quiet work too. Because option 15 handed out `lab.example` and it landed in `/etc/resolv.conf` as a search domain, an unqualified name resolves as well:
+
+```bash
+docker exec -it $L-h1 ping -c 2 srv
+```
+
+The client appends the search domain, asks for `srv.lab.example`, and gets an answer.
+
+## Verify
+
+✅ **Objective 1:** `h1` holds an address from your pool on eth1, so a full DHCP exchange completed.
+
+✅ **Objective 2:** `h1` has a default route via `192.168.51.1`, which arrived as option 3.
+
+✅ **Objective 3:** `h2` holds exactly `192.168.52.60`, the address reserved for its MAC.
+
+✅ **Objective 4:** from `h1`, `dig +short srv.lab.example` answers `192.168.53.20`, using the resolver DHCP handed out.
+
+✅ **Objective 5:** from `h1`, `dig +short -x 192.168.53.20` answers `srv.lab.example.`
+
+✅ **Objective 6:** no default route out of `eth0` on `h1`, so nothing is leaking through the management network.
+
+Objective 6 is graded on h1 only, but one leak anywhere makes the whole lab lie to you, so check all four yourself:
+
+```bash
+for n in svc h1 h2 srv; do echo "== $n"; docker exec -it $L-$n ip route show default; done
+```
+
+h1 should show `via 192.168.51.1 dev eth1`, h2 `via 192.168.52.1 dev eth1`, srv `via 192.168.53.1 dev eth1`, and svc nothing at all (it is connected to all three segments and needs no default). Any line mentioning `eth0` is a leak.
+
+## Troubleshooting
+
+- **The client has no address and the server log shows no DISCOVER.** The request never arrived. Confirm dnsmasq is actually running (`docker ps` should show svc up, not restarting) and check the container log for a startup error, which is usually a syntax error in the line you just added: dnsmasq refuses to start rather than start half-configured, and as PID 1 that takes the node down with it.
+- **The log shows DISCOVER but no OFFER.** The request arrived and the server had nothing to give. Either there is no `dhcp-range` covering that interface's subnet, or your range does not match the subnet the interface is actually in. A range for `192.168.51.x` is what serves eth1, because dnsmasq picks the scope by the subnet the request arrived on.
+- **You edited the config and nothing changed.** dnsmasq reads its config file only at startup. `docker restart $L-svc`, wait for it to come back, and try again.
+- **The node will not come back after a restart, or its links vanished.** That is the fallback case flagged in Step 3. Use `containerlab destroy -t topology.clab.yml && containerlab deploy -t topology.clab.yml` and re-read h2's MAC, since a redeploy assigns new ones.
+- **h2 is still on a pool address after you added the reservation.** Check the MAC in your `dhcp-host` line against `ip -j link show eth1` on h2 one more time, character by character, then force the client with `udhcpc -i eth1 -n -q`. If it still will not move, clear the client's state and make it start from DISCOVER: `docker exec -it $L-h2 sh -c 'ip addr flush dev eth1 && udhcpc -i eth1 -n -q'`.
+- **`dig` returns nothing at all, for every name.** Look at `/etc/resolv.conf` on the client before you suspect the records. If it is empty or points at a Docker address, the problem is option 6 or the client script, not DNS. Ask the server directly to split the two: `dig @192.168.51.1 +short srv.lab.example`. An answer there and silence without the `@` means the client never learned its resolver.
+- **Forward works and `dig -x` returns nothing.** You almost certainly used `address=` instead of `host-record=`. Only `host-record` generates the PTR.
+- **A client gets an address but cannot reach srv.** Check its default route (option 3), then check that svc is forwarding: `docker exec -it $L-svc sysctl net.ipv4.ip_forward` must be `1`.
+- **A node exited instead of running.** Read its logs. A `FATAL: ... is not a regular file` message means a bind mount never landed: Docker silently creates a missing bind source as an empty directory, which on macOS happens when the lab sits outside the folders your Docker VM shares, usually only your home directory. A `FATAL` about `/usr/share/udhcpc/default.script` means the DHCP client has no script to apply leases with, which would make every objective here fail.
+
+## Tear down
+
+```bash
+containerlab destroy -t topology.clab.yml
+```
+
+## What you learned
+
+- **A DHCP client sends its first packet before it has an address**, broadcast from 0.0.0.0 to 255.255.255.255, and it keeps asking indefinitely when nobody answers. Client on port 68, server on port 67.
+- **The lease is the boring part; the options are the point.** Option 3 (router), option 6 (DNS server) and option 15 (domain name) are what turn an address into a working host, and they are why a machine that booted knowing nothing can reach and resolve anything.
+- **An exclusion is not always a feature you configure.** Windows and Cisco servers carve holes out of a scope; dnsmasq has no exclusion directive at all and you express the same intent by choosing the range bounds. Either way the job is keeping the pool away from the gateway and the static servers.
+- **A reservation ties an address to a MAC**, which makes the DHCP server the single place every address is decided, and which is also its weakness: replace the network card and the reservation stops matching.
+- **A renewal is a unicast REQUEST and ACK at the halfway point of the lease**, with no DISCOVER and no OFFER. A renewing client already knows its server.
+- **Forward and reverse DNS are separate records in opposite directions.** A working `dig` says nothing about `dig -x`, and in dnsmasq the difference is `host-record` (both) versus `address=` (forward only).
+- **A PTR answer is fully qualified and ends in a dot**, which is why a reverse-lookup check compares with "contains" rather than an exact match.
+
+**Next:** you have built both services correctly, which means you have never seen either of them fail in the wild. `netplus-broken-name-resolution` hands you a network where "the internet is down", pinging by IP works perfectly, and a second client is sitting on a 169.254 address, and asks you to find out why.
