@@ -1,0 +1,248 @@
+# Operations Capstone
+
+Six nodes boot addressed, forwarding, and deliberately unhelpful. Two routers carry an SNMP agent and an SSH server that are installed and not configured. A collector carries a logging daemon reading a config file that says nothing. There is no tunnel, no route between the sites, no listener, and no TODO markers anywhere in `configs/`. You get a spec and an acceptance table, and everything between those and a network somebody would let you operate is yours to design.
+
+This is the module's exam question, and it is a different kind of exam from the routing one. Nothing here makes traffic go faster or reach further. Every requirement below is about being able to see the network and get into it later: the plumbing that turns a thing that forwards packets into a thing an organisation can actually run.
+
+## The brief
+
+> **From:** the network lead
+>
+> Two sites. Site A is the office, Site B is where the monitoring lives, and between them sits a link I do not control and would not trust with a shopping list. Join the sites so the office host can reach the collector. Get every device in both sites shipping its logs to that collector, and get both routers answering SNMP so the collector can poll them by name rather than by address.
+>
+> Management access goes through the jump host and nowhere else. I have a machine sitting on the untrusted side of Site A's edge router, and when I try to SSH from it to anything of ours I want to be told no. Not "it timed out because of the way we happened to draw the network", I want the router refusing.
+>
+> Last thing, same as always: I do not want to find out later that any of this was quietly working over the lab management network.
+
+One thing the lead did not say, and you should hear it from me instead: the tunnel you are about to build is not encryption. There is a section below about exactly what it is and is not, and you should read it before you write a line of config, because the difference is the sort of thing that ends up in an audit finding.
+
+## Topology
+
+<ASTopology
+  eyebrow="Lab topology"
+  nodes={[
+    { id: "collector", name: "collector", shape: "host", sublabel: ["192.168.20.10", "rsyslog + SNMP poller", "nothing configured"], col: 3, row: 0 },
+    { id: "h1", name: "h1", shape: "host", sublabel: ["192.168.10.11", "ships logs to Site B"], col: 0, row: 1 },
+    { id: "r1", name: "r1", shape: "router", sublabel: ["eth1 192.168.10.1", "eth2 203.0.113.1", "eth3 198.51.100.1"], col: 1, row: 1 },
+    { id: "r2", name: "r2", shape: "router", sublabel: ["eth1 203.0.113.2", "eth2 192.168.20.1", "eth3 192.168.21.1"], col: 2, row: 1 },
+    { id: "jump", name: "jump", shape: "host", sublabel: ["192.168.21.10", "the one way in"], col: 3, row: 2 },
+    { id: "outside", name: "outside", shape: "host", muted: true, sublabel: ["198.51.100.10", "no route into either site"], col: 1, row: 2 },
+  ]}
+  links={[
+    { from: "h1", to: "r1", label: "192.168.10.0/24" },
+    { from: "r1", to: "r2", label: "GRE tunnel over 203.0.113.0/24", faint: true },
+    { from: "r2", to: "collector", label: "192.168.20.0/24" },
+    { from: "r2", to: "jump", label: "192.168.21.0/24" },
+    { from: "r1", to: "outside", label: "198.51.100.0/24" },
+  ]}
+  groups={[
+    { nodes: ["h1", "r1"], label: "Site A" },
+    { nodes: ["r2", "collector", "jump"], label: "Site B" },
+  ]}
+  legend="Two sites, one untrusted middle, one way in"
+  caption={<>The faint link between the routers is <strong>one wire</strong>, 203.0.113.0/24, with the tunnel you are going to build riding inside it. It is drawn as a single line because that is what it is: a tunnel is not a second cable, it is a second set of headers on the first one. <strong>outside</strong> is plugged directly into r1 and holds exactly one route, for its own segment. The management default route is deleted on all six nodes.</>}
+/>
+
+Addressing, in full, so nothing below is guesswork:
+
+| Node | Interface | Address | Notes |
+|---|---|---|---|
+| h1 | eth1 | 192.168.10.11/24 | Site A host, default via 192.168.10.1, already shipping logs |
+| r1 | eth1 | 192.168.10.1/24 | Site A LAN |
+| r1 | eth2 | 203.0.113.1/24 | the untrusted middle, towards r2 |
+| r1 | eth3 | 198.51.100.1/24 | the untrusted vantage point, towards outside |
+| r2 | eth1 | 203.0.113.2/24 | the untrusted middle, towards r1 |
+| r2 | eth2 | 192.168.20.1/24 | Site B management LAN |
+| r2 | eth3 | 192.168.21.1/24 | Site B jump segment |
+| collector | eth1 | 192.168.20.10/24 | rsyslog and the SNMP poller, default via 192.168.20.1 |
+| jump | eth1 | 192.168.21.10/24 | the jump host, default via 192.168.21.1 |
+| outside | eth1 | 198.51.100.10/24 | untrusted, no default route, no route into private space |
+
+`r1` and `r2` forward already, and because they share 203.0.113.0/24 they already have a route to each other. Nothing else is routed between the sites. That gap is the tunnel's job.
+
+## Deploy the lab
+
+Download the lab and unzip it. From inside the unzipped folder:
+
+```bash
+containerlab deploy -t topology.clab.yml
+```
+
+Six nodes install tools at boot, so give it the better part of a minute. Then confirm how empty it really is:
+
+```bash
+docker exec -it clab-netplus-operations-capstone-r1 ip route show
+docker exec -it clab-netplus-operations-capstone-r1 ls /etc/snmp/
+docker exec -it clab-netplus-operations-capstone-collector cat /etc/rsyslog.conf
+docker exec -it clab-netplus-operations-capstone-jump cat /root/.ssh/id_ed25519.pub
+```
+
+Three connected routes and nothing else, no agent configuration, a collector config file containing only a comment, and a public key that belongs to the jump host. That last one is the only credential in this lab, it is generated fresh on every deploy, and where it needs to end up is your problem.
+
+## The spec
+
+Five requirements. They are not in the order you should build them.
+
+**1. The two sites are joined by a tunnel.** `h1` at 192.168.10.11 must reach the collector at 192.168.20.10, and the reply must come back. Build it as a **GRE tunnel** between the two edge routers' transport addresses, 203.0.113.1 and 203.0.113.2, and carry site traffic inside it. The two routers can already reach each other directly, so a pair of ordinary static routes would also make the ping work: that is not what is being asked, and one of the objectives checks which of the two you actually did.
+
+**2. Every device in both sites ships its logs to the collector.** The collector accepts syslog on UDP 514 and writes what it receives to **`/var/log/remote.log`**, that exact path. A `logger` message sent on `r1`, on `r2` and on `h1` must end up in that file. `outside` is excluded, deliberately: it is not ours, it has no path in, and a device you do not trust is not a device you let write to your logs.
+
+**3. Both routers are exposed for SNMP polling.** Read-only SNMPv2c, community **`nnops`**, reachable from the collector. `r1`'s sysName must be **`siteA-edge`** and `r2`'s must be **`siteB-edge`**. Polling `sysName.0` from the collector must return those names, which means the poll to `r1` has to cross the tunnel.
+
+**4. There is exactly one way in.** SSH on `r1`, `r2` and the collector is reachable from `jump`, and refused from `outside`. Note where `outside` sits: it is on r1's own wire, so "it cannot get there from here" is a true statement about r2 and a false one about r1. `r1` must decline to offer SSH on 198.51.100.1 at all, while still offering it to the jump host. Key-based authentication only; no passwords.
+
+**5. Nothing leaks through the management network.** `eth0` on every node belongs to containerlab, not to your design. Every `boot.sh` already deletes the management default route: do not put one back, and do not let a service depend on one.
+
+What has to be true at the end, which is the real acceptance test:
+
+| What | Proven from | Proven by |
+|---|---|---|
+| Sites joined | h1 | reaches 192.168.20.10 |
+| Joined **through the tunnel** | r1 | the route to 192.168.20.0/24 leaves via a tunnel device, not eth2 |
+| Central logging | collector | `/var/log/remote.log` holds messages from at least two devices |
+| SNMP on the far router | collector | `sysName.0` on 192.168.10.1 returns `siteA-edge` |
+| SNMP on the near router | collector | `sysName.0` on 192.168.20.1 returns `siteB-edge` |
+| Management reachable from jump | jump | SSH on 192.168.20.10 answers |
+| Management refused from outside | outside | SSH on 198.51.100.1 and on 203.0.113.2 both refuse |
+| No management leak | r1, r2, collector, jump | no default route out `eth0` |
+
+## About the tunnel, which is not a VPN in the security sense
+
+Read this before you build it, because the thing you are about to make is half of what people mean when they say "site-to-site VPN", and the missing half is the important one.
+
+**GRE encapsulates. It does not encrypt.** A GRE tunnel wraps your original IP packet in a GRE header and a new IP header addressed from one router to the other, and sends it down the wire exactly as it is. Anybody with a capture point in the untrusted middle sees your inner source and destination addresses, your ports, and your payload, in clear text, with a header in front of them helpfully explaining how they are framed. You have not hidden anything. You have relabelled it.
+
+What you get from that is still worth having, and it is precisely two things: **an overlay**, meaning the two sites behave as though they were adjacent even though the path between them is not yours, and **a delivery mechanism**, meaning traffic that has no business being routed across the middle gets carried across it anyway, addressed to the far router rather than to its real destination.
+
+A real deployment adds confidentiality on top of exactly this shape. **IPsec ESP** encrypts and authenticates the payload, and the usual production pattern is either GRE inside IPsec (keeping GRE's ability to carry multicast and routing protocols, adding ESP's protection) or a pure IPsec tunnel. That is the same two routers, the same two transport addresses, the same routes, with the encapsulation swapped for one that protects what it carries. [Remote access and VPNs](/units/netplus-remote-access-and-vpn) covers where AH and ESP fit, why ESP is what you see in practice, and what NAT traversal is for.
+
+Running a real IPsec implementation inside containerlab is deliberately out of scope for this path. It needs kernel modules, a key exchange daemon and a certificate or PSK story, and what it would teach you at Network+ depth is a configuration file rather than a concept. So: build the overlay here, understand the shape, and be honest about what you built. **When you finish this lab you will have a working site-to-site tunnel and no confidentiality whatsoever.** If you tell somebody you built them a VPN, be ready to say which half.
+
+One more thing about GRE, and it is a genuinely useful callback. **GRE is IP protocol 47, and it has no ports**, because ports are a TCP and UDP idea and GRE is neither. It sits beside TCP (6), UDP (17), ICMP (1) and ESP (50) in the protocol number field of the IP header. See [ports, protocols, and traffic types](/units/netplus-ports-protocols-and-traffic-types) for that table. The practical consequence turns up the moment a tunnel like this has to cross a NAT device: PAT multiplexes many inside hosts onto one outside address **using port numbers**, and a protocol with no ports gives it nothing to multiplex on. [NAT, PAT, and gateway redundancy](/units/netplus-nat-pat-and-gateway-redundancy) is where that problem lives. It is also why IPsec has a NAT traversal mode that wraps ESP in UDP: not because UDP adds anything, but because it puts a port number back into a packet that did not have one.
+
+## About SSH, and how this lab grades it
+
+The access requirement is graded by **how the connection fails**, not by completing a session, and that is worth understanding because it is how you will test this on a real network too.
+
+Probe with `ssh -o BatchMode=yes -o ConnectTimeout=3 -o StrictHostKeyChecking=no`. BatchMode means it never prompts for anything, so it either gets in or dies with a message, and the message is the finding:
+
+| What comes back | What it means |
+|---|---|
+| A shell, or exit 0 | reachable, and your key is installed |
+| `Permission denied (publickey)` | **reachable.** A service answered and refused you, which is a service doing its job |
+| `Connection refused` | nothing is listening on that address and port |
+| `Connection timed out` | something is dropping it, or nothing is there to answer |
+| `No route to host`, `Network is unreachable` | it never left, because this machine has no path |
+
+"Permission denied" is a **pass** for reachability and a **fail** for the negative objective. That distinction is the entire lesson: an attacker who gets "Permission denied" from your edge router has learned that your edge router runs SSH on the interface facing them, which is one bad key-management day away from being a much worse day. An attacker who gets "Connection refused" has learned that there is nothing there.
+
+So the automated checks grade reachability, not authentication. Getting the jump host's key installed so you can actually log in is still part of requirement 4, and you should prove it by hand with the commands below.
+
+## How to check your own work
+
+Build in the order the packets travel and test after each piece. Almost everything in this lab fails silently: syslog over UDP never reports an error, SNMP timeouts look identical whether the agent is dead or unreachable, and a tunnel that is up carries nothing until both ends have routes.
+
+The tunnel, from the inside out. First that the device exists and is up, then that anything crosses it, then that the routes point into it:
+
+```bash
+docker exec -it clab-netplus-operations-capstone-r1 ip -brief addr show
+docker exec -it clab-netplus-operations-capstone-r1 ping -c 3 10.255.255.2
+docker exec -it clab-netplus-operations-capstone-r1 ip route get 192.168.20.10
+docker exec -it clab-netplus-operations-capstone-h1 ping -c 3 192.168.20.10
+```
+
+Note the order. A tunnel whose two endpoints can ping each other but which carries no site traffic is a routing problem. A tunnel whose endpoints cannot ping each other is a tunnel problem. Debugging those two at once wastes an afternoon.
+
+Logging, from the collector outward, which removes the network from the question one step at a time:
+
+```bash
+docker exec -it clab-netplus-operations-capstone-collector logger -t selftest "local message"
+docker exec -it clab-netplus-operations-capstone-collector tail -n 5 /var/log/remote.log
+docker exec -it clab-netplus-operations-capstone-r2 logger -t selftest "hello from r2"
+docker exec -it clab-netplus-operations-capstone-r1 logger -t selftest "hello from r1"
+docker exec -it clab-netplus-operations-capstone-h1 logger -t selftest "hello from h1"
+docker exec -it clab-netplus-operations-capstone-collector tail -n 20 /var/log/remote.log
+```
+
+If the local message lands and the remote ones do not, the collector is fine and the problem is on the wire or on the sender. If even the local one does not land, stop looking at the network.
+
+SNMP, near router first, far router second, because that is the sequence that separates an agent fault from a path fault:
+
+```bash
+docker exec -it clab-netplus-operations-capstone-collector snmpget -v2c -c nnops 192.168.20.1 1.3.6.1.2.1.1.5.0
+docker exec -it clab-netplus-operations-capstone-collector snmpget -v2c -c nnops 192.168.10.1 1.3.6.1.2.1.1.5.0
+docker exec -it clab-netplus-operations-capstone-collector snmpwalk -v2c -c nnops 192.168.20.1 1.3.6.1.2.1.1
+```
+
+Access, from both ends, which is the only honest way to test an access-control requirement:
+
+```bash
+docker exec -it clab-netplus-operations-capstone-jump ssh -o BatchMode=yes -o ConnectTimeout=3 -o StrictHostKeyChecking=no root@192.168.20.10
+docker exec -it clab-netplus-operations-capstone-jump ssh -o BatchMode=yes -o ConnectTimeout=3 -o StrictHostKeyChecking=no root@192.168.10.1
+docker exec -it clab-netplus-operations-capstone-outside ssh -o BatchMode=yes -o ConnectTimeout=3 -o StrictHostKeyChecking=no root@198.51.100.1
+docker exec -it clab-netplus-operations-capstone-outside ssh -o BatchMode=yes -o ConnectTimeout=3 -o StrictHostKeyChecking=no root@203.0.113.2
+```
+
+The third command is the interesting one. `outside` is on r1's own wire, so nothing about routing is protecting that address, and whatever comes back is r1 answering for itself.
+
+Which addresses a daemon actually claimed, which is a different thing from what you told it to claim:
+
+```bash
+docker exec -it clab-netplus-operations-capstone-r1 ss -ltnup
+```
+
+And the management network, on every node, because one leak invalidates several objectives at once:
+
+```bash
+for n in r1 r2 collector jump h1; do
+  echo "--- $n"; docker exec -it clab-netplus-operations-capstone-$n ip route show default
+done
+```
+
+## Verify
+
+✅ **Objective 1:** h1 reaches the collector at `192.168.20.10`.
+
+✅ **Objective 2:** on r1, the route to `192.168.20.0/24` leaves through a tunnel device rather than straight out `eth2`.
+
+✅ **Objective 3:** `/var/log/remote.log` on the collector holds messages from at least two devices.
+
+✅ **Objective 4:** from the collector, `sysName.0` on `192.168.10.1` returns `siteA-edge`, polled across the tunnel.
+
+✅ **Objective 5:** from the jump host, SSH on the collector answers.
+
+✅ **Objective 6 (negative):** from `outside`, SSH refuses on both `198.51.100.1` and `203.0.113.2`.
+
+✅ **Objective 7 (negative):** r1 keeps no default route out of `eth0`.
+
+Objectives 2, 6 and 7 exist so that solving the problem asked is the only way through. Plain static routes between the two edge routers pass objective 1 and fail objective 2. An SSH daemon left on its packaged defaults passes objective 5 and fails objective 6. And a network that works because containerlab's management bridge is carrying it fails objective 7 no matter what the pings say.
+
+> An honest warning, and it is a bigger one than usual. **Nothing in this lab has been run.** No deploy, no command, no check observed against live output. The single biggest risk is the tunnel: `ip link add gre1 type gre ...` needs the **host** kernel's `ip_gre` module, and a container cannot load a kernel module for itself. If that command answers "Operation not supported" or "Unknown device type", stop debugging your configuration, because the problem is not in it. Read the ranked TO-CONFIRM block at the top of `topology.clab.yml` before assuming any failure here is yours. `rsyslog` and `openssh` have no precedent anywhere in this repository either, and their package names, config paths and flags are all unverified.
+
+## If you get stuck
+
+- **Build the tunnel before you route anything into it.** The two endpoint addresses pinging each other is the first milestone and it involves no routes at all. Until that works, everything else is guesswork built on top of it.
+- **A tunnel is two configurations, not one.** Both ends need the device, and both ends need routes describing what lives on the far side. One end done gives you a tunnel that comes up and delivers nothing, and the symptom is a ping that leaves and never returns, which reads exactly like a tunnel that is down.
+- **Every failure in the logging half is silent.** Syslog over UDP has no acknowledgement and no error. Test the collector by logging on the collector, which takes the network out of the question entirely, and only then work outwards to the device that is furthest away.
+- **If the near router answers SNMP and the far one does not,** the agent configuration is right and you have a path problem. The poll to the far router is the only SNMP traffic in this lab that has to cross the tunnel.
+- **If SSH answers where it should not,** the daemon is listening on every address the machine owns, which is what a freshly packaged one does. Decide which interfaces are management interfaces and make the daemon agree. Then re-test from the jump host, because the same setting is what lets the jump host in.
+- **If a daemon will not start after you scope it to one address,** check whether that address exists yet when it starts. A daemon told to bind a tunnel address before the tunnel is built simply fails, and the message scrolls past at boot.
+- **A node exited instead of running.** Read `docker logs clab-netplus-operations-capstone-<node>`. A `FATAL: ... is not a regular file` message means a bind mount never landed: Docker silently creates a missing bind source as an empty directory, which on macOS happens when the lab sits outside the folders your Docker VM shares, usually only your home directory.
+- **Your work disappeared.** Live `ip`, `snmpd` and `sshd` commands do not survive `containerlab destroy`. Put the answer into `configs/<node>/boot.sh` to keep it.
+
+## Tear down
+
+```bash
+containerlab destroy -t topology.clab.yml
+```
+
+## What you learned
+
+- **A tunnel is an overlay, and an overlay is not a secret.** GRE gives two sites adjacency across a path that is not theirs. It gives them no confidentiality at all, and the fact that the config looks like the first half of a VPN is exactly why people ship it believing it is the whole thing. IPsec ESP is the half that protects the payload.
+- **Encapsulation is routing done twice.** The inner packet is addressed to the far site, the outer one to the far router, and both have to make sense independently. A tunnel that comes up while traffic still fails means the outer path works and the inner one was never described.
+- **A protocol with no ports breaks assumptions that were never written down.** GRE is IP protocol 47. Firewalls written in terms of ports cannot express it, and PAT has nothing to translate on, which is why NAT traversal exists and why "just open the port" is not always a sentence that means anything.
+- **Observability is configuration, not a property.** A device does not log centrally or answer SNMP because it is a good device. It does those things because somebody told it where to send and what to answer, and the failure mode of both is silence rather than an error.
+- **One way in beats several.** Every device that offers management to the world is a separate thing to patch, audit and get right. Concentrating access at a single jump host means one hardened front door instead of a dozen, one place that logs who came in, and one thing to fix when the rules change.
+- **"Unreachable" and "refused" are different security postures.** Being unroutable protects a device from everything that has to route to reach it, and protects it from nothing that is plugged into the same wire. A service that declines to listen on an untrusted interface is protected regardless of what somebody adds to a routing table later.
+
+**Next:** the network runs and you can see it. `netplus-performance-and-interface-errors` starts on the other half of operations: reading counters, telling loss from latency from jitter, and the MTU and duplex faults that hide from every test you have run so far. That last one is closer than it looks, incidentally: the tunnel you just built lowered the usable MTU by 24 bytes and nothing in this lab noticed.

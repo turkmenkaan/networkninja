@@ -1,0 +1,114 @@
+# Remote Access and VPNs
+
+Almost every device you administer is somewhere you are not: a closet two floors up, a branch office three states over, a rack you have never seen. The skill is not typing commands, it is choosing a path to the command line that still exists when things go wrong.
+
+Most access methods work beautifully right up to the moment you need them.
+
+## The ways in
+
+**Console** is a serial connection into a physical port on the device, reached with a rollover or USB cable. It depends on no IP, routing, or DNS, which is why it matters: console is for initial setup on a device with no address yet, for password recovery, and for the day the network is gone. It works when the network does not.
+
+**SSH** is the encrypted CLI over **TCP 22**, and the default answer for routine work. You get a confidential session, host key verification so you know which device answered, and key-based authentication. It is scriptable and universal: unless something gives you a reason to pick otherwise, pick SSH.
+
+**Telnet** is its ancestor on **TCP 23**, and it sends credentials in cleartext. Anyone on the path reads the password. Find it and remove it.
+
+**GUI** access means HTTPS web management in a browser. Its strength is discoverability: you see every option without knowing its name, which is useful on unfamiliar gear. Its weakness is that it is hard to script. Doing one thing once, use the GUI. Doing one thing to forty devices, do not.
+
+**API** access means a REST interface, usually HTTPS with JSON, driven by a script or a configuration tool. It is the method that scales, because it is the only one built to be consumed by software rather than a person. Forty devices configured identically, or a nightly config audit, is API work.
+
+## The jump host
+
+A **jump host**, also called a bastion host, is one hardened and heavily logged machine that is the single permitted entry point into a management network. Administrators SSH to the jump host, and only from there to the devices. Nothing else gets in.
+
+<ASTopology
+  eyebrow="One door, and it keeps records"
+  nodes={[
+    { id: "admin", name: "Your laptop", col: 0, row: 1, shape: "host", sublabel: "off-site" },
+    { id: "jump", name: "Jump host", col: 1, row: 1, shape: "host", sublabel: ["hardened, patched", "every session logged"] },
+    { id: "r1", name: "Core router", col: 2, row: 0, shape: "router" },
+    { id: "sw1", name: "Access switch", col: 2, row: 1, shape: "switch" },
+    { id: "srv", name: "Collector", col: 2, row: 2, shape: "host" },
+  ]}
+  links={[
+    { from: "admin", to: "jump", label: "SSH 22" },
+    { from: "jump", to: "r1", label: "SSH" },
+    { from: "jump", to: "sw1", label: "SSH" },
+    { from: "jump", to: "srv", label: "SSH" },
+  ]}
+  groups={[{ nodes: ["r1", "sw1", "srv"], label: "Management network" }]}
+  legend="Only the jump host may reach the management network. A direct SSH from your laptop to the switch is refused, by design."
+  caption={<>Every administrative session crosses one auditable boundary. That is the benefit and the risk in the same picture.</>}
+/>
+
+What makes it worth the inconvenience is consolidation. One host to patch, one host to monitor, one set of logs recording who connected to what and when, and one place to revoke an engineer's access the day they leave. Without it, every device is exposed and audited individually, which means neither.
+
+What makes it dangerous is that same consolidation. Compromise the jump host and the attacker inherits its reach into every device behind it, arriving from the one source address your rules trust. A bastion is a security control only while it is the best maintained machine you own.
+
+## In-band versus out-of-band management
+
+This is the distinction with the highest real-world payoff, so be precise.
+
+**In-band management** carries management traffic over the production network, the same links and routing that carry user data. It is cheap, which is why it is everywhere. It also fails at the exact moment you need it, because the path you manage over is the path that broke. A device with a down interface, a wrong route, or a firewall rule that ate your session is one you cannot reach in-band: the fault and the lost access share a single cause.
+
+**Out-of-band management** gives management traffic a separate path that does not depend on production forwarding: a dedicated management network, a console server wired into each device's console port, or a cellular modem at a remote site. The device stays reachable when its production interfaces are down.
+
+It happens to everyone once. You push a bad firewall rule or routing change over in-band SSH. It takes effect, your session dies mid-command, and the device is unreachable because of the thing you just did. You are locked out of the device you are standing outside of, and out-of-band management is the difference between a two-minute fix and a four-hour drive.
+
+## VPN topologies
+
+A **VPN** builds a private path across a network you do not trust. Keep three shapes separate.
+
+**Site-to-site** joins two networks with a tunnel between their edge devices. The routers do all the work and the hosts have no idea a VPN exists: they send ordinary traffic to their gateway, and the edge devices encapsulate it, carry it across the untrusted middle, and unwrap it at the far end.
+
+<ASTopology
+  eyebrow="Two networks, one tunnel"
+  nodes={[
+    { id: "h1", name: "Branch PC", col: 0, row: 1, shape: "host", sublabel: "no VPN client" },
+    { id: "r1", name: "Branch edge", col: 1, row: 1, shape: "router" },
+    { id: "net", name: "Internet", col: 2, row: 2, muted: true, sublabel: "untrusted" },
+    { id: "r2", name: "HQ edge", col: 3, row: 1, shape: "router" },
+    { id: "h2", name: "HQ server", col: 4, row: 1, shape: "host", sublabel: "no VPN client" },
+  ]}
+  links={[
+    { from: "h1", to: "r1", label: "plain IP" },
+    { from: "r1", to: "r2", label: "site-to-site tunnel", faint: true },
+    { from: "r1", to: "net", faint: true },
+    { from: "net", to: "r2", faint: true },
+    { from: "r2", to: "h2", label: "plain IP" },
+  ]}
+  legend="The tunnel lives between the edge routers. The hosts send and receive ordinary traffic."
+  caption={<>Encryption starts and ends at the edge devices, so traffic inside each site is as protected as that site is, and no more.</>}
+/>
+
+**Client-to-site**, also called remote access, puts a VPN client on one user's device. The laptop builds the tunnel itself and behaves, for the duration, as though it were attached to the corporate network. One device, one tunnel, on demand.
+
+**Clientless** needs no installed software: a browser and TLS at an HTTPS portal. Because the browser is the client, the reach is narrower, typically specific web applications rather than the whole network. It is what you offer a contractor on a machine you do not manage.
+
+## Split tunnel versus full tunnel
+
+A **full tunnel** sends all of the client's traffic through the corporate network, video calls and software updates included, so corporate policy and inspection apply everywhere. The cost is bandwidth and latency: traffic that was never going there detours through your data center and back out, and users feel it.
+
+A **split tunnel** sends only corporate-bound traffic through and lets the rest go straight out the local connection, which is faster and cheaper. The honest cost is that the client's other traffic bypasses corporate inspection entirely, so a compromise picked up on the open internet happens where you cannot see it, on a device holding a tunnel into your network.
+
+Neither is right everywhere: full tunnel buys visibility with performance, split tunnel the reverse.
+
+## Where IPsec fits
+
+**IPsec** operates at layer 3, so it protects anything IP without applications knowing or cooperating. That is why site-to-site VPNs are built on it: you cannot ask every host at a branch office to opt in.
+
+Two protocols, and the choice is not close.
+
+- **AH**, Authentication Header, provides authentication and integrity but no encryption. Your data is provably unmodified and provably from the right peer, and also fully readable.
+- **ESP**, Encapsulating Security Payload, provides encryption, and integrity as well. This is what real deployments use, because confidentiality is usually the point.
+
+Two modes, one sentence each. **Transport mode** protects the payload and keeps the original IP header, which suits host-to-host traffic. **Tunnel mode** encrypts the whole original packet inside a new IP header, which is what site-to-site VPNs need.
+
+There is one more reason ESP wins, and it is the sharp end of something [NAT and PAT](/units/netplus-nat-pat-and-gateway-redundancy) already raised. AH authenticates the IP header, including the source address, and NAT rewrites that address, so a NAT device invalidates the AH check every time. AH cannot survive translation. That is why **NAT traversal** exists, wrapping ESP in UDP to cross a NAT boundary intact, and why ESP is what you see in practice. For the protocol numbers, see [ports, protocols, and traffic types](/units/netplus-ports-protocols-and-traffic-types).
+
+## One last distinction
+
+Keep two properties apart, because the capstone leans on the difference. A tunnel gives you **reachability**: two networks that could not address each other now can. **Encryption** is a separate property a tunnel may or may not provide, so a working tunnel is not evidence of a protected one.
+
+## What's next
+
+`netplus-syslog-and-snmp-monitoring` puts the monitoring half to work: three devices pointed at one collector, a link-down event arriving with its real severity, and SNMP polling the interface counters that say what happened before anyone called.

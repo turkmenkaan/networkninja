@@ -1,0 +1,219 @@
+# Lab name -> containers are named
+# clab-netplus-syslog-and-snmp-monitoring-<node>.
+#
+# SHAPE OF THIS TOPOLOGY, AND WHY THE COLLECTOR HAS THREE INTERFACES.
+# A real monitoring station sits on a management LAN with every device it
+# watches. Containerlab links are point-to-point veth pairs, so there is no
+# shared segment to sit on unless a node is built as a bridge. Rather than add
+# a switch this lab would never teach, the collector gets ONE INTERFACE PER
+# DEVICE and each one is its own /24. Every device is therefore directly
+# connected to the collector, which means NO ROUTING IS NEEDED ANYWHERE: no
+# forwarding, no default routes, no static routes. Monitoring traffic is the
+# only traffic in this lab, and it never leaves a directly connected subnet.
+#
+#   collector:eth1  10.0.71.1/24  <--> dev1:eth1  10.0.71.11/24
+#   collector:eth2  10.0.72.1/24  <--> dev2:eth1  10.0.72.11/24
+#   collector:eth3  10.0.73.1/24  <--> dev3:eth1  10.0.73.11/24
+#
+# Each device forwards its logs to ITS OWN collector address (dev1 to
+# 10.0.71.1, dev2 to 10.0.72.1, dev3 to 10.0.73.1). One collector, three
+# different destination addresses, which is an artifact of the point-to-point
+# shape and is called out in content.mdx so nobody learns it as a rule.
+#
+# THE SECOND, DELIBERATELY UNUSED LINK ON EACH DEVICE.
+# Every device also has a link that carries nothing, so there is something to
+# take down without cutting its own path to the collector:
+#
+#   dev1:eth2  10.0.12.1/24  <--> dev2:eth2  10.0.12.2/24
+#   dev1:eth3  10.0.13.1/24  <--> dev3:eth2  10.0.13.3/24
+#
+# So on every device, eth1 is the monitored path and eth2 is the expendable
+# one. (dev1 also has eth3, which is dev3's expendable link seen from the
+# other end.) Nothing is ever sent across 10.0.12.0/24 or 10.0.13.0/24. They
+# exist so `ip link set eth2 down` is a real event that cannot lock you out.
+#
+# ============================ TO-CONFIRM ============================
+# NOTHING IN THIS LAB HAS BEEN RUN. It has not been through a
+# `containerlab deploy`, nor through plain Docker. Confirm all of the
+# following on a Linux + Docker host during the verification pass, in
+# roughly this order, because the early items invalidate the later ones.
+#
+#   0. THE LEAST CERTAIN ASSUMPTION IN THIS LAB IS rsyslog.
+#      NOTHING in this repository has ever installed or run rsyslog.
+#      Three separate things are unverified and each one breaks the
+#      first half of the lab on its own:
+#        a) THE PACKAGE NAME. `apk add rsyslog` is assumed to resolve on
+#           alpine:3.22. Not checked against the Alpine package index.
+#        b) THE CONFIG PATH. /etc/rsyslog.conf is assumed to be the file
+#           the daemon reads by default, and it is bind-mounted there.
+#           If the packaged default is /etc/rsyslog.conf plus an
+#           /etc/rsyslog.d include directory, the bind still wins for
+#           the directives this lab uses, but confirm it.
+#        c) THE FOREGROUND FLAG. `rsyslogd -n` (do not fork) is assumed.
+#           It is PID 1 in the collector, so if -n is wrong the node
+#           exits immediately after boot.
+#
+#      ZERO-PACKAGE FALLBACK, IF rsyslog CANNOT BE MADE TO WORK.
+#      busybox ships BOTH `syslogd` and `logger` in the base image, so
+#      the lab can be rescued without installing anything:
+#        - ON A DEVICE: `syslogd -R 10.0.71.1:514 -L` forwards everything
+#          written to /dev/log on to a remote collector while still
+#          logging locally, and `syslogd -C` keeps the local copy in a
+#          shared-memory buffer you read with `logread`. This is already
+#          how the DEVICES in this lab ship (see configs/dev*/boot.sh);
+#          only the collector depends on rsyslog.
+#        - ON THE COLLECTOR: busybox syslogd CANNOT RECEIVE remote
+#          messages (no listener), so the fallback receiver is
+#          `nc -u -l -p 514 >> /var/log/remote/all.log`, which writes the
+#          raw wire format including the leading numeric priority. That
+#          costs the pretty severity text but is arguably a better
+#          teaching artifact, since the priority is then visible as the
+#          number it actually is. Caveat: busybox `nc` in UDP listen mode
+#          latches onto the first sender, so one `nc` per device is
+#          needed for objective 3. content.mdx documents this fallback.
+#      The durable fix for both halves is a pre-baked image, which is
+#      what the path's conventions doc already recommends.
+#
+#   1. IMAGE: alpine:3.22 is the only tag verified in this repository
+#      (see content/units/snmp-observe-a-walk). The base image ships
+#      busybox only, so every node `apk add`s its tools at boot, which
+#      needs CDN reachability from inside the lab.
+#
+#   2. net-snmp IS THE PROVEN PART. `net-snmp` (5.9.4-r1),
+#      `net-snmp-tools` and `jq` (1.8.1) were confirmed to resolve and
+#      install on alpine:3.22/arm64, and
+#      `snmpd -f -Lo -c /etc/snmp/snmpd.conf` was confirmed to start in
+#      the foreground, listen on UDP 161 and serve the configured
+#      rocommunity/sysName/sysLocation/sysContact values. That was
+#      confirmed under PLAIN DOCKER for snmp-observe-a-walk, NOT through
+#      a containerlab deploy, and everything containerlab-specific here
+#      (veth naming, eth1/eth2/eth3 addressing) is still unverified.
+#
+#   3. snmptrapd IS NOT PROVEN. It ships with the same `net-snmp`
+#      package, and `snmptrapd -f -Lf <file> -c /etc/snmp/snmptrapd.conf`
+#      is shaped after the proven snmpd invocation, but:
+#        - `-Lf <file>` (log to a named file) is assumed. The proven
+#          shape is `-Lo` (log to stdout); this lab needs a FILE because
+#          tasks.yaml objective 6 greps it and because snmptrapd runs in
+#          the background, where stdout is the container log. If -Lf
+#          misbehaves, fall back to `-Lo` and grade
+#          `docker logs clab-netplus-syslog-and-snmp-monitoring-collector`
+#          by hand, or use the traphandle form documented in
+#          configs/collector/snmptrapd.conf.
+#        - `authCommunity log public` is the directive that authorizes a
+#          v2c trap with community `public` to be logged. net-snmp
+#          refuses unauthorized traps silently, which looks exactly like
+#          a trap that never arrived. TO-CONFIRM.
+#
+#   4. TWO SERVICES, ONE PID 1. The collector runs rsyslogd AND
+#      snmptrapd. Only one process can be PID 1, so boot.sh starts
+#      snmptrapd in the BACKGROUND and `exec`s rsyslogd in the
+#      FOREGROUND. Consequence to confirm: if snmptrapd dies, nothing
+#      notices and the node stays up with objective 6 silently
+#      ungradeable. Check it is alive with `ps | grep snmptrapd`.
+#
+#   5. MANAGEMENT DEFAULT ROUTE: containerlab attaches eth0 to its own
+#      management network with a default route out of it. Every boot.sh
+#      deletes it AFTER `apk add`, since the package install needs it.
+#      In this lab it matters less than in the addressing labs (no node
+#      needs to leave its own subnet), but it is deleted anyway so the
+#      only path a syslog message can take is the one you configured.
+#
+#   6. INTERFACE NAMING: each node's veths are assumed to appear under
+#      the exact names in the `endpoints` below, i.e. the collector gets
+#      eth1, eth2 and eth3 in declaration order and dev1 gets eth1, eth2
+#      and eth3 in declaration order.
+#
+#   7. EDITING A CONFIG MEANS RESTARTING THE NODE. rsyslogd is PID 1 on
+#      the collector and reads its config at startup, so the lab uses
+#      `docker restart clab-netplus-syslog-and-snmp-monitoring-collector`
+#      after an edit. CONFIRM that a containerlab node keeps its injected
+#      veths across a Docker restart; Docker can rebuild a container's
+#      network sandbox. If it does not, the fallback is a full destroy
+#      and deploy, which content.mdx already documents. Note that
+#      `apk add --no-cache` runs again on every restart and needs the
+#      CDN again.
+#
+# Every node's `cmd` guards its own bind mount: Docker silently creates
+# the host side of a bind as an empty DIRECTORY when it cannot see the
+# source path, so without this a node boots on defaults, silently.
+# ===================================================================
+
+name: netplus-syslog-and-snmp-monitoring
+
+topology:
+  nodes:
+    # collector = the monitoring station. It RECEIVES syslog on UDP 514
+    # (rsyslog) and SNMP traps on UDP 162 (snmptrapd), and it POLLS the
+    # devices on UDP 161 with the net-snmp client tools. It starts with a
+    # deliberately deaf rsyslog.conf: the receiver is the learner's job.
+    collector:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/collector/boot.sh:/boot.sh
+        - configs/collector/rsyslog.conf:/etc/rsyslog.conf
+        - configs/collector/snmptrapd.conf:/etc/snmp/snmptrapd.conf
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - on macOS this happens when the lab directory sits outside the
+        paths your Docker VM shares (usually only your home directory).
+        Move the lab under your home directory and redeploy.';
+        exit 1; fi; exec sh /boot.sh"
+
+    # dev1 = a monitored device. Runs snmpd (answering polls on UDP 161) and a
+    # local busybox syslogd that logs only to itself until the learner points
+    # it at the collector. eth2 and eth3 carry nothing and exist to be taken
+    # down.
+    dev1:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/dev1/boot.sh:/boot.sh
+        - configs/dev1/snmpd.conf:/etc/snmp/snmpd.conf
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+    # dev2 = the device objective 4 polls by name, so its sysName is the one
+    # that proves which box answered.
+    dev2:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/dev2/boot.sh:/boot.sh
+        - configs/dev2/snmpd.conf:/etc/snmp/snmpd.conf
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+    # dev3 = the third device. Identical in every way that matters; it exists
+    # so "all your devices report to one collector" is three boxes and not two.
+    dev3:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/dev3/boot.sh:/boot.sh
+        - configs/dev3/snmpd.conf:/etc/snmp/snmpd.conf
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+  links:
+    # --- monitored paths: one per device, each its own /24 ------------------
+    # collector eth1 10.0.71.1 <----> dev1 eth1 10.0.71.11
+    - endpoints: ["collector:eth1", "dev1:eth1"]
+    # collector eth2 10.0.72.1 <----> dev2 eth1 10.0.72.11
+    - endpoints: ["collector:eth2", "dev2:eth1"]
+    # collector eth3 10.0.73.1 <----> dev3 eth1 10.0.73.11
+    - endpoints: ["collector:eth3", "dev3:eth1"]
+
+    # --- expendable links: nothing is ever sent across these ----------------
+    # dev1 eth2 10.0.12.1 <----> dev2 eth2 10.0.12.2
+    - endpoints: ["dev1:eth2", "dev2:eth2"]
+    # dev1 eth3 10.0.13.1 <----> dev3 eth2 10.0.13.3
+    - endpoints: ["dev1:eth3", "dev3:eth2"]

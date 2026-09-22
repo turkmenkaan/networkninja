@@ -88,10 +88,10 @@ modules:
   - id: operations
     title: "Operations, Monitoring, and Remote Access"
     units:
-      - { id: netplus-monitoring-and-logging,            status: planned }
-      - { id: netplus-remote-access-and-vpn,             status: planned }
-      - { id: netplus-syslog-and-snmp-monitoring,        status: planned }
-      - { id: netplus-operations-capstone,               status: planned }
+      - { id: netplus-monitoring-and-logging,            status: published }
+      - { id: netplus-remote-access-and-vpn,             status: published }
+      - { id: netplus-syslog-and-snmp-monitoring,        status: published }
+      - { id: netplus-operations-capstone,               status: published }
 
   - id: troubleshooting
     title: "The Troubleshooting Gauntlet"
