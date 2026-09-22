@@ -1,0 +1,88 @@
+# Security Concepts and Network Zones
+
+Security on this exam is mostly vocabulary plus one diagram. The vocabulary is where people drop points, because four of the terms describe one incident from four angles and everyone blurs them at minute fifty of a timed test. The rest is the zone model, which every firewall rule in this module argues from. Keep one scenario in view: a public web server, reachable from the internet, running web software two years behind on patches.
+
+## Four words for one incident
+
+A **vulnerability** is the weakness itself, here the unpatched flaw. It sits there whether anyone notices or not, and it is the only one of the four you fully control.
+
+A **threat** is who or what might act on it: the scanning botnet, the ransomware crew, the contractor with a grudge, and also the flood and the power cut, since not every threat is a person. Threats exist whatever your patch level.
+
+An **exploit** is the act, the crafted request that turns the weakness into access. Exploit is a verb before it is a noun.
+
+**Risk** is likelihood times impact, and it is the only one carrying a number. That same flaw is high risk on the internet-facing server and low risk on an identical box in a lab nothing routes to. Likelihood changed, impact changed, the vulnerability did not. Risk decides what gets patched Friday night.
+
+## Confidentiality, integrity, availability
+
+**Confidentiality** means only the intended parties can read the data, which encryption and access control handle. **Integrity** means it arrives as it was sent, which hashes and signatures prove. **Availability** means the system is there when someone needs it, bought with redundancy, backups, and spare capacity.
+
+Availability is the one people file under operations rather than security, and the exam likes that gap. When a DDoS knocks payroll offline for six hours, nothing leaked and nothing was altered, and it is still a security incident, because a third of the triad was attacked directly and successfully.
+
+## Least privilege, and why you assign it to a role
+
+**Least privilege** gives every account exactly the access its job requires and nothing more. It covers people, and just as much the service accounts that quietly end up as domain admin to make an install work. The payoff is blast radius: a compromised account hands the attacker precisely what it could do.
+
+**RBAC** is how least privilege survives a real company. Permissions attach to roles (Helpdesk, Payroll Clerk, Network Engineer), people attach to roles, and nobody is granted anything personally. Turnover is why that wins. Grant access person by person and every promotion adds a permission nobody removes, which is privilege creep, the finding in every audit. Under RBAC you move someone between roles and their access follows their job the same day.
+
+## Authentication, authorization, accounting
+
+Three questions, kept separate. **Authentication** asks who you are. **Authorization** asks what you may do once you are in. **Accounting** records what you did: who logged in, from where, and which commands ran. A valid login that reaches a configuration prompt it should never see is not an authentication failure, since authentication worked perfectly. That is an authorization problem, and you fix it somewhere else.
+
+- **MFA** requires two or more different factor categories: something you know (password, PIN), something you have (phone, token, smart card), something you are (fingerprint, face). Different categories is the point, so a password plus a security question is not MFA.
+- **SSO** authenticates you once and carries that session into many applications. One credential now opens everything, which is why SSO and MFA ship together.
+- **802.1X** is port-based access control: the port stays shut until the device proves who it is. The **supplicant** is the client asking, the **authenticator** is the switch port or access point holding the door, and the **authentication server** (RADIUS, in practice) decides.
+- **RADIUS versus TACACS+**: RADIUS encrypts only the password in the packet and merges authentication with authorization. TACACS+ encrypts the whole payload and splits the three apart, so you can authorize individual commands. TACACS+ is the device administration one; RADIUS is the network access one (wireless, 802.1X, VPN).
+- **LDAP** is the directory, the tree of users, groups, and computers the rest of the stack queries for identity and membership. Active Directory speaks it; LDAPS encrypts the lookups.
+- **SAML** carries federated web SSO, passing signed XML assertions from an identity provider to a service provider. It is what runs when you sign in to a SaaS application with your company account.
+
+## In transit and at rest
+
+Encryption **in transit** protects the copy that is moving: TLS, IPsec, SSH, WPA3. Encryption **at rest** protects the copy sitting still: full disk encryption, encrypted volumes, database and backup encryption. You need both, because they stop different thefts. TLS does nothing for a backup drive that walks out in a bag, and disk encryption does nothing for someone reading traffic in a coffee shop, since on a running system the data is decrypted long before it hits the wire.
+
+## Certificates and PKI, at exam depth
+
+A **certificate** binds a public key to an identity, usually a hostname, and states who vouched for that binding and for how long. A **certificate authority** is the party that vouches, by signing the certificate with its own key.
+
+Your device already carries a store of **root CAs** it trusts, shipped with the operating system or browser. A server certificate chains upward through one or more intermediates to one of those roots, so validating it means walking that **chain of trust** to an anchor you already trust, checking each signature, the name, the dates, and revocation.
+
+**Self-signed** means the subject signed its own certificate, so the only party vouching for it is itself: the crypto is fine, the vouching is missing, and that is what the browser warning is about. Binding, vouching, chain, trust anchor is as deep as the exam goes.
+
+## Trusted, untrusted, and the screened subnet
+
+A **zone** is a set of systems sharing a trust level and therefore a policy. The **trusted zone** is inside: users, file servers, payroll. The **untrusted zone** is the internet, assumed hostile. Between them sits the **screened subnet**, the current name for what everyone still calls the DMZ, holding services that must be reachable from outside: the public web server, the mail gateway, external DNS.
+
+<ASTopology
+  eyebrow="Three zones, one firewall"
+  nodes={[
+    { id: "pc", name: "Workstation", col: 0, row: 0, shape: "host", sublabel: "user VLAN" },
+    { id: "srv", name: "payroll01", col: 0, row: 2, shape: "host", sublabel: "internal data" },
+    { id: "fw", name: "Firewall", col: 1, row: 1, shape: "router", sublabel: ["stateful", "policy lives here"] },
+    { id: "web", name: "web01", col: 2, row: 1, shape: "host", sublabel: ["public site", "TCP 443"] },
+    { id: "net", name: "Internet", col: 3, row: 1, shape: "router", muted: true },
+  ]}
+  links={[
+    { from: "pc", to: "fw", style: "access" },
+    { from: "srv", to: "fw", style: "access" },
+    { from: "fw", to: "web", label: "443 in, permitted" },
+    { from: "fw", to: "net", label: "default deny inbound", faint: true },
+  ]}
+  groups={[
+    { nodes: ["pc", "srv"], label: "Trusted zone" },
+    { nodes: ["web"], label: "Screened subnet" },
+    { nodes: ["net"], label: "Untrusted zone" },
+  ]}
+  legend="Every zone-to-zone flow crosses the firewall. There is no path at all from web01 into the trusted zone."
+  caption={<>The outside world reaches web01 on one port and nothing else. The trusted zone reaches out and gets stateful replies back. The direction that does not exist is screened subnet into trusted.</>}
+/>
+
+Read the policy as three directions. Untrusted into the screened subnet: only published ports on published hosts. Trusted outbound: permitted and tracked statefully, so replies to sessions you started return without a second rule. Screened subnet into the trusted zone: **denied**.
+
+That last one deserves plain language, because both labs in this module rest on it. The screened subnet is the zone you assume gets compromised, since everything in it is exposed on purpose. If a compromised web server can open a session to the file server, the screened subnet bought you nothing and just gave the attacker a better starting position. When the application truly needs a database, the database gets its own segment and you permit one host, to one host, on one port.
+
+## Guest, BYOD, IoT, and OT
+
+Same reasoning, applied to device populations. **Guest** traffic gets its own SSID and VLAN with a path to the internet and none to anything internal, because a visitor's laptop has no business resolving your file server's name. **BYOD** devices are personally owned, so you control neither their patching nor what else runs on them, and they belong in a limited segment with access granted per application. **IoT** gear (cameras, badge readers, thermostats) ships with default credentials and gets firmware updates late, briefly, or never. **OT** is worse: building controls and industrial systems often run software nobody can patch without a vendor visit and scheduled downtime, and sometimes cannot patch at all. You cannot fix unpatchable, so you isolate it: a VLAN per population, tight rules at the boundary, no route to the user LAN. [VLANs and trunking](/units/netplus-vlans-and-trunking) draws those segments; the policy on the boundary decides what crosses.
+
+## What's next
+
+`netplus-common-attacks` puts opponents inside these zones: ARP poisoning, rogue DHCP, evil twins, DNS poisoning, VLAN hopping, and the amplification attacks that turn availability into a security problem. For each one, the mechanism, the symptom you would see, and the control that shuts it down.

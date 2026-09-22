@@ -1,0 +1,110 @@
+# Attacks You Should Recognize on Sight
+
+Nobody will hand you a capture and ask you to break into a network. The exam asks the reverse, and so does a help desk ticket: here is a symptom, name the attack. A quiet switch is suddenly showing you everyone's traffic.
+
+So learn these the way they get tested. Every attack below is the same three questions: how it works, what you would see, and the control that stops it.
+
+## ARP poisoning
+
+ARP has no authentication. A host believes whatever reply arrives, including replies to questions it never asked. In **ARP poisoning** (also ARP spoofing) the attacker claims the gateway's IP is at the attacker's MAC, then sends the mirror-image lie to the gateway. Both caches update, and both ends hand their traffic to the attacker, who forwards it so nothing looks broken.
+
+<PacketExchange
+  eyebrow="ARP poisoning, one lie in each direction"
+  actors={[
+    { id: "victim", label: "Victim", sublabel: "10.0.0.50" },
+    { id: "attacker", label: "Attacker", sublabel: "mac ee:ee:ee" },
+    { id: "gateway", label: "Gateway", sublabel: "10.0.0.1" },
+  ]}
+  messages={[
+    { from: "victim", to: "gateway", label: "ARP request", note: "broadcast: who has 10.0.0.1?" },
+    { from: "gateway", to: "victim", label: "ARP reply", note: "10.0.0.1 is at aa:aa:aa", dashed: true },
+    { from: "attacker", to: "victim", label: "Unsolicited ARP reply", note: "10.0.0.1 is at ee:ee:ee, and nobody asked", accent: "sakura" },
+    { from: "attacker", to: "gateway", label: "Unsolicited ARP reply", note: "10.0.0.50 is at ee:ee:ee", accent: "sakura" },
+    { from: "victim", to: "attacker", label: "Traffic meant for the gateway", note: "the cache says this is the way out", accent: "sakura" },
+    { from: "attacker", to: "gateway", label: "Forwarded on", note: "read or modified in passing", dashed: true, accent: "sakura" },
+  ]}
+  caption={<>Neither end detects anything. Connectivity still works, which is exactly why the attack survives.</>}
+/>
+
+The symptom sits in the ARP cache: two IP addresses resolving to one MAC, or a gateway MAC that quietly changed. The control is **dynamic ARP inspection**, which checks every ARP reply against a table of legitimate IP-to-MAC bindings and drops the liars. Those bindings come from **DHCP snooping**, so DAI depends on it: remember the pair.
+
+## MAC flooding
+
+A switch learns MACs into a table of finite size. **MAC flooding** fills it with bogus source addresses until there is no room for real ones. A full table does not stop forwarding; the switch **fails open** and floods unknown unicast out every port, behaving like a hub and putting other people's conversations on the attacker's port.
+
+You would see traffic where it has no business being: a host capturing frames between two other machines, or unexplained volume on a quiet port. The control is **port security**, capping how many MACs a port may learn and shutting it down past the cap. The [MAC address table](/units/netplus-switching-and-mac-learning) unit has the forwarding logic.
+
+## DNS poisoning
+
+Resolvers cache answers so they do not repeat work. **DNS poisoning**, or DNS spoofing, gets a forged answer accepted into that cache, so every client behind the resolver goes to an address of the attacker's choosing until the record expires.
+
+The symptom is a name resolving to an unexpected address while connectivity is perfect: the site loads, the certificate is wrong, the address is not what authoritative servers return. Controls layer up. **DNSSEC** signs records so forgery is detectable, **restricting recursion** keeps outsiders from priming your cache, and **source port randomization** widens the space an off-path attacker must guess. [DNS fundamentals](/units/netplus-dns-fundamentals) covers the resolver chain.
+
+## Rogue DHCP server
+
+DHCP is first-answer-wins, and a client cannot tell an authorized server from an unauthorized one. A **rogue DHCP server** answers DISCOVER messages faster than the real one and issues leases naming itself as gateway or DNS server. It is an on-path attack wearing a helpful hat.
+
+The symptom shows up in client addressing: hosts on a subnet nobody planned, a gateway that is not the router, a resolver that is not yours, and usually only some clients, because it is a race. The control is **DHCP snooping**, which trusts only the ports where real servers live and discards server messages arriving anywhere else. See [DORA](/units/netplus-dhcp-and-dora) for why speed alone decides.
+
+## Rogue access point
+
+A **rogue access point** is unauthorized wireless infrastructure attached to your wired network, usually installed by an employee who wanted better coverage, not by an adversary. Motive does not matter: the AP bridges a radio nobody is watching into a trusted segment, bypassing the perimeter entirely.
+
+You find them by what they add: unknown MACs on a switch port, and unfamiliar SSIDs in a wireless survey. Controls are **802.1X port authentication**, **port security** on access ports, and routine scanning for radios you did not deploy.
+
+## Evil twin
+
+An **evil twin** is an AP impersonating a legitimate SSID, matching the network name and often its captive portal, so clients associate with the attacker and everything they send is readable.
+
+Keep the distinction clean; it is a favorite trap. A rogue AP is **unauthorized infrastructure on your network**. An evil twin **impersonates your network to your clients**, and may never touch your wired side. Its symptoms are duplicate SSIDs with different BSSIDs, odd signal strength for a familiar name, or clients suddenly asked to re-authenticate. Controls: **WPA2-Enterprise or WPA3 with 802.1X**, so clients validate the network instead of trusting a name, plus wireless intrusion detection.
+
+## VLAN hopping
+
+**VLAN hopping** moves traffic into a VLAN the attacker was never assigned, by two mechanisms the exam expects you to separate.
+
+**Switch spoofing** abuses automatic trunk negotiation: the attacker's port negotiates itself into a trunk, and a trunk carries every VLAN, so the boundary evaporates. **Double tagging** works from an access port in the native VLAN. The attacker stacks two 802.1Q tags, the first switch strips the outer one because it matches the native VLAN, and the second reads the inner tag and delivers the frame into the target VLAN. It is one-way.
+
+The symptom is traffic arriving in a VLAN with no route into it. The controls are configuration hygiene: **disable dynamic trunk negotiation**, **never use the default VLAN**, **set the native VLAN to an unused one**. [VLANs and trunking](/units/netplus-vlans-and-trunking) has the tag anatomy.
+
+## DoS, DDoS, reflection and amplification
+
+A **denial of service** exhausts a resource, bandwidth, connection state, or CPU, until legitimate users cannot be served. A **distributed** one does it from many compromised hosts, removing the single source you could block.
+
+**Reflection** adds a disguise: the attacker spoofs the victim's address on requests to ordinary, unwitting servers, so every answer lands on the victim. **Amplification** makes it pay, choosing a protocol where a small query returns a far larger answer. That is why **DNS and NTP** are the usual reflectors, returning responses tens to hundreds of times larger than the request.
+
+<ASTopology
+  eyebrow="Reflection and amplification"
+  nodes={[
+    { id: "atk", name: "Attacker", col: 0, row: 1, shape: "host", sublabel: "spoofs the victim's IP" },
+    { id: "dns", name: "Open resolver", col: 1, row: 0, shape: "router" },
+    { id: "ntp", name: "NTP server", col: 1, row: 1, shape: "router" },
+    { id: "dns2", name: "Open resolver", col: 1, row: 2, shape: "router" },
+    { id: "victim", name: "Victim", col: 2, row: 1, shape: "host", sublabel: "buried in replies" },
+  ]}
+  links={[
+    { from: "atk", to: "dns" },
+    { from: "atk", to: "ntp", label: "small query" },
+    { from: "atk", to: "dns2" },
+    { from: "dns", to: "victim" },
+    { from: "ntp", to: "victim", label: "large answer" },
+    { from: "dns2", to: "victim" },
+  ]}
+  legend="The attacker never sends a packet to the victim. The servers do that, believing they are answering a question the victim asked."
+  caption={<>The amplification factor is the point: the flood arriving on the right is far larger than the traffic leaving on the left.</>}
+/>
+
+Symptoms are obvious: saturated links, a service timing out under normal requests, sources beyond counting. Controls layer up: **rate limiting**, upstream **scrubbing**, **source address filtering** at edges so spoofed packets never leave, and closing **open resolvers**.
+
+## On-path attacks
+
+An **on-path attack** is the current name for what older material calls man-in-the-middle: the attacker sits in the traffic flow and can read, modify, or drop what passes while both endpoints believe they are talking directly.
+
+Here is the insight worth keeping: on-path is not a technique, it is a **position**, and most attacks above are ways to reach it. ARP poisoning takes it on a switched LAN, a rogue DHCP server takes it by being named the gateway, an evil twin takes it over the air. The symptom is usually a certificate warning or a downgraded connection: encryption is what an on-path attacker must defeat. The control is end-to-end **encryption with validated certificates**, plus the layer 2 controls that deny the position outright.
+
+## Why the controls cluster at layer 2
+
+Look at what stops most of these: DHCP snooping, dynamic ARP inspection, port security, 802.1X, disciplined VLAN configuration. No coincidence. The protocols that make a LAN convenient, ARP and DHCP above all, assume every attached device is telling the truth. Every attack here is that assumption being taken up on its offer. Stop trusting the access layer and start verifying it, which is what those switch features do.
+
+## What's next
+
+Recognition is half the job. `netplus-acls-and-segmentation` is the other half: real firewall rules on an nftables gateway, why rule order decides everything, and the implicit deny catching traffic that should never have crossed a boundary.

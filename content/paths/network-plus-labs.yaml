@@ -80,10 +80,10 @@ modules:
   - id: security
     title: "Network Security"
     units:
-      - { id: netplus-security-concepts-and-zones,       status: planned }
-      - { id: netplus-common-attacks,                    status: planned }
-      - { id: netplus-acls-and-segmentation,             status: planned }
-      - { id: netplus-broken-firewall-policy,            status: planned }
+      - { id: netplus-security-concepts-and-zones,       status: published }
+      - { id: netplus-common-attacks,                    status: published }
+      - { id: netplus-acls-and-segmentation,             status: published }
+      - { id: netplus-broken-firewall-policy,            status: published }
 
   - id: operations
     title: "Operations, Monitoring, and Remote Access"

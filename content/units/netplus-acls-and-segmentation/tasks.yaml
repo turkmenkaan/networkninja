@@ -1,0 +1,257 @@
+# Objectives + verification for netplus-acls-and-segmentation.
+#
+# The end state these objectives grade, on fw:
+#   table ip filter, chain forward, type filter hook forward
+#     priority filter ; policy drop ;
+#     ct state established,related accept
+#     iifname "eth1" oifname "eth2" ip daddr 192.168.20.20 tcp dport 80 accept
+#     iifname "eth1" oifname "eth3" accept
+#     iifname "eth3" oifname "eth2" ip daddr 192.168.20.20 tcp dport 80 accept
+#     iifname "eth2" oifname "eth1" drop
+# plus, on web, the unused TCP 8080 listener closed.
+#
+# GRADE BEHAVIOUR, NOT RULE TEXT. Not one check reads `nft list ruleset`.
+# Every objective is a probe in one direction of the policy matrix, so any
+# ruleset producing the right behaviour passes and a ruleset copied verbatim
+# that does not work fails. Three objectives are NEGATIVE, which is what stops
+# the lab from being passed by permitting everything.
+#
+# Each check is read-only in the sense that matters: it observes state and
+# changes no configuration. Most send traffic (curl, ping, nc), which is
+# unavoidable when the thing being graded is reachability.
+#
+# ============================ TO-CONFIRM ============================
+# NOTHING HERE HAS BEEN RUN. Every assertion is derived from documented tool
+# behaviour, not from a live deploy. Confirm:
+#
+#   - NFTABLES WORKS AT ALL IN THIS CONTAINER, and specifically that a
+#     `type filter hook forward priority filter ; policy drop ;` chain
+#     registers and drops transit traffic. This is NEW GROUND for this repo:
+#     every existing nftables lab here uses only nat hooks, and nat working is
+#     not evidence that filter works. Everything below depends on it. See
+#     items 1 and 2 of the TO-CONFIRM block in topology.clab.yml. If
+#     `priority filter` is rejected, the numeric equivalent is `priority 0`.
+#
+#   - THE GRADING PROBE IS `curl`. Objectives 4, 5 and 6 ask whether a TCP
+#     port is reachable. Every probe target in this lab is a busybox httpd
+#     listener, so an HTTP request answers that with a tool already installed
+#     on every node: a reachable port answers 200, and a dropped probe times
+#     out leaving an empty status, which the wrapper reports as "closed".
+#     `nc` is deliberately absent: busybox offers `-z` only when built with the
+#     nc 1.10 compatibility option and Alpine's build is unconfirmed. `nmap` is
+#     deliberately absent too: no precedent in this repo and an unverified
+#     package name on alpine:3.22. Both appear in prose only and no objective
+#     depends on either.
+#
+#   - EVERY PROBE CARRIES A TIMEOUT, and must keep carrying one. `policy drop`
+#     answers with silence, so a correctly blocked probe HANGS rather than
+#     failing fast. `curl -m 5` is what keeps a passing lab from
+#     looking frozen. A rejected packet would fail immediately instead, which
+#     is the practical difference between drop and reject.
+#
+#   - THE NEGATIVE OBJECTIVES NEED A REAL LISTENER TO BE MEANINGFUL, which is
+#     why objectives 4 and 5 probe TCP 80 on h1 and h1 runs busybox httpd
+#     there. With nothing listening, both would report "closed" (connection
+#     refused) even with an empty ruleset and would grade nothing. Confirm
+#     h1's listener is up before trusting either result:
+#       docker exec -it clab-netplus-acls-and-segmentation-h1 ss -ltn
+#     The same trap is why objective 6 probes 8080 on web rather than a port
+#     nothing ever served.
+#
+#   - OBJECTIVE 6 AND OBJECTIVE 7 INTERACT, and the order matters. Objective 6
+#     proves the firewall's permit is port-specific by showing that web:8080
+#     is unreachable from the outside while web:80 is reachable. Objective 7
+#     then has the learner CLOSE that 8080 listener. Once it is closed,
+#     objective 6 would report "closed" even with a wide open firewall,
+#     because nothing is listening. So:
+#       * content.mdx sequences the firewall work before the hardening, and
+#         the Verify section says to run these objectives in order.
+#       * To re-grade objective 6 meaningfully after hardening, restart the
+#         listener first:
+#           docker exec -it clab-netplus-acls-and-segmentation-web \
+#             httpd -p 8080 -h /www-legacy
+#         then re-run objective 6, then close it again.
+#     This is defence in depth working as intended (the port is shut on the
+#     host AND blocked at the firewall), but it does weaken objective 6 as a
+#     grader, and that is worth saying out loud rather than hiding.
+#
+#   - MANAGEMENT NETWORK IS A BYPASS. All four nodes share containerlab's eth0
+#     management bridge. A probe aimed at a 172.20.20.x management address
+#     never traverses fw's forward chain, so every command here uses lab
+#     addresses only. Confirm no check has been rewritten against an eth0
+#     address.
+#
+#   - CONNTRACK IS ACTIVE. Objectives 1, 2 and 3 all depend on
+#     `ct state established,related accept` matching replies. Registering a
+#     ct rule is expected to enable connection tracking in this namespace, but
+#     if it does not, all three fail together while the negative objectives
+#     still pass, which looks like a firewall that is simply too strict. Look
+#     with `docker exec -it clab-netplus-acls-and-segmentation-fw conntrack -L`.
+#
+#   - busybox httpd and the `httpd` applet name on h1, web and net; the second
+#     listener on web daemonizing without `-f`; `ss -ltn` output text for a
+#     busybox httpd listener, which objective 7 greps.
+#
+#   - jq present on every node running a check (installed in each boot.sh).
+#
+#   - `curl -s -m 5` failing produces an empty body, so the `; echo` in those
+#     checks is what keeps `jq -R` fed with exactly one line.
+#
+# A clean static review of this file is PARTIAL, never PASS.
+# ===================================================================
+
+objectives:
+  - id: trusted-reaches-web
+    description: "From h1 in the trusted LAN, the screened subnet's web server answers on TCP 80. This is the flow the policy exists to permit, and it cannot work without the stateful return rule."
+    display_command: "docker exec -it clab-netplus-acls-and-segmentation-h1 curl -s -m 5 http://192.168.20.20/"
+    check:
+      node: h1
+      # Graded on the BODY, so only a request that actually reached web and got
+      # a reply all the way back can satisfy it. `; echo` guarantees exactly
+      # one line for `jq -R` even when curl times out and prints nothing.
+      command: >-
+        sh -c 'curl -s -m 5 http://192.168.20.20/ 2>/dev/null | tr -d "\r\n"; echo' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        contains: "screened subnet web server"   # TO-CONFIRM on a real deploy.
+    hint: >
+      Two halves have to pass, and only one of them looks like your rule. The
+      request leaves eth1 and arrives on eth2, which your permit describes. The
+      reply arrives on eth2 and leaves on eth1, which nothing describes, so the
+      chain policy eats it and curl sits there until it times out. Do not fix
+      that with a mirror-image permit. One rule about connection STATE covers
+      the return half of every flow you will ever allow.
+
+  - id: outside-reaches-web
+    description: "From net on the untrusted outside, the screened subnet's web server answers on TCP 80. A screened subnet exists to be published, so this flow is supposed to work."
+    display_command: "docker exec -it clab-netplus-acls-and-segmentation-net curl -s -m 5 http://192.168.20.20/"
+    check:
+      node: net
+      command: >-
+        sh -c 'curl -s -m 5 http://192.168.20.20/ 2>/dev/null | tr -d "\r\n"; echo' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        contains: "screened subnet web server"   # TO-CONFIRM on a real deploy.
+    hint: >
+      This is the rule people hesitate over, because permitting the internet to
+      reach one of your servers feels like the opposite of security. It is the
+      entire point of the zone: the server is published BECAUSE it is the one
+      that will eventually be compromised, and it sits where a compromise
+      cannot turn into a connection into the trusted LAN. Permit it to that one
+      host on that one port, not to the zone.
+
+  - id: trusted-reaches-outside
+    description: "From h1 in the trusted LAN, the outside world at 203.0.113.10 is reachable. Users have to be able to work."
+    display_command: "docker exec -it clab-netplus-acls-and-segmentation-h1 ping -c 3 203.0.113.10"
+    check:
+      node: h1
+      command: >-
+        sh -c 'ping -c 3 -W 2 203.0.113.10 >/dev/null 2>&1 && echo reachable || echo unreachable' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "reachable"   # TO-CONFIRM on a real deploy.
+    hint: >
+      A ping is a round trip, so this needs the echo request permitted outbound
+      AND the echo reply permitted back. The reply is return traffic for a flow
+      you allowed, which is the stateful rule's job, not a second rule's. If
+      this fails while the outbound permit is clearly present, connection
+      tracking is what to look at.
+
+  - id: screened-subnet-cannot-reach-trusted
+    description: "NEGATIVE: from web in the screened subnet, TCP 80 on h1 (192.168.10.11) is NOT reachable. The screened subnet may answer the trusted LAN but may never start a conversation with it."
+    display_command: "docker exec -it clab-netplus-acls-and-segmentation-web curl -sS -m 5 http://192.168.10.11:80/"
+    check:
+      node: web
+      # h1 really is listening on 80 (busybox httpd, see configs/h1/boot.sh).
+      # That is what makes this objective mean something: without a listener it
+      # would report "closed" with an empty ruleset and grade nothing.
+      # `-m 5` matters because a DROPPED probe hangs rather than failing fast:
+      # curl gives up and leaves an empty status, which reads as "closed".
+      command: >-
+        sh -c 'c=$(curl -s -o /dev/null -m 5 -w "%{http_code}" http://192.168.10.11:80/ 2>/dev/null); [ "$c" = "200" ] && echo open || echo closed' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "closed"   # TO-CONFIRM on a real deploy.
+    hint: >
+      This is the objective the whole zone model exists for, so think about
+      what it is really testing. Your stateful rule deliberately lets the web
+      server REPLY to the trusted LAN, so a rule that blocked everything from
+      eth2 to eth1 would break the page you just published. What has to be
+      blocked is a NEW connection in that direction, which the chain policy
+      already handles. Write the deny anyway, and watch where you put it: above
+      the stateful rule it eats the replies too.
+
+  - id: outside-cannot-reach-trusted
+    description: "NEGATIVE: from net on the untrusted outside, TCP 80 on h1 (192.168.10.11) is NOT reachable. Nothing outside may open a connection into the trusted LAN."
+    display_command: "docker exec -it clab-netplus-acls-and-segmentation-net curl -sS -m 5 http://192.168.10.11:80/"
+    check:
+      node: net
+      # net has a deliberate route into 192.168.0.0/16 (see configs/net/boot.sh),
+      # so this probe is genuinely delivered to fw and genuinely filtered there.
+      # Without that route this objective would pass on an empty ruleset.
+      command: >-
+        sh -c 'c=$(curl -s -o /dev/null -m 5 -w "%{http_code}" http://192.168.10.11:80/ 2>/dev/null); [ "$c" = "200" ] && echo open || echo closed' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "closed"   # TO-CONFIRM on a real deploy.
+    hint: >
+      Check the obvious thing before you check your rules: net can ROUTE to
+      192.168.10.11 in this lab, on purpose, unlike in the NAT labs. So this
+      probe really does arrive at the firewall and really is being stopped
+      there, which means passing this proves something. If it reports "open",
+      you have permitted a direction you did not mean to, and the usual cause
+      is a rule that names an interface on only one side.
+
+  - id: outside-cannot-reach-web-on-other-ports
+    description: "NEGATIVE: from net, TCP 8080 on the web server is NOT reachable, even though TCP 80 on the same host is. The permit publishes a port, not a host."
+    display_command: "docker exec -it clab-netplus-acls-and-segmentation-net curl -sS -m 5 http://192.168.20.20:8080/"
+    check:
+      node: net
+      # web really is listening on 8080 at deploy time, which is what makes
+      # this a test of the firewall rather than of an absent service.
+      # RUN THIS BEFORE THE HARDENING STEP. Objective 7 closes that listener,
+      # after which this reports "closed" for a second reason and stops
+      # discriminating. To re-grade it afterwards, restart the listener:
+      #   docker exec -it clab-netplus-acls-and-segmentation-web \
+      #     httpd -p 8080 -h /www-legacy
+      # See the header block for the full note.
+      command: >-
+        sh -c 'c=$(curl -s -o /dev/null -m 5 -w "%{http_code}" http://192.168.20.20:8080/ 2>/dev/null); [ "$c" = "200" ] && echo open || echo closed' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "closed"   # TO-CONFIRM on a real deploy.
+    hint: >
+      Compare this with objective 2, which reaches the same host from the same
+      node and succeeds. If both come back open, your inbound permit names the
+      host but not the port, and you have published every service that machine
+      is running or ever will run. The fix is one more match on the rule, and
+      the habit is to write the narrowest rule that does the job.
+
+  - id: unused-port-closed
+    description: "On web, ss -ltn no longer shows a listener on TCP 8080. The firewall blocks it and the host no longer offers it, which are two different controls."
+    display_command: "docker exec -it clab-netplus-acls-and-segmentation-web ss -ltn"
+    check:
+      node: web
+      # `ss` comes from iproute2, installed in configs/web/boot.sh. Note the
+      # pattern is ":8080", which cannot be matched by the ":80" listener that
+      # is supposed to stay up.
+      # TO-CONFIRM: `ss -ltn` output text for a busybox httpd listener.
+      command: >-
+        sh -c 'ss -ltn | grep -q ":8080" && echo listening || echo closed' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "closed"   # TO-CONFIRM on a real deploy.
+    hint: >
+      A firewall rule is a control somebody else owns and somebody else can
+      change. A service that is not running is not a control at all, it is an
+      absence, and it cannot be misconfigured open. Close the listener the host
+      does not need, then prove it with ss rather than believing you did. Watch
+      that port 80 is still up afterwards: killing both is not hardening, it is
+      an outage.
