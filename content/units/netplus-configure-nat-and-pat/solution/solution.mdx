@@ -1,0 +1,92 @@
+# Solution: Configure NAT and PAT
+
+## The whole ruleset, on one page
+
+Everything the learner adds lives on `gw`. The other three nodes boot fully configured, so their files under `configs/` are already the answer.
+
+```
+table ip nat {
+  chain prerouting {
+    type nat hook prerouting priority dstnat ; policy accept ;
+    iifname "eth3" tcp dport 8080 dnat to 192.168.20.20:80
+  }
+  chain postrouting {
+    type nat hook postrouting priority srcnat ; policy accept ;
+    oifname "eth3" masquerade
+  }
+}
+```
+
+Two rules. One sends the whole site out through a single address, the other lets one port back in. The completed file is `solution/gw/boot.sh`, which applies the ruleset with `nft -f -` so the whole policy is visible at once, the way you would keep it in `/etc/nftables.conf`.
+
+## The commands, if you prefer to type them
+
+```bash
+nft add table ip nat
+nft 'add chain ip nat postrouting { type nat hook postrouting priority srcnat ; policy accept ; }'
+nft add rule ip nat postrouting oifname "eth3" masquerade
+
+nft 'add chain ip nat prerouting { type nat hook prerouting priority dstnat ; policy accept ; }'
+nft add rule ip nat prerouting iifname "eth3" tcp dport 8080 dnat to 192.168.20.20:80
+```
+
+If `priority srcnat` and `priority dstnat` are rejected, substitute the numeric equivalents: `100` for postrouting and `-100` for prerouting.
+
+## Why the hooks are not interchangeable
+
+This is the part that separates people who can configure NAT from people who can debug it.
+
+A router makes its forwarding decision on the **destination** address. So:
+
+- **Destination NAT must happen before that decision**, at **prerouting**. Rewrite the destination any later and the gateway has already decided the packet was addressed to itself, and it will never be forwarded to `www` at all.
+- **Source NAT must happen after that decision**, at **postrouting**. Rewrite the source any earlier and you are changing a field while the kernel is still reasoning about the packet, including the reverse path checks.
+
+Put the masquerade rule on prerouting and it will not error. It will simply not do what you meant, which is a far worse outcome than a rejected command.
+
+## Why `oifname "eth3"` and not a source prefix
+
+A rule like `ip saddr 192.168.10.0/24 masquerade` would work for `h1` and quietly fail for `www`, because `www` lives in `192.168.20.0/24`. You would then add a second rule, and a third when the next subnet appears.
+
+Matching on the **outgoing** interface says the thing you actually mean: anything leaving through the public interface gets translated, whatever it is and wherever it came from. One line covers both inside subnets and every subnet added later.
+
+It also gets the exclusion right for free. Traffic from `h1` to `www` never leaves through `eth3`, so it is never translated. Inside-to-inside is a routing problem, not a translation problem, and a source-prefix rule tends to blur that line.
+
+## Why the port forward needs nothing on www or net
+
+A common wrong instinct is to give `net` a route into `192.168.20.0/24`, or to configure something on `www`. Neither is needed and the first is actively harmful.
+
+`net` connects to `203.0.113.1:8080`, an address it already reaches over a connected route. The gateway rewrites the destination to `192.168.20.20:80` at prerouting, forwards it using a route it already has, and records the translation. When `www` replies to `203.0.113.10`, its default route sends the reply back through `gw`, which reverses the change from its table, so the packet that reaches `net` appears to come from `203.0.113.1:8080`, which is exactly what `net` was talking to.
+
+Every rewrite happens on the gateway. That is the property that makes NAT deployable: the endpoints stay ignorant.
+
+## The negative objective is the real grader
+
+`outside-cannot-reach-inside-directly` is the objective that gives the other four their meaning.
+
+There is a way to make objective 1 pass that involves no translation at all: give `net` a route to `192.168.0.0/16` via `203.0.113.1` and let `gw` forward normally. Pings would succeed, and the lab would look finished. It would also have connected the entire private network to the entire outside world, which is the precise opposite of what a NAT gateway is for.
+
+Objective 5 is what notices. It passes at deploy time and stays passing only if the learner solved the problem the intended way, which is why `configs/net/boot.sh` deletes its management default route and deliberately does not replace it.
+
+## The objectives
+
+Every assertion is schema-derived and **TO-CONFIRM** (see `tasks.yaml`):
+
+1. `inside-reaches-outside`: `h1` to `203.0.113.10` is `reachable`.
+2. `outside-sees-only-the-gateway`: `net`'s CGI mirror answers `203.0.113.1`.
+3. `translation-table-has-the-flow`: on `gw`, a conntrack entry for `src=192.168.10.11` has a reply tuple addressed to `dst=203.0.113.1`.
+4. `port-forward-reaches-the-inside-server`: from `net`, the body of `http://203.0.113.1:8080/` contains `the inside web server`.
+5. `outside-cannot-reach-inside-directly`: from `net`, `192.168.10.11` is `unreachable`.
+
+Run them in order. Objective 3 reads a table whose ICMP entries expire in roughly 30 seconds, so it expects to run shortly after objective 1's probe.
+
+## Honesty note
+
+This lab has **not yet been deployed**. Every output shown in `content.mdx` is illustrative, derived from documented tool behaviour rather than observed on a live run.
+
+Two assumptions are materially less certain than the rest, and both are load bearing:
+
+**nftables inside a container.** Everything here depends on it. `nft add table ip nat` needs the host kernel's `nf_tables` and NAT support present and loadable, and needs the node to hold `CAP_NET_ADMIN` in its own network namespace. If the first `nft` command fails, every objective fails with it, and the fix is host-side rather than content-side.
+
+**conntrack visibility and entry text.** Objective 3 greps the output of `conntrack -L`. Whether conntrack-tools can read the namespace's table inside a container here is unconfirmed, and so is the exact field order and spacing of an entry. The checks assume this build offers no JSON output and wrap text with `jq -R`; if JSON turns out to be available, objective 3 should be rewritten to assert on a field instead of a grep. A conntrack-based fallback for objective 2 is written out in the comments of `tasks.yaml`, for the case where busybox httpd turns out not to support CGI or not to set `REMOTE_ADDR`.
+
+See the TO-CONFIRM blocks in `topology.clab.yml` and `tasks.yaml` for the full list.

@@ -1,0 +1,133 @@
+# Solution: Layer-by-Layer Triage
+
+> Read this after you have worked the problem, or after you have genuinely run out of theories. The walkthrough matters more than the answer.
+
+## The fault
+
+One fault, and it is at the bottom of the stack.
+
+| Node | File | What was wrong | Symptom it caused |
+|---|---|---|---|
+| h2 | `configs/h2/boot.sh` | The interface reset sequence brings `eth1` **down**, flushes it, and re-adds the address, but never brings it back **up**. `eth1` is therefore administratively down with a correct address configured on it. | h2 reaches nothing at all, on or off its segment. The address looks right in a quick glance at `ip addr`, which is what makes this a good first fault. |
+
+The corrected file is `solution/h2/boot.sh`, and the difference is a single line.
+
+## Symptom, evidence, root cause, fix
+
+### Symptom
+
+Priya on `h2` cannot reach anything: not the wiki on `h3`, not the file server, not by name and not by address. `h1` and `h3` are unaffected. The failure is total from one host, which already tells you something: a fault that breaks *everything* for *one* machine is almost never in the middle of the network. Routing problems and DNS problems are selective. This is not selective.
+
+### Evidence
+
+Climb from the bottom and it falls out on the first rung.
+
+```bash
+docker exec -it clab-netplus-layer-by-layer-triage-h2 ip -brief link show
+```
+
+```
+lo               UNKNOWN
+eth0             UP
+eth1             DOWN
+```
+
+There it is. `eth1` is `DOWN`. Run the same command on `h1` for the comparison that makes it unambiguous:
+
+```
+eth1             UP
+```
+
+Two hosts built from the same template, differing at layer 1 and 2. Everything else you might have checked is downstream of this.
+
+Two more pieces of evidence confirm it without touching anything:
+
+**The address looks fine, which is the trap.**
+
+```bash
+docker exec -it clab-netplus-layer-by-layer-triage-h2 ip -brief addr show eth1
+```
+
+The address `10.0.20.11/24` is present. A configured address on a down interface is useless, and anyone who checks only the address concludes that layer 3 is healthy and goes hunting upward. Read the state column, always.
+
+**The routing table is missing more than the default.**
+
+```bash
+docker exec -it clab-netplus-layer-by-layer-triage-h2 ip route show
+```
+
+There is no default route, and no connected route for `10.0.20.0/24` either. That is the tell that ties it together: the kernel only installs a connected route for an address on an interface that is **up**. No connected route means no next hop for `10.0.20.1`, which is why the boot script's `ip route add default via 10.0.20.1` could not install either.
+
+**The boot log says so out loud.**
+
+```bash
+docker logs clab-netplus-layer-by-layer-triage-h2
+```
+
+```
+Error: Nexthop has invalid gateway.
+```
+
+That line is the boot script's default-route command failing at boot, for exactly the reason above. One command, and the investigation was over.
+
+### Root cause
+
+`configs/h2/boot.sh` resets the interface before addressing it, a completely reasonable idiom so that a redeploy cannot leave a stale address behind:
+
+```sh
+ip link set eth1 down
+ip addr flush dev eth1
+ip addr add 10.0.20.11/24 dev eth1
+```
+
+The healthy hosts finish that sequence with `ip link set eth1 up`. On `h2` that line is missing, so the interface stays administratively down. Every other symptom (no connected route, no default route, no reachability, no name resolution) is a consequence of that one omission. This is why the method says fix the lowest fault and re-test rather than chasing each symptom.
+
+### Fix
+
+Live, which is instant and disappears on redeploy:
+
+```bash
+docker exec -it clab-netplus-layer-by-layer-triage-h2 ip link set eth1 up
+docker exec -it clab-netplus-layer-by-layer-triage-h2 ip route add default via 10.0.20.1
+```
+
+The second command is needed because the original one failed at boot. Bring the link up and the connected route appears on its own, which is what makes the gateway a valid next hop again.
+
+Durably, which is how you would really do it: add the missing line to `configs/h2/boot.sh` after the `ip addr add`, so it matches `solution/h2/boot.sh`, then redeploy.
+
+```bash
+containerlab destroy -t topology.clab.yml
+containerlab deploy -t topology.clab.yml
+```
+
+### Verify
+
+Work back up the same ladder, and finish on the user's actual complaint:
+
+```bash
+docker exec -it clab-netplus-layer-by-layer-triage-h2 ip -brief link show     # eth1 UP
+docker exec -it clab-netplus-layer-by-layer-triage-h2 ip route show           # default via 10.0.20.1
+docker exec -it clab-netplus-layer-by-layer-triage-h2 ping -c 3 10.0.20.1     # gateway
+docker exec -it clab-netplus-layer-by-layer-triage-h2 ping -c 3 10.0.10.11    # across r1
+docker exec -it clab-netplus-layer-by-layer-triage-h2 curl -s http://10.0.30.11/
+docker exec -it clab-netplus-layer-by-layer-triage-h1 ping -c 3 10.0.30.11    # nothing else broke
+```
+
+The two negative objectives should still hold: no default route out of `eth0`, and `10.0.99.1` still unreachable. If either changed, the fix went too wide.
+
+## Why the negative objectives are there
+
+A break-fix lab that only grades "can it reach things" can be passed by making the network more permissive than it should be. Restoring the management default route on `eth0` would let some traffic flow without the real fault ever being addressed, and a catch-all or on-link route would do something similar. Both are the kind of fix that closes a ticket and leaves a landmine. The negatives make them fail.
+
+## The documentation step
+
+Step 7 of the method, done properly, is about four lines:
+
+> **Symptom:** h2 could not reach any host or service, on or off its segment. h1 and h3 unaffected.
+> **Root cause:** h2's boot script reset eth1 down before addressing it and never brought it back up, so eth1 was administratively down with a valid address on it. No connected route, so the default route also failed to install at boot.
+> **Fix:** added `ip link set eth1 up` to the interface setup in `configs/h2/boot.sh`, and reinstalled the default route.
+> **Verified:** eth1 UP, default route present, gateway and cross-segment pings answer, the page on h3 loads from h2, h1 and h3 unchanged.
+
+## Honesty note
+
+This lab has **not yet been deployed**. The outputs above, including the exact wording of the `Error: Nexthop has invalid gateway` message and the `ip -brief link` formatting, are derived from documented iproute2 behaviour rather than observed on a live run, and are flagged **TO-CONFIRM**. Verification must prove both halves of a broken lab: that it boots with the symptom described here, and that applying `solution/h2/boot.sh` makes every objective in `tasks.yaml` pass. See the TO-CONFIRM blocks in `topology.clab.yml` and `tasks.yaml`.

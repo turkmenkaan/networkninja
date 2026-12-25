@@ -1,0 +1,126 @@
+# Solution: Switching Capstone
+
+## The reference design
+
+| Node | Port | Role | VLANs | Faces |
+|---|---|---|---|---|
+| sw1 | eth1 | access | 10 untagged | h1 |
+| sw1 | eth2 | access | 20 untagged | h2 |
+| sw1 | eth3 | trunk | 10 | sw2 |
+| sw1 | eth4 | trunk | 10, 20 | r1 |
+| sw2 | eth1 | access | 10 untagged | h3 |
+| sw2 | eth2 | access | 30 untagged | h4 |
+| sw2 | eth3 | trunk | 10 | sw1 |
+| r1 | eth1.10 | routed subinterface | 10 | `10.0.10.1/24` |
+| r1 | eth1.20 | routed subinterface | 20 | `10.0.20.1/24` |
+
+VLAN 30 appears exactly once in that table: one access port, on one switch. It is on no trunk and it has no router interface. Completed configs: `solution/sw1/boot.sh`, `solution/sw2/boot.sh`, `solution/r1/boot.sh`. The four hosts were already complete in `configs/`.
+
+## The two decisions that matter
+
+Everything else in this lab is mechanical. These two are the design.
+
+### Why VLAN 30 gets no subinterface
+
+The spec asks for a guest segment that reaches nothing and that nothing reaches. The instinct built by every lab before this one is to reach for a control: an ACL, a firewall rule, a drop somewhere. None of that is here, and none of it is needed.
+
+A router forwards between subnets because it has an interface in each of them, and each of those interfaces creates a **connected route**. Give r1 an `eth1.30` with `10.0.30.1/24` and it gains a connected route to `10.0.30.0/24`, and from that instant every VLAN on the router can reach the guest segment, because forwarding is simply what a router does with the routes it holds.
+
+So do not give it one. With no interface in `10.0.30.0/24`, r1 holds no route there. A packet from h1 to `10.0.30.14` arrives at r1, matches nothing, and is dropped with an ICMP destination unreachable. There is no rule to audit, no rule to get wrong, and no rule for someone to remove next year without knowing what it was for.
+
+This is also why `configs/h4/boot.sh` installs no default route and is not missing one. An isolated VLAN has no gateway, so there is no address for h4 to point at. A host with no default route cannot originate traffic off its own subnet at all, which is the same isolation enforced a second time, at the other end.
+
+### Why the inter-switch link carries only VLAN 10
+
+A trunk should carry the VLANs that have members on both ends of it, and no others.
+
+Look at where the members actually are. VLAN 10 has h1 on sw1 and h3 on sw2, so it genuinely spans the link and has to be on it. VLAN 20 lives entirely on sw1. VLAN 30 lives entirely on sw2. Neither has anything to reach on the far switch, so neither belongs on the trunk between them.
+
+Adding `vid 20` and `vid 30` to eth3 on both switches would not break any of the six objectives on its own, and that is exactly why it is worth being deliberate about. It would flood VLAN 20's broadcasts across a link that has no VLAN 20 members to deliver them to, and it would extend VLAN 30's broadcast domain into the closet you were asked to keep it out of. The moment anyone later adds a VLAN 30 access port on sw1, or a VLAN 30 subinterface on the router, the isolation is gone and nothing in the change that broke it looks wrong. **Trunk pruning is not an optimization, it is the thing that keeps a segmentation decision true after you stop looking at it.**
+
+The trunk to r1 is the same rule applied to a different question. It carries 10 and 20 because those are the VLANs that need routing. It does not carry 30 because 30 does not.
+
+## The commands
+
+On sw1. `pvid untagged` is the pair that makes a port an access port: `pvid` assigns the VLAN to frames arriving with no tag, `untagged` strips the tag on the way out, so the host never sees 802.1Q.
+
+```bash
+docker exec -it clab-netplus-switching-capstone-sw1 bridge vlan add dev eth1 vid 10 pvid untagged
+docker exec -it clab-netplus-switching-capstone-sw1 bridge vlan add dev eth2 vid 20 pvid untagged
+docker exec -it clab-netplus-switching-capstone-sw1 bridge vlan add dev eth3 vid 10
+docker exec -it clab-netplus-switching-capstone-sw1 bridge vlan add dev eth4 vid 10
+docker exec -it clab-netplus-switching-capstone-sw1 bridge vlan add dev eth4 vid 20
+```
+
+On sw2. Note the absence of any `vid 30` on eth3.
+
+```bash
+docker exec -it clab-netplus-switching-capstone-sw2 bridge vlan add dev eth1 vid 10 pvid untagged
+docker exec -it clab-netplus-switching-capstone-sw2 bridge vlan add dev eth2 vid 30 pvid untagged
+docker exec -it clab-netplus-switching-capstone-sw2 bridge vlan add dev eth3 vid 10
+```
+
+On r1, two subinterfaces on the one physical link. The parent `eth1` stays unaddressed: it carries only tagged frames.
+
+```bash
+docker exec -it clab-netplus-switching-capstone-r1 ip link add link eth1 name eth1.10 type vlan id 10
+docker exec -it clab-netplus-switching-capstone-r1 ip link add link eth1 name eth1.20 type vlan id 20
+docker exec -it clab-netplus-switching-capstone-r1 ip addr add 10.0.10.1/24 dev eth1.10
+docker exec -it clab-netplus-switching-capstone-r1 ip addr add 10.0.20.1/24 dev eth1.20
+docker exec -it clab-netplus-switching-capstone-r1 ip link set eth1.10 up
+docker exec -it clab-netplus-switching-capstone-r1 ip link set eth1.20 up
+```
+
+## Why it works, flow by flow
+
+**h1 to h3, VLAN 10 across the trunk.** Same subnet, so h1 ARPs for `10.0.10.13` directly. The frame enters sw1 eth1 untagged, the PVID files it in VLAN 10, sw1 floods it within VLAN 10, which includes the trunk on eth3, where it leaves tagged with VID 10. sw2 accepts it because eth3 is a member of VLAN 10, and delivers it out eth1 untagged. No router is involved anywhere in that path.
+
+**h1 to h2, routed.** Different subnets, so h1 sends the packet to its default gateway `10.0.10.1`. The frame reaches sw1 eth4 tagged VID 10, r1's `eth1.10` strips the tag and hands the packet up, the routing table matches the connected route for `10.0.20.0/24` on `eth1.20`, and the packet leaves re-tagged as VID 20 down the same physical wire. Two VLANs, one cable, one router: router on a stick.
+
+**h3 to h2, routed across both.** Worth tracing because it uses both trunks. Up the inter-switch link in VLAN 10, across sw1, out the router trunk, through r1, and back down in VLAN 20. If VLAN 10 is missing from either trunk, this is the flow that exposes it.
+
+**h4 to anything.** h4 has no default route, so the kernel fails the packet immediately with a network unreachable. Even if it had one, there is no gateway address in `10.0.30.0/24` to point at, because no device has an interface there.
+
+**Anything to h4.** h1 sends to its gateway, r1 looks for `10.0.30.0/24`, finds nothing, and returns destination unreachable.
+
+## Verifying it yourself
+
+Membership first, because it explains every ping that follows:
+
+```bash
+docker exec -it clab-netplus-switching-capstone-sw1 bridge vlan show
+docker exec -it clab-netplus-switching-capstone-sw2 bridge vlan show
+```
+
+Then the check that separates a routed network from a flat one:
+
+```bash
+docker exec -it clab-netplus-switching-capstone-h1 ip route get 10.0.20.12
+```
+
+```
+10.0.20.12 via 10.0.10.1 dev eth1 src 10.0.10.11
+```
+
+`via 10.0.10.1` means h1 handed the packet to the router, which is what "these are two VLANs" looks like from a host. An answer with no `via` means h1 thinks h2 is a neighbour on its own segment, and you have built one VLAN wearing two subnets. That output is illustrative and **TO-CONFIRM**, like everything else here.
+
+## The objectives
+
+Every assertion is schema-derived and **TO-CONFIRM** (see `tasks.yaml`):
+
+1. `vlan10-spans-both-switches`: h1 to `10.0.10.13` is `reachable`.
+2. `inter-vlan-routing-10-to-20`: h1 to `10.0.20.12` is `reachable`.
+3. `vlan10-routes-via-router`: `ip -j route get 10.0.20.12` on h1 reports gateway `10.0.10.1`.
+4. `guest-cannot-reach-vlan10`: h4 to `10.0.10.11` is `unreachable`.
+5. `guest-cannot-reach-vlan20`: h4 to `10.0.20.12` is `unreachable`.
+6. `guest-unreachable-from-inside`: h1 to `10.0.30.14` is `unreachable`.
+
+## Honesty note
+
+This lab has **not yet been deployed**. Every output above is illustrative, derived from documented iproute2 and Linux bridge behaviour rather than observed on a live run, and is flagged **TO-CONFIRM**. Three things carry real risk and are called out in `topology.clab.yml` and `tasks.yaml`:
+
+- Whether `vlan_filtering 1` can be enabled on a bridge inside a containerlab node at all. If it cannot, this lab does not work in this shape and neither does the rest of Module 3.
+- Whether `vlan_default_pvid 0` is accepted, and therefore whether the starting state is really blank rather than a flat VLAN 1.
+- Whether `ip -j route get` emits a `gateway` key for an off-link destination, which objective 3 depends on entirely.
+
+There is also a known gap in the grader, recorded in full in the `tasks.yaml` header: because h4 has no default route by design, all three negative objectives would also pass for a build that wrongly trunked VLAN 30 everywhere and gave r1 an `eth1.30`, since h4 could receive an echo request but could not route a reply either way. Closing it properly needs a seventh, structural objective asserting that r1 holds no address in `10.0.30.0/24`. Raise it with the owner before this lab is marked verified.

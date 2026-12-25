@@ -1,0 +1,88 @@
+# Lab name -> containers are named clab-netplus-layer-by-layer-triage-<node>.
+#
+# ============================ TO-CONFIRM ============================
+# This lab has NOT been run through a `containerlab deploy`. Everything
+# below that touches the runtime is schema- and docs-derived and must be
+# confirmed on a Linux + Docker host during the verification pass:
+#
+#   1. IMAGE: alpine:3.22 is the only tag verified in this repo (see
+#      content/units/snmp-observe-a-walk). The base image ships busybox
+#      only, so every node `apk add`s its tools at boot, which needs CDN
+#      reachability from inside the lab. A pre-baked image is the fix.
+#   2. PACKAGES: iproute2 (for `ip -j` and `ss`), iputils, bind-tools,
+#      tcpdump, traceroute, curl, jq, plus dnsmasq on r1. TO-CONFIRM.
+#   3. PRIVILEGES: r1 runs `sysctl -w net.ipv4.ip_forward=1`, which needs
+#      a writable /proc/sys. Confirm containerlab grants that.
+#   4. MANAGEMENT DEFAULT ROUTE: containerlab attaches eth0 to its own
+#      management network with a default route out of it. Every boot.sh
+#      deletes it, so off-segment traffic cannot leak past the lab's
+#      routing. One objective asserts it stays deleted.
+#   5. INTERFACE NAMING: veths are assumed to appear as eth1..eth3 in the
+#      order the links are declared.
+#   6. BROKEN-MODE BEHAVIOUR: this lab is *supposed* to boot failing.
+#      Verification must prove BOTH halves: that it boots with the
+#      documented symptom, and that applying solution/ makes every
+#      objective in tasks.yaml pass.
+#
+# The `cmd` on every node guards its own bind mount: Docker silently
+# creates the host side of a bind as an empty DIRECTORY when it cannot
+# see the source path, so without this a node boots on defaults with
+# nothing in the logs.
+# ===================================================================
+
+name: netplus-layer-by-layer-triage
+
+topology:
+  nodes:
+    r1:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/r1/boot.sh:/boot.sh
+        - configs/r1/dnsmasq.conf:/etc/dnsmasq.conf
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - on macOS this happens when the lab directory sits outside the
+        paths your Docker VM shares (usually only your home directory).
+        Move the lab under your home directory and redeploy.';
+        exit 1; fi; exec sh /boot.sh"
+
+    h1:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/h1/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+    h2:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/h2/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+    h3:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/h3/boot.sh:/boot.sh
+        - configs/h3/www/index.html:/www/index.html
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+  links:
+    # Sales        10.0.10.0/24: r1 eth1 .1  <----> h1 eth1 .11
+    - endpoints: ["r1:eth1", "h1:eth1"]
+    # Engineering  10.0.20.0/24: r1 eth2 .1  <----> h2 eth1 .11
+    - endpoints: ["r1:eth2", "h2:eth1"]
+    # Ops          10.0.30.0/24: r1 eth3 .1  <----> h3 eth1 .11
+    - endpoints: ["r1:eth3", "h3:eth1"]

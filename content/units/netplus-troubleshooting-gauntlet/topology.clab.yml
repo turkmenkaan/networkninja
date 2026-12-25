@@ -1,0 +1,189 @@
+# Lab name -> containers are named clab-netplus-troubleshooting-gauntlet-<node>.
+#
+# The path capstone. Six nodes: a site LAN behind an access switch, a transit
+# link to a second router, and a server segment with one server on it.
+#
+#   h1 :eth1 10.0.10.11/24 --- sw1:eth1  (access)
+#   h2 :eth1 10.0.10.12/24 --- sw1:eth2  (access)
+#                              sw1:eth3  --- r1:eth1 10.0.10.1/24  (LAN gateway)
+#   r1 :eth2 10.0.12.1/24  --- r2:eth1 10.0.12.2/24                (transit)
+#   r2 :eth2 10.0.20.1/24  --- srv:eth1 10.0.20.20/24              (server side)
+#
+# sw1 is an ordinary container node running a Linux bridge, NOT containerlab's
+# `bridge` kind, which needs a pre-created bridge on the host and would break
+# one-command deploy. It carries no addresses.
+#
+# r1 and r2 are Linux routers with forwarding on. srv runs dnsmasq for the
+# lab.example zone and busybox httpd on port 80, so there is a real name to
+# resolve and a real page to fetch.
+#
+# Hosts are addressed statically, including their resolver. There is no DHCP in
+# this lab on purpose: the exercise is diagnosis, and every moving part that is
+# not being diagnosed is one more thing to mistake for a fault.
+#
+# The site's standard is plain 1500-byte Ethernet end to end. There is no
+# tunnel, no jumbo frame and no encapsulation anywhere in this topology.
+#
+# This lab is in BROKEN mode. It boots deliberately misconfigured. configs/ is
+# complete and wrong, and contains no markers, TODOs or comments pointing at
+# anything. Do not add any.
+#
+# ============================ TO-CONFIRM ============================
+# This lab has NOT been run through a `containerlab deploy`. Confirm all of
+# the following on a Linux + Docker host during the verification pass:
+#
+#   1. IMAGE: alpine:3.22 is the only tag verified in this repo (see
+#      content/units/snmp-observe-a-walk). The base image ships busybox only,
+#      so every node `apk add`s its tools at boot, which needs CDN
+#      reachability from inside the lab. A pre-baked image is the fix.
+#   2. PACKAGES: iproute2 (busybox `ip` has no `-j` JSON output and busybox
+#      has no `bridge`), iputils, jq, bind-tools (where `dig` lives on
+#      Alpine), curl, tcpdump, and dnsmasq on srv. Confirm all resolve on
+#      alpine:3.22.
+#   3. PING FLAVOUR. One graded objective sends a probe with the
+#      don't-fragment bit set (`ping -M do -s <size>`), which busybox's ping
+#      does not implement. Confirm that `apk add iputils` puts the iputils
+#      build of `ping` ahead of busybox's in PATH on alpine:3.22. If the
+#      package is split on this release, add `iputils-ping` explicitly to
+#      every host's apk line. One objective in tasks.yaml depends on it.
+#   4. PRIVILEGES: r1 and r2 write net.ipv4.ip_forward, and sw1 creates a
+#      bridge, both of which need enough privilege from containerlab's linux
+#      kind (a writable /proc/sys, CAP_NET_ADMIN in the node's netns, and the
+#      bridge module loaded on the HOST).
+#   5. BRIDGE BEHAVIOUR INSIDE A CONTAINER. sw1 is a plain learning bridge
+#      with no VLAN filtering, which is a smaller assumption than
+#      netplus-broken-vlan-trunk makes, but still an assumption. Confirm two
+#      hosts on two of its ports reach each other and the uplink.
+#   6. PER-DEVICE MTU ON A VETH PAIR. This lab assumes the two ends of a
+#      containerlab veth link hold independent MTUs, that a frame larger than
+#      the receiving end's MTU is dropped on receive rather than delivered,
+#      and that the drop is counted (rx_dropped / `ip -s link`). Confirm all
+#      three. Several symptoms depend on it.
+#   7. LINK STATE PROPAGATION. This lab assumes that when one end of a veth
+#      pair is administratively down, the other end reports NO-CARRIER and
+#      state LOWERLAYERDOWN while keeping its address, and that a static
+#      route installed over that interface is still accepted (no node here
+#      sets ignore_routes_with_linkdown, which would change that).
+#   8. RESOLVER FILE. h1 and h2 write /etc/resolv.conf in place, by
+#      truncate-and-append rather than by rename, because Docker bind-mounts
+#      that file (the rename is what fails, see
+#      netplus-broken-name-resolution). Confirm the write lands. One graded
+#      objective asks a client to resolve a name using its own configured
+#      resolver, so if that file is read-only on the verification host the
+#      check has to ask a server explicitly instead.
+#   9. DNSMASQ BEHAVIOUR: `host-record` publishing both a forward and a
+#      reverse answer, `local=` marking the zone as ours, and `bind-interfaces`
+#      keeping it off the management interface. There is partial precedent in
+#      this repo (netplus-broken-name-resolution, netplus-configure-dhcp-and-dns)
+#      but none of it has been run either.
+#  10. BUSYBOX HTTPD flags (`-p`, `-h`) on alpine:3.22, and that it
+#      daemonizes when `-f` is NOT given, so dnsmasq can hold PID 1 on srv.
+#  11. MANAGEMENT DEFAULT ROUTE: containerlab attaches eth0 to its own
+#      management network with a default route out of it. Every boot.sh
+#      deletes it. This matters more here than in most labs: a node that can
+#      still reach something through the management plane turns a symptom
+#      into a coincidence. One graded objective is the negative that guards
+#      it.
+#  12. INTERFACE NAMING: each node's veths are assumed to appear with the
+#      names given in the links list below, in declaration order.
+#  13. SYMPTOM REPRODUCTION. This lab is *supposed* to boot failing, with
+#      several independent faults. Verification must prove BOTH halves: that
+#      it boots with the symptoms content.mdx describes, and that applying
+#      solution/ makes every objective in tasks.yaml pass. Because this is a
+#      multi-fault lab it must additionally prove the faults are independent:
+#      fix them one at a time from a clean deploy, in more than one order,
+#      and confirm each fix alone moves exactly the observations that
+#      solution/solution.mdx says it moves. A clean static review is
+#      PARTIAL, never PASS.
+#
+# Every node's `cmd` guards its own bind mount: Docker silently creates the
+# host side of a bind as an empty DIRECTORY when it cannot see the source
+# path, so without this a node boots on defaults, silently.
+# ===================================================================
+
+name: netplus-troubleshooting-gauntlet
+
+topology:
+  nodes:
+    # h1 = accounts workstation, desk 4. Static addressing.
+    h1:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/h1/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - on macOS this happens when the lab directory sits outside the
+        paths your Docker VM shares (usually only your home directory).
+        Move the lab under your home directory and redeploy.';
+        exit 1; fi; exec sh /boot.sh"
+
+    # h2 = accounts workstation, desk 5. Static addressing, same template.
+    h2:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/h2/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+    # sw1 = the floor's access switch. A Linux bridge, no addresses.
+    sw1:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/sw1/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+    # r1 = the LAN gateway, and one end of the transit link.
+    r1:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/r1/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+    # r2 = the server-side router, and the other end of the transit link.
+    r2:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/r2/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+    # srv = the reports site and the lab's DNS server. dnsmasq holds PID 1;
+    # busybox httpd serves /www in the background.
+    srv:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/srv/boot.sh:/boot.sh
+        - configs/srv/dnsmasq.conf:/etc/dnsmasq.conf
+        - configs/srv/www/index.html:/www/index.html
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+  links:
+    # Site LAN access ports
+    - endpoints: ["h1:eth1", "sw1:eth1"]
+    - endpoints: ["h2:eth1", "sw1:eth2"]
+    # Switch uplink to the LAN gateway
+    - endpoints: ["sw1:eth3", "r1:eth1"]
+    # Transit
+    - endpoints: ["r1:eth2", "r2:eth1"]
+    # Server segment
+    - endpoints: ["r2:eth2", "srv:eth1"]

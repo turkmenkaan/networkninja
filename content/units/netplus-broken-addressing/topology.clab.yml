@@ -1,0 +1,102 @@
+# Lab name -> containers are named clab-netplus-broken-addressing-<node>.
+#
+# ============================ TO-CONFIRM ============================
+# This lab has NOT been run through a `containerlab deploy`. Confirm on a
+# Linux + Docker host during the verification pass:
+#
+#   1. IMAGE: alpine:3.22 is the only tag verified in this repo (see
+#      content/units/snmp-observe-a-walk). The base image ships busybox
+#      only, so every node `apk add`s its tools at boot, which needs CDN
+#      reachability from inside the lab. A pre-baked image is the fix.
+#   2. PACKAGES: iproute2 (busybox `ip` has no `-j` JSON output), iputils,
+#      jq. TO-CONFIRM on alpine:3.22.
+#   3. PRIVILEGES: r1 sets net.ipv4.ip_forward, which needs a writable
+#      /proc/sys. Confirm containerlab grants that.
+#   4. MANAGEMENT DEFAULT ROUTE: containerlab attaches eth0 to its own
+#      management network with a default route out of it. Every boot.sh
+#      deletes it. This is load-bearing HERE: with that route in place,
+#      some of this lab's faults would be partly masked.
+#   5. INTERFACE NAMING: r1's veths are assumed to appear as eth1..eth4 in
+#      the order the links are declared below.
+#   6. SYMPTOM REPRODUCTION: this lab is *supposed* to boot failing, with
+#      three independent faults. Verification must prove BOTH halves: that
+#      it boots with the symptoms content.mdx describes, and that applying
+#      solution/ makes every objective in tasks.yaml pass. Also confirm the
+#      faults are discoverable in any order by fixing them in a different
+#      order than the solution lists them.
+#   7. The duplicate-address fault depends on the kernel treating a second
+#      address on r1's eth4 as local and therefore answering for it instead
+#      of forwarding to h4. Confirm that is what actually happens, and
+#      whether the kernel logs a duplicate-address warning.
+#
+# Every node's `cmd` guards its own bind mount: Docker silently creates
+# the host side of a bind as an empty DIRECTORY when it cannot see the
+# source path, so without this a node boots on defaults, silently.
+# ===================================================================
+
+name: netplus-broken-addressing
+
+topology:
+  nodes:
+    r1:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/r1/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - on macOS this happens when the lab directory sits outside the
+        paths your Docker VM shares (usually only your home directory).
+        Move the lab under your home directory and redeploy.';
+        exit 1; fi; exec sh /boot.sh"
+
+    h1:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/h1/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+    h2:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/h2/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+    h3:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/h3/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+    h4:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/h4/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+  links:
+    # Sales        r1 eth1 <----> h1 eth1
+    - endpoints: ["r1:eth1", "h1:eth1"]
+    # Engineering  r1 eth2 <----> h2 eth1
+    - endpoints: ["r1:eth2", "h2:eth1"]
+    # Ops          r1 eth3 <----> h3 eth1
+    - endpoints: ["r1:eth3", "h3:eth1"]
+    # Guest        r1 eth4 <----> h4 eth1
+    - endpoints: ["r1:eth4", "h4:eth1"]

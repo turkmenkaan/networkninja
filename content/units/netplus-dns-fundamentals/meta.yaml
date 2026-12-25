@@ -1,0 +1,12 @@
+id: netplus-dns-fundamentals
+type: lesson
+title: "DNS: Hierarchy, Records, and Resolution"
+summary: "How a name nobody has ever looked up becomes an address in under a second, and why the answer is usually a lie told by a cache."
+path: network-plus-labs
+module: network-services
+difficulty: beginner
+estimated_minutes: 17
+prerequisites: [netplus-dhcp-and-dora]
+tags: [network-plus, dns, records, ptr, ttl, doh]
+status: published
+version: 1

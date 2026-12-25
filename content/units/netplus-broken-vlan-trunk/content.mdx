@@ -1,0 +1,152 @@
+# Broken VLAN Trunk
+
+A second access switch went into the floor 2 comms cabinet over the weekend. A contractor did the work, the cabinet was closed on Sunday night, and on Monday morning two tickets were waiting.
+
+Nothing here is exotic: two switches, one trunk between them, two VLANs, four workstations. **There are two independent faults.** Both are faults the exam names. Neither is named anywhere in this lab, and no file in `configs/` contains a hint, a marker, or a comment pointing at itself.
+
+## The VLAN plan
+
+This is what the floor is *supposed* to look like. It has not changed since before the weekend.
+
+| VLAN | Department | Subnet | Floor 1 host | Floor 2 host |
+|---|---|---|---|---|
+| 10 | Engineering | `10.0.10.0/24` | h1, 10.0.10.11 | h3, 10.0.10.13 |
+| 20 | Finance | `10.0.20.0/24` | h2, 10.0.20.12 | h4, 10.0.20.14 |
+
+Two more rules come with it, and they matter as much as the table:
+
+- **The link between the switches is a trunk, and it carries both VLANs.** A host must not care which switch it is plugged into.
+- **There is no router in this building yet.** VLAN 10 and VLAN 20 cannot reach each other, by design. That isolation is part of the spec, and it is graded. A fix that makes every ping succeed by putting everything in one VLAN is not a fix, it is a second outage waiting for an audit.
+
+## Topology
+
+<ASTopology
+  eyebrow="Lab topology"
+  nodes={[
+    { id: "h1", name: "h1", shape: "host", sublabel: ["Engineering, floor 1", "10.0.10.11/24"], col: 0, row: 0 },
+    { id: "h3", name: "h3", shape: "host", sublabel: ["Engineering, floor 2", "10.0.10.13/24"], col: 3, row: 0 },
+    { id: "sw1", name: "sw1", shape: "switch", sublabel: ["floor 1 switch", "eth1 h1, eth2 h2, eth3 trunk"], col: 1, row: 1 },
+    { id: "sw2", name: "sw2", shape: "switch", sublabel: ["floor 2 switch, NEW", "eth1 h3, eth2 h4, eth3 trunk"], col: 2, row: 1 },
+    { id: "h2", name: "h2", shape: "host", sublabel: ["Finance, floor 1", "10.0.20.12/24"], col: 0, row: 2 },
+    { id: "h4", name: "h4", shape: "host", sublabel: ["Finance, floor 2", "10.0.20.14/24"], col: 3, row: 2 },
+  ]}
+  links={[
+    { from: "h1", to: "sw1" },
+    { from: "h2", to: "sw1" },
+    { from: "sw1", to: "sw2", style: "trunk" },
+    { from: "sw2", to: "h3" },
+    { from: "sw2", to: "h4" },
+  ]}
+  groups={[
+    { nodes: ["h1", "h3"], label: "VLAN 10 - Engineering, 10.0.10.0/24" },
+    { nodes: ["h2", "h4"], label: "VLAN 20 - Finance, 10.0.20.0/24" },
+  ]}
+  legend="Cabling is known good. The boxes show where each host is supposed to end up, not where it is."
+  caption={<>The floor as designed. The cabling above is physical fact, checked by the contractor and by you. Which VLAN a host actually lands in is a software decision made by the switch port it is plugged into, and that is a different question.</>}
+/>
+
+## The tickets
+
+Two reports, from two departments. Per the methodology, treat them as **two separate problems** until you have evidence they share a cause.
+
+> **Ticket 1, Finance.** "The Finance machine on floor 2 (h4, 10.0.20.14) cannot be reached from the Finance machine on floor 1 (h2, 10.0.20.12). Times out in both directions. Both machines were on the floor 1 switch before the weekend and they talked to each other fine."
+
+> **Ticket 2, Engineering.** "The floor 2 engineering machine (h3) reaches nothing at all. Its address is 10.0.10.13/24, exactly as documented. Pinging 10.0.10.11 on floor 1 gets nothing, and pinging in the other direction gets nothing either. On h3, `ip neigh show` never resolves 10.0.10.11."
+
+The contractor's closing note on the job sheet says: *"Trunk is up, both switches forwarding, all ports show carrier."* That is a claim. It is not evidence, and note that none of it is actually contradicted by either ticket. Links being up has never been the same thing as frames arriving.
+
+## Deploy the lab
+
+Download the lab and unzip it. From inside the unzipped folder:
+
+```bash
+containerlab deploy -t topology.clab.yml
+```
+
+Each node installs its tools at boot, so give it half a minute. You have full access to every node, switches included:
+
+```bash
+docker exec -it clab-netplus-broken-vlan-trunk-h1 sh
+docker exec -it clab-netplus-broken-vlan-trunk-sw2 sh
+```
+
+## How to work this
+
+Two habits carry this lab, and neither of them is a command.
+
+**Build the ping matrix before you build a theory.** Four hosts, twelve ordered pairs. Fill the table in completely, including the pairs you expect to fail, then read the shape of what works. Two faults investigated at once produce a confusing pile of symptoms; the matrix turns that pile into a pattern you can point at.
+
+| from \ to | h1 | h2 | h3 | h4 |
+|---|---|---|---|---|
+| **h1** | - | | | |
+| **h2** | | - | | |
+| **h3** | | | - | |
+| **h4** | | | | - |
+
+**A host's IP address does not put it in a VLAN.** The switch port does. Every host in this lab can be perfectly configured and still be in the wrong broadcast domain, and nothing you run on the host itself will tell you which one it is in. That question is answered on the switch, or on the wire.
+
+The commands worth knowing here, none of which change anything:
+
+```bash
+bridge vlan show                 # port-by-port VLAN membership, PVID, tagged or untagged
+bridge fdb show                  # which MAC was learned on which port, and in which VLAN
+ip -brief addr show              # address and prefix, on the hosts
+ip neigh show                    # who answered an ARP, and who never did
+ping -c 3 <target>               # the round trip
+tcpdump -e -n -i eth3            # what is actually on the trunk, tags included
+```
+
+Two of those deserve attention in a VLAN lab. **`bridge vlan show`** is the switch's own answer to "which ports are in which VLAN", and reading it on both switches as a pair is most of the work. **`tcpdump -e`** prints the Ethernet header, which is where the 802.1Q tag lives, so it is the only tool here that tells you what a frame was tagged with rather than what somebody meant to tag it with. Run it on the trunk while you generate traffic from a host.
+
+`ip neigh show` earns its place too: when a ping fails, the difference between "ARP never resolved" and "ARP resolved but no reply came back" splits your remaining suspects roughly in half.
+
+## Your job
+
+Make the floor match the plan, without making it more permissive than the plan:
+
+- h1 and h3 reach each other on `10.0.10.0/24`.
+- h2 and h4 reach each other on `10.0.20.0/24`.
+- VLAN 10 and VLAN 20 stay unable to reach each other, in both directions, on both switches.
+- The inter-switch link is a trunk carrying both VLANs, at both ends.
+
+Fix live with `docker exec` and `bridge` commands, or durably by editing the boot script under `configs/` and redeploying. The durable version is what you would actually ship, and a redeploy is how you prove your fix survives the next reboot.
+
+## Verify
+
+✅ **Objective 1:** `h1` reaches `h3` at `10.0.10.13`.
+
+✅ **Objective 2:** `h2` reaches `h4` at `10.0.20.14`.
+
+✅ **Objective 3 (negative):** `h1` cannot reach `h2` at `10.0.20.12`.
+
+✅ **Objective 4 (negative):** `h3` cannot reach `h4` at `10.0.20.14`, even though both hang off the same switch.
+
+✅ **Objective 5:** the far end of the inter-switch link is a member of both VLAN 10 and VLAN 20.
+
+Then write the incident up: two symptoms, two root causes, two fixes, and the evidence that tied each cause to its symptom. Two tickets means two write-ups, because they arrived together and that is the only thing they have in common.
+
+## If you get stuck
+
+- **Print `bridge vlan show` on both switches and put the outputs side by side.** Most of this lab is that comparison, done carefully, line by line, including the lines you did not come looking for.
+- **Fix one thing, then re-run the whole ping matrix.** Each fault here moves the matrix on its own, so a fix that changes nothing is a fix you should undo and rethink.
+- **When a host's own configuration provably matches the documentation**, stop re-reading it. Look at the port it is plugged into and at the far end of the wire.
+- **A tag you can see on the trunk proves the sending switch did its job**, and says nothing about whether the receiving switch accepted it. Check the receiving end separately.
+- **`docker logs clab-netplus-broken-vlan-trunk-<node>`** shows anything that failed at boot.
+- **The answer key is `solution/solution.mdx`**, with a fault list and a full walkthrough. Read it once you have found the faults, or once you are truly stuck.
+
+## Tear down
+
+```bash
+containerlab destroy -t topology.clab.yml
+```
+
+## What you learned
+
+- **A trunk is a two-ended agreement.** Each end independently decides which VLANs it will send and accept, and a VLAN allowed on one end and not the other is dropped in silence, with both ends showing a healthy link.
+- **VLAN membership is a property of the port, not of the host.** A workstation with a flawless address, mask, and cable can sit in the wrong broadcast domain and have no way of knowing it.
+- **"ARP never resolved" is a broadcast-domain symptom.** If a host cannot get an answer for an address on its own subnet, ask who else is actually in that broadcast domain rather than re-reading the host's config.
+- **`bridge vlan show` is the switch's own account of itself**, and reading it on both ends of a trunk together is the fastest VLAN diagnostic there is.
+- **`tcpdump -e` is how you read a tag**, which makes it the difference between what somebody configured and what is really on the wire.
+- **Separate multiple problems before you start.** Two faults on one floor in one weekend is not one cause, and treating them as one cause produces a theory that fits neither.
+
+**Next:** `netplus-switching-capstone` gives you two switches, four hosts, a router, and a spec, with nothing configured. You design the VLANs, build the trunk, route between exactly the VLANs you are told to route between, and prove every required flow and every forbidden one.

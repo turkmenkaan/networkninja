@@ -1,0 +1,219 @@
+# Services Capstone
+
+Five nodes boot with addresses on the machines that are supposed to have them, and nothing else. The services host has dnsmasq and chrony installed and two configuration files that contain only comments. Two client machines are sitting on their segments asking for an address, and will keep asking, patiently, for as long as you leave them there. No TODO markers anywhere in `configs/`. You get a spec and a table of what a freshly booted client has to end up with, and everything in between is yours to design.
+
+This is the module's exam question. DHCP, DNS and NTP are three services that between them account for most of the world's help-desk tickets, and the reason is that a host depends on all three before it can do anything, and a failure in any of them presents to the user as the same sentence: it is not working.
+
+## The brief
+
+> **From:** the network lead
+>
+> We have one services box, `svc`, and it is going to run everything: DHCP, DNS, and time. Two client subnets, and neither of them is the one `svc` sits on, which I am told is a problem you will need to solve rather than route around. **There is to be exactly one DHCP server in this build.** I have seen what happens when someone stands up a second one to save themselves ten minutes, and I would rather you took the ten minutes.
+>
+> The application server, `app`, needs a name people can type and a reverse record that agrees with it, and I want its address reserved on the server rather than just typed on the box, so nothing else can be handed it. Clients need to come up with an address, a gateway, a resolver, and a time source, all of it from DHCP, without anyone touching them.
+>
+> Last thing: I do not want to find out later that any of this was quietly working through the lab management network.
+
+## Topology
+
+<ASTopology
+  eyebrow="Lab topology"
+  nodes={[
+    { id: "svc", name: "svc", shape: "host", sublabel: ["192.168.60.10", "dnsmasq + chrony", "nothing configured"], col: 1, row: 0 },
+    { id: "h1", name: "h1", shape: "host", sublabel: ["DHCP client", "no address"], col: 0, row: 1 },
+    { id: "r1", name: "r1", shape: "router", sublabel: ["eth1 192.168.60.1, eth2 192.168.61.1", "eth3 192.168.70.1, eth4 192.168.71.1"], col: 1, row: 1 },
+    { id: "app", name: "app", shape: "host", sublabel: ["192.168.71.40", "needs a name", "and a reservation"], col: 2, row: 1 },
+    { id: "h2", name: "h2", shape: "host", sublabel: ["DHCP client", "no address"], col: 1, row: 2 },
+  ]}
+  links={[
+    { from: "svc", to: "r1", label: "192.168.60.0/24" },
+    { from: "h1", to: "r1", label: "192.168.61.0/24" },
+    { from: "r1", to: "app", label: "192.168.71.0/24" },
+    { from: "r1", to: "h2", label: "192.168.70.0/24" },
+  ]}
+  groups={[
+    { nodes: ["svc"], label: "Services" },
+    { nodes: ["h1", "h2"], label: "Clients" },
+  ]}
+  legend="One server, four segments, and a router between the server and everybody"
+  caption={<>Containerlab links are point to point, so every link here is its own broadcast domain. That is the shape of the problem: <strong>both</strong> client segments are on the far side of a router from the one machine that is supposed to answer them, and a router does not forward broadcasts. The management default route is deleted on all five nodes.</>}
+/>
+
+Addressing, in full, so nothing below is guesswork:
+
+| Node | Interface | Address | Notes |
+|---|---|---|---|
+| svc | eth1 | 192.168.60.10/24 | services host, static, default via 192.168.60.1 |
+| r1 | eth1 | 192.168.60.1/24 | services segment |
+| r1 | eth2 | 192.168.61.1/24 | client segment A |
+| r1 | eth3 | 192.168.70.1/24 | client segment B |
+| r1 | eth4 | 192.168.71.1/24 | server segment |
+| h1 | eth1 | none | DHCP client, will keep asking |
+| h2 | eth1 | none | DHCP client, will keep asking |
+| app | eth1 | 192.168.71.40/24 | static, default via 192.168.71.1 |
+
+`r1` forwards between all four segments already. Every node has had its containerlab management default route deleted, and `app`'s MAC address is assigned fresh on every deploy.
+
+## Deploy the lab
+
+Download the lab and unzip it. From inside the unzipped folder:
+
+```bash
+containerlab deploy -t topology.clab.yml
+```
+
+Five nodes install tools at boot, so give it the better part of a minute. Then confirm how empty it really is:
+
+```bash
+docker exec -it clab-netplus-services-capstone-h2 ip -brief addr show eth1
+docker exec -it clab-netplus-services-capstone-h2 cat /var/lib/udhcpc.env
+docker exec -it clab-netplus-services-capstone-svc cat /etc/dnsmasq.conf
+```
+
+An interface that is up with no address, an empty lease record, and a configuration file containing nothing but a comment. That is the starting line.
+
+`h1` and `h2` are already running a DHCP client, and it is already broadcasting. Nothing about those two machines needs changing at any point in this lab. They are the evidence, not the exercise.
+
+## The spec
+
+Six requirements. They are not in the order you should build them.
+
+**1. Every client gets its addressing from DHCP.** Both `h1` and `h2` end up with an address on their own segment, a gateway that is `r1`'s address on that segment, and a lease that persists.
+
+**2. There is exactly one DHCP server, and it is `svc` at 192.168.60.10.** This is the requirement that makes the rest of it interesting. Running a second server somewhere more convenient will hand out addresses and will fail the objective that checks who issued the lease. One server, reachable from every client segment, is the thing to build.
+
+**3. `app` has a name, a reverse record, and a reservation.** `app.lab.example` must resolve to `192.168.71.40`, and `192.168.71.40` must resolve back to `app.lab.example`. Its address must also be reserved on the DHCP server against its real MAC, which is different on every deploy, so read it rather than guessing it. The domain is `lab.example` throughout.
+
+**4. Clients are handed a working resolver.** A `dig` from a client, with no server named on the command line, must resolve `app.lab.example`. That means the resolver address arrives over DHCP and the client's resolver configuration actually ends up pointing at it.
+
+**5. Clients are handed a time source.** DHCP option 42 must name `192.168.60.10`, and a client must be able to query that address and get an answer. Read the next section before you build this one.
+
+**6. No traffic leaves through containerlab's management interface.** `eth0` on every node belongs to containerlab, not to your design. This matters more here than in most labs, because that management network carries a working DNS resolver: a client that kept its management default route can resolve names beautifully without you having built anything at all.
+
+What a freshly booted client has to end up with, which is the real acceptance test:
+
+| What | Where it comes from | Value on h2 |
+|---|---|---|
+| IPv4 address | DHCP, from the scope for its segment | something in 192.168.70.0/24 |
+| Subnet mask | DHCP option 1 | 255.255.255.0 |
+| Default gateway | DHCP option 3, per scope | 192.168.70.1 |
+| DNS resolver | DHCP option 6 | 192.168.60.10 |
+| Search domain | DHCP option 15 | lab.example |
+| NTP server | DHCP option 42 | 192.168.60.10 |
+| Issuing server | DHCP option 54, set by the server | 192.168.60.10 |
+
+Note that the gateway is the only one of those that differs per segment. Working out which options can be stated once and which have to be stated per scope is a meaningful part of the design.
+
+## About the time requirement, which is not what you expect
+
+Read this before building the NTP half, because the obvious test for it does not exist here.
+
+**Containers share the host's clock.** A container cannot set the system time, because the clock belongs to the host kernel. There is no way in this environment to boot a node with a deliberately wrong time and then watch NTP walk it back, and this lab is not going to pretend otherwise.
+
+So the time requirement is graded on the two things that are real, which happen to be the two things that actually break in production:
+
+- the client was **told** where the time source is, via DHCP option 42, and
+- the client can **reach** that source and get an answer out of it.
+
+No objective in this lab asserts that any node knows the correct time, and none should. If you finish this lab and want to see NTP actually discipline a clock, that needs a VM or bare metal, not a container.
+
+That said, the server side here is genuinely the part people get wrong. A freshly installed NTP daemon answers nobody until it is told which networks are allowed to ask, and it will refuse to serve time at all while it considers its own clock untrustworthy. Both of those present as a server that is installed, running, listening, and completely silent.
+
+## How to check your own work
+
+Build in the order the packets travel and test after each piece, because the failures here stack: a client with no lease has no resolver, and a client with no resolver has no way to show you that your DNS records are fine.
+
+Watch the exchange from the server, which is the fastest way to tell "not arriving" from "arriving and refused":
+
+```bash
+docker logs -f clab-netplus-services-capstone-svc
+```
+
+The lease from the client's side. This file is written by the client at lease time and holds the entire offer, including which server issued it:
+
+```bash
+docker exec -it clab-netplus-services-capstone-h2 cat /var/lib/udhcpc.env
+docker exec -it clab-netplus-services-capstone-h2 ip -brief addr show eth1
+docker exec -it clab-netplus-services-capstone-h2 ip route show
+```
+
+The lease from the server's side:
+
+```bash
+docker exec -it clab-netplus-services-capstone-svc cat /var/lib/misc/dnsmasq.leases
+```
+
+`app`'s MAC address, which you need before you can write a reservation and which changes on every deploy:
+
+```bash
+docker exec -it clab-netplus-services-capstone-app ip -j link show eth1 | jq -r '.[0].address'
+```
+
+Name resolution, both directions, and the resolver configuration behind it:
+
+```bash
+docker exec -it clab-netplus-services-capstone-h2 cat /etc/resolv.conf
+docker exec -it clab-netplus-services-capstone-h2 dig +short app.lab.example
+docker exec -it clab-netplus-services-capstone-h2 dig +short -x 192.168.71.40
+```
+
+Asking the server by name separates two failures that feel identical from a client. If this works and the plain `dig` above does not, the record exists and the client was never pointed at it:
+
+```bash
+docker exec -it clab-netplus-services-capstone-h2 dig +short @192.168.60.10 app.lab.example
+```
+
+Time, as a one-shot query that does not touch the clock:
+
+```bash
+docker exec -it clab-netplus-services-capstone-h2 chronyd -Q -t 5 'server 192.168.60.10 iburst'
+```
+
+## Verify
+
+✅ **Objective 1:** h1 holds an address from the `192.168.61.0/24` scope.
+
+✅ **Objective 2:** h2 holds an address from the `192.168.70.0/24` scope, on the far client segment.
+
+✅ **Objective 3:** h2's lease was issued by `192.168.60.10`, the one server, and not by anything closer.
+
+✅ **Objective 4:** from h2, `dig +short app.lab.example` returns `192.168.71.40`, using only the resolver DHCP supplied.
+
+✅ **Objective 5:** from h2, `dig +short -x 192.168.71.40` returns `app.lab.example`, so forward and reverse agree.
+
+✅ **Objective 6:** h2 received option 42 naming `192.168.60.10` and can reach it as a time source. The clock itself is deliberately not asserted.
+
+✅ **Objective 7 (negative):** h2 keeps no default route out of `eth0`.
+
+Objectives 3 and 7 exist so that solving the problem asked is the only way through. A second DHCP server somewhere convenient passes objectives 1 and 2 and fails objective 3. A client that kept containerlab's management default route passes objectives 4 and 5 without any DNS work having been done at all.
+
+> An honest warning: this lab has not been deployed, and the mechanism it rests on, DHCP relaying inside containerlab, is the least certain thing in it. If leases never appear no matter what you configure, read the TO-CONFIRM block in `topology.clab.yml` before assuming the fault is yours.
+
+## If you get stuck
+
+- **Start at the broadcast, not at the server.** A DHCP client with no address can only broadcast, and a broadcast stops at the router. Until you have dealt with that, a perfectly configured server and an empty one produce exactly the same result, because neither of them ever hears the question.
+- **`docker logs` on the services host is the highest-value command in this lab.** Nothing arriving and something arriving but being refused are completely different problems, and this is the only place that distinguishes them.
+- **If one client gets a lease and the other does not,** the difference between them is which wire they are on. Ask what in your configuration is stated per interface, and whether the quiet one got its own line.
+- **If clients get an address but the wrong gateway,** the server is picking a scope, just not the one you meant. Work out what information the server has about where the request came from, and whether the option you set was aimed at a scope or at everybody.
+- **If `dig @192.168.60.10 app.lab.example` works and plain `dig app.lab.example` does not,** the records are fine and the client was never told where to ask. That is a DHCP problem wearing a DNS costume.
+- **If the time server is running and answering nobody,** it is almost certainly doing what it was built to do. An NTP daemon is a client by default, and it will not serve time it does not trust.
+- **A node exited instead of running.** Read `docker logs clab-netplus-services-capstone-<node>`. A `FATAL: ... is not a regular file` message means a bind mount never landed: Docker silently creates a missing bind source as an empty directory, which on macOS happens when the lab sits outside the folders your Docker VM shares, usually only your home directory.
+- **Your work disappeared.** Live edits inside a container do not survive `containerlab destroy`. Put the answer into `configs/` to keep it.
+
+## Tear down
+
+```bash
+containerlab destroy -t topology.clab.yml
+```
+
+## What you learned
+
+- **A relay exists because a broadcast has to stop somewhere.** DHCP starts with a broadcast because a host with no address has nothing else it can send, and a router blocks broadcasts because that is what defines a broadcast domain. Both of those are correct, and a relay agent is how you get to keep both.
+- **The relay's stamp is the entire scope-selection mechanism.** The address a relay writes into the request is the only thing that tells the server which subnet is asking. The server does not know, and cannot infer, anything else about where the client lives.
+- **One server is a design choice, not a convenience.** DHCP state is the address plan, and a second server is a second copy of it. Copies drift, and the failure shows up weeks later on whichever subnet nobody remembered to update.
+- **Some options are per scope and some are global, and the difference is physical.** The gateway is a property of a segment, so it has to be stated per segment. The resolver is a property of the network, so it is stated once.
+- **A reservation needs the server to believe the subnet exists.** A reservation for a subnet the server has no range for is silently never served, which is a very quiet way to lose an afternoon.
+- **Forward and reverse records are two facts that want to be one.** Written separately, they drift, and a name that resolves while its address does not resolve back is the single most common DNS fault in the field.
+- **Not everything can be demonstrated in every environment, and saying so is part of the work.** Containers cannot set their own clocks, so this lab graded NTP on configuration and reachability and told you exactly why, rather than staging something that looked convincing and proved nothing.
+
+**Next:** the services are running and anyone who can reach them can use them, which is the next problem. Module 6 starts with the vocabulary for deciding who should be able to reach what, in `netplus-security-concepts-and-zones`.

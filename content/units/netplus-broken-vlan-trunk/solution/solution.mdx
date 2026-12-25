@@ -1,0 +1,222 @@
+# Solution: Broken VLAN Trunk
+
+> Work the problem first. The value here is in the symptom-to-cause mapping, not in the two lines of fix.
+
+## The faults
+
+Two independent faults, both introduced by the weekend switch install, both in the same file.
+
+| # | Node | File | What was wrong | Symptom it caused |
+|---|---|---|---|---|
+| 1 | sw2 | `configs/sw2/boot.sh` | The trunk port `eth3` was made a member of VLAN 10 only. VLAN 20 was never added to it, so sw2 drops every frame arriving on the trunk tagged 20, and never tags 20 on the way out. | h2 and h4 cannot reach each other. VLAN 20 is healthy inside each switch and stops dead at the trunk. |
+| 2 | sw2 | `configs/sw2/boot.sh` | The access port `eth1`, where h3 is cabled, was given `vid 20 pvid untagged` instead of VLAN 10. h3 keeps its documented `10.0.10.13/24` address while sitting in the Finance broadcast domain. | h3 reaches nothing, in either direction. Its ARP for 10.0.10.11 is broadcast into a domain where nobody owns that address. |
+
+Corrected file: `solution/sw2/boot.sh`. `configs/sw1/boot.sh` and all four host boot scripts were correct and untouched. The whole repair is one changed VID and one added line.
+
+### The faults are independently discoverable
+
+Neither fault masks the other, and neither one's evidence depends on the other being fixed first. Fix them in either order and each fix moves the ping matrix on its own:
+
+| State | h1 to h3 (VLAN 10) | h2 to h4 (VLAN 20) |
+|---|---|---|
+| Both faults present | fails | fails |
+| Fault 1 fixed only (VLAN 20 added to the trunk) | still fails | **works** |
+| Fault 2 fixed only (h3's port moved to VLAN 10) | **works** | still fails |
+| Both fixed | works | works |
+
+That is the property to check during verification: fix only fault 1 and objective 2 must go green while objective 1 stays red, then start over and fix only fault 2 and the reverse must happen.
+
+It is worth naming the trap in the initial state. With both faults present, **every** cross-switch ping fails, which invites the theory that the trunk is simply broken. It is not, and the evidence against that theory is available before either fix: VLAN 10 frames do cross the trunk perfectly well, they just arrive at a switch with no VLAN 10 access port to deliver them to.
+
+---
+
+## Fault 1: a VLAN missing from the trunk (sw2, eth3)
+
+### Symptom
+
+Finance works within each floor and not between them. h2 and h4 are correctly addressed on the same subnet, both links are up, and each can ping itself. The shape of this symptom, "fine inside a switch, dead between switches", points at the link between the switches and at nothing else.
+
+### Evidence
+
+Ask each switch what it thinks its ports are for, and read the two answers as a pair.
+
+```bash
+docker exec -it clab-netplus-broken-vlan-trunk-sw1 bridge vlan show
+```
+
+```
+port    vlan-id
+eth1    10 PVID Egress Untagged
+eth2    20 PVID Egress Untagged
+eth3    10
+        20
+```
+
+```bash
+docker exec -it clab-netplus-broken-vlan-trunk-sw2 bridge vlan show
+```
+
+```
+port    vlan-id
+eth1    20 PVID Egress Untagged
+eth2    20 PVID Egress Untagged
+eth3    10
+```
+
+There it is. sw1's trunk port carries 10 and 20. sw2's trunk port carries 10. A trunk is an agreement between two ends, and this one was only signed at one end.
+
+Confirm it on the wire rather than in the config, because "the config says X" and "the wire does X" are different claims. Ping from h2 to h4 and watch each end of the trunk:
+
+```bash
+docker exec -it clab-netplus-broken-vlan-trunk-h2 ping -c 5 10.0.20.14 &
+docker exec -it clab-netplus-broken-vlan-trunk-sw1 tcpdump -e -n -i eth3 -c 10
+```
+
+sw1 sends the ARP request out of eth3 with `vlan 20` in the Ethernet header, exactly as it should. Run the same capture on sw2's eth3 and the tagged frames are visible there too: `tcpdump` taps the device below the bridge, so you are watching the frame arrive and then be discarded by the VLAN filter a moment later. That is the useful part of this evidence. The cable is fine, the tagging is fine, the frame is *delivered* and then thrown away, which moves the question from the wire to the membership table.
+
+The other confirmation is an absence: after a ping attempt, `bridge fdb show` on sw2 never learns h2's MAC address in VLAN 20, because sw2 discarded the frames before learning from them.
+
+### Root cause
+
+`configs/sw2/boot.sh` configures the trunk with one VID:
+
+```sh
+# Trunk to sw1: tagged.
+bridge vlan add dev eth3 vid 10
+```
+
+VLAN 20 is never added. Frames tagged 20 are discarded on ingress, and VLAN 20 traffic leaving sw2 is never tagged for the trunk.
+
+### Fix
+
+```bash
+docker exec -it clab-netplus-broken-vlan-trunk-sw2 bridge vlan add dev eth3 vid 20
+```
+
+No delete is needed: this is a missing membership, not a wrong one. Note the absence of `pvid untagged` on a trunk port. VLAN 20 must stay tagged there, because tagging is the entire reason the far end can tell it apart from VLAN 10.
+
+Durably, add that line to `configs/sw2/boot.sh` to match `solution/sw2/boot.sh` and redeploy.
+
+### Verify
+
+h2 pings h4 and gets replies. `bridge fdb show` on sw2 now learns h2's MAC in VLAN 20. h1 still cannot reach h3, which is fault 2 and a separate problem.
+
+---
+
+## Fault 2: an access port in the wrong VLAN (sw2, eth1)
+
+### Symptom
+
+h3 reaches nothing at all, in either direction, while its own configuration matches the documentation exactly. Its ARP requests for 10.0.10.11 are never answered.
+
+Believe the user on this one. The address is right, the mask is right, the cable is right, and none of that has any bearing on which VLAN the port puts h3 into.
+
+### Evidence
+
+Start by eliminating the host, quickly, so you can stop thinking about it:
+
+```bash
+docker exec -it clab-netplus-broken-vlan-trunk-h3 ip -brief addr show eth1
+```
+
+```
+eth1             UP             10.0.10.13/24
+```
+
+Matches the plan. Now the failed ARP, which is the actual signal:
+
+```bash
+docker exec -it clab-netplus-broken-vlan-trunk-h3 ping -c 2 10.0.10.11
+docker exec -it clab-netplus-broken-vlan-trunk-h3 ip neigh show
+```
+
+```
+10.0.10.11 dev eth1  FAILED
+```
+
+`FAILED` means h3 asked who has 10.0.10.11 and nobody ever answered. ARP is a broadcast, so the question this raises is not "is h1 alive" but "who actually heard the shout". The answer to that is a property of the broadcast domain, and the broadcast domain is decided by the switch port.
+
+The most convincing way to see it is from the wrong side. Capture on h4, which is on a different subnet entirely and should never see h3's ARP traffic, while h3 pings:
+
+```bash
+docker exec -it clab-netplus-broken-vlan-trunk-h4 tcpdump -e -n -i eth1 arp
+```
+
+h3's ARP requests for 10.0.10.11 show up there, untagged. A Finance workstation is hearing an Engineering machine's broadcasts, which is both the diagnosis and, separately, a security finding worth putting in the write-up.
+
+The switch says the same thing in one line:
+
+```bash
+docker exec -it clab-netplus-broken-vlan-trunk-sw2 bridge vlan show dev eth1
+```
+
+```
+port    vlan-id
+eth1    20 PVID Egress Untagged
+```
+
+and `bridge fdb show` on sw2 has learned h3's MAC address in vlan 20.
+
+### Root cause
+
+`configs/sw2/boot.sh` puts h3's access port in the Finance VLAN:
+
+```sh
+bridge vlan add dev eth1 vid 20 pvid untagged
+bridge vlan add dev eth2 vid 20 pvid untagged
+```
+
+Both access ports were given VID 20. eth1 should be VLAN 10. The line is syntactically perfect and semantically wrong, which is why nothing complained at boot and why re-reading the host a fourth time was never going to find it.
+
+### Fix
+
+```bash
+docker exec -it clab-netplus-broken-vlan-trunk-sw2 bridge vlan del dev eth1 vid 20
+docker exec -it clab-netplus-broken-vlan-trunk-sw2 bridge vlan add dev eth1 vid 10 pvid untagged
+```
+
+Delete before you add. Adding VLAN 10 as the PVID while VLAN 20 membership is still on the port moves the untagged ingress to VLAN 10 but leaves the port a member of VLAN 20, so the port keeps receiving Finance traffic. That is a subtler version of the same fault and it would fail objective 4.
+
+Durably, correct the VID in `configs/sw2/boot.sh` to match `solution/sw2/boot.sh` and redeploy.
+
+### Verify
+
+```bash
+docker exec -it clab-netplus-broken-vlan-trunk-h1 ping -c 3 10.0.10.13   # VLAN 10 across the trunk
+docker exec -it clab-netplus-broken-vlan-trunk-h3 ping -c 2 -W 2 10.0.20.14   # must still fail
+```
+
+The second one is not optional. Moving a port between VLANs is exactly the operation that accidentally leaves it in both.
+
+---
+
+## Why the negative objectives are there
+
+Both faults have a tempting wrong fix that makes the symptom disappear.
+
+The trunk fault could be "fixed" by allowing every VLAN on every port, or by making the trunk an untagged member of everything. Pings would start working and the two departments would quietly share one broadcast domain. The access-port fault could be "fixed" by adding VLAN 10 to eth1 without removing VLAN 20, which leaves h3 straddling both domains. Either way the tickets close and the network is worse than it was on Friday.
+
+So two objectives guard the shape of the design rather than its reachability: h1 must not reach h2, and h3 must not reach h4. Both VLANs working *and* still being unable to see each other is the end state. Either half alone is a failure.
+
+## The write-up
+
+Two tickets, two unrelated causes, two entries:
+
+> **Finance:** VLAN 20 worked within each switch and not between them. Cause: the new switch's trunk port was a member of VLAN 10 only, so frames tagged 20 were discarded on arrival. Evidence: `bridge vlan show` on both switches showed the mismatch; a capture on the trunk showed correctly tagged VLAN 20 frames arriving and going nowhere. Fix: added VLAN 20 to the trunk port, tagged. Verified with a ping between the two Finance hosts.
+>
+> **Engineering:** the floor 2 workstation reached nothing while being correctly addressed. Cause: its access port on the new switch was configured in VLAN 20 instead of VLAN 10, placing it in the Finance broadcast domain. Evidence: ARP for its own subnet stayed FAILED, and a capture on a Finance host showed that host receiving the Engineering machine's broadcasts. Fix: removed VLAN 20 from the port and made it an untagged member of VLAN 10. Verified both that VLAN 10 now crosses the trunk and that the port no longer reaches VLAN 20.
+>
+> Also raised separately: for the duration of the fault, an Engineering workstation's traffic was inside the Finance broadcast domain. That is a segmentation incident, not just an outage, and it should be recorded as one.
+
+## Honesty note
+
+This lab has **not yet been deployed**. Every output above is illustrative, derived from documented iproute2, Linux bridge, and ARP behaviour rather than observed on a live run, and is flagged **TO-CONFIRM**.
+
+The least certain parts, in order of how much depends on them:
+
+1. That `vlan_filtering 1` and `vlan_default_pvid 0` behave inside a containerlab `linux` node the way they do on a host bridge. Most of this lab rests on it.
+2. The exact text and shape of `bridge vlan show` and `bridge -j vlan show` on the iproute2 build in `alpine:3.22`, including whether adjacent VIDs are collapsed into ranges. Objective 5 asserts on the JSON form.
+3. That `tcpdump` on a bridge port sees a frame whose VLAN the port does not allow, which is what the fault 1 trunk capture claims. If the tap turns out to sit above the filter, that paragraph needs rewriting, not the fault.
+4. Whether `ip neigh show` prints `FAILED` rather than `INCOMPLETE` at the moment you look.
+
+Verification must prove both halves of a broken lab: that it boots with the two symptoms `content.mdx` describes, and that applying `solution/` makes every objective in `tasks.yaml` pass. It must also confirm independent discoverability by fixing each fault alone, in both orders, and checking the matrix above. See the TO-CONFIRM blocks in `topology.clab.yml` and `tasks.yaml`.

@@ -1,0 +1,12 @@
+id: netplus-security-concepts-and-zones
+type: lesson
+title: "Security Concepts and Network Zones"
+summary: "The vocabulary the exam tests, the access model behind every login, and the reason a web server that faces the internet does not belong on the same network as payroll."
+path: network-plus-labs
+module: security
+difficulty: beginner
+estimated_minutes: 17
+prerequisites: [netplus-vlans-and-trunking]
+tags: [network-plus, security, zones, screened-subnet, aaa, pki]
+status: published
+version: 1

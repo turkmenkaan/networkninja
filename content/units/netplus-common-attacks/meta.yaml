@@ -1,0 +1,12 @@
+id: netplus-common-attacks
+type: lesson
+title: "Attacks You Should Recognize on Sight"
+summary: "Nine attacks, each one reduced to the same three questions: how it works, what you would actually see, and the one control that stops it."
+path: network-plus-labs
+module: security
+difficulty: beginner
+estimated_minutes: 18
+prerequisites: [netplus-security-concepts-and-zones]
+tags: [network-plus, security, attacks, arp-poisoning, ddos, rogue-dhcp]
+status: published
+version: 1

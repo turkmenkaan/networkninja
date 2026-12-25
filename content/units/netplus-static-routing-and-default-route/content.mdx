@@ -1,0 +1,371 @@
+# Static Routes and a Floating Backup
+
+Five subnets, three routers, and not one routing protocol between them. Nothing is going to discover anything for you here. If a router knows how to reach a network, it is because you told it, one line at a time, and if you forget one line the network fails in a way that looks like hardware.
+
+That is the point. Static routing is where you learn what a routing protocol is actually doing on your behalf, because you have to do all of it by hand first.
+
+Then you build the thing worth building: a **floating static**, a backup route that sits in the table doing nothing, invisible, until the primary path dies under it and it takes over.
+
+## Topology
+
+<ASTopology
+  eyebrow="Lab topology"
+  nodes={[
+    { id: "h1", name: "h1", shape: "host", sublabel: ["LAN A", "10.0.10.11/24"], col: 0, row: 1 },
+    { id: "r1", name: "r1", shape: "router", sublabel: ["eth1 10.0.10.1", "eth2 10.0.12.1", "eth3 10.0.13.1"], col: 1, row: 1 },
+    { id: "r2", name: "r2", shape: "router", sublabel: ["eth1 10.0.12.2", "eth2 10.0.23.2"], col: 2, row: 0 },
+    { id: "r3", name: "r3", shape: "router", sublabel: ["eth1 10.0.23.3", "eth2 10.0.30.1", "eth3 10.0.13.3"], col: 3, row: 1 },
+    { id: "h2", name: "h2", shape: "host", sublabel: ["LAN B", "10.0.30.11/24"], col: 4, row: 1 },
+  ]}
+  links={[
+    { from: "h1", to: "r1", label: "10.0.10.0/24" },
+    { from: "r1", to: "r2", label: "10.0.12.0/24 primary" },
+    { from: "r2", to: "r3", label: "10.0.23.0/24 primary" },
+    { from: "r1", to: "r3", label: "10.0.13.0/24 backup, metric 200", faint: true },
+    { from: "r3", to: "h2", label: "10.0.30.0/24" },
+  ]}
+  legend="Two ways from LAN A to LAN B: the long way through r2, or the direct link. The long way is the primary."
+  caption={<>Every interface is already addressed and forwarding is already on. The routing tables are empty of everything except connected routes, and filling them is the whole lab. Note which path is the backup: the direct r1 to r3 link, drawn faint, is the one that stays dormant.</>}
+/>
+
+**Read that diagram again, because it is deliberately backwards.** The direct r1-to-r3 link is one hop. The path you are about to make primary goes through r2 and takes two. Hop count is not choosing here, you are, and real networks look exactly like this: the direct link is the cheap backup circuit, and the long way round is the expensive one you already pay for and want carrying traffic.
+
+## Deploy the lab
+
+Download the lab and unzip it. From inside the unzipped folder:
+
+```bash
+containerlab deploy -t topology.clab.yml
+```
+
+Each node installs its tools from the Alpine package repositories at boot, so give it half a minute. The node names are long in this lab, so it is worth setting a shortcut:
+
+```bash
+export L=clab-netplus-static-routing-and-default-route
+docker exec -it $L-r1 ip -brief addr show
+```
+
+```
+lo               UNKNOWN        127.0.0.1/8
+eth0             UP             172.20.20.2/24
+eth1             UP             10.0.10.1/24
+eth2             UP             10.0.12.1/24
+eth3             UP             10.0.13.1/24
+```
+
+Addressed, up, and ready to route nothing at all.
+
+## Step 1: See what a router knows before you teach it anything
+
+```bash
+docker exec -it $L-r1 ip route show
+```
+
+```
+10.0.10.0/24 dev eth1 proto kernel scope link src 10.0.10.1
+10.0.12.0/24 dev eth2 proto kernel scope link src 10.0.12.1
+10.0.13.0/24 dev eth3 proto kernel scope link src 10.0.13.1
+```
+
+Three routes, all `proto kernel`, none of which you typed. **Those are connected routes**, and they appeared the instant each interface got an address. A router always knows about the networks it is physically attached to.
+
+Notice what is missing: `10.0.23.0/24` and `10.0.30.0/24`. r1 has never heard of them. There is also no default route, because every `boot.sh` in this lab deletes the one containerlab installs. That deletion matters more here than in any other lab, and there is an objective devoted to it. Leave a default route pointing at the management interface and every router always has somewhere to dump a packet it has no route for, so the network looks alive while your static routes do absolutely nothing.
+
+Now prove the network is as broken as the table says:
+
+```bash
+docker exec -it $L-h1 ping -c 2 10.0.30.11
+```
+
+```
+PING 10.0.30.11 (10.0.30.11): 56 data bytes
+
+--- 10.0.30.11 ping statistics ---
+2 packets transmitted, 0 packets received, 100% packet loss
+```
+
+h1 sent those to r1, and r1 had no idea what to do with them. Ask r1 directly and it will say so:
+
+```bash
+docker exec -it $L-r1 ip route get 10.0.30.11
+```
+
+```
+RTNETLINK answers: Network is unreachable
+```
+
+**`ip route get` is the command to keep.** It does not dump the table, it performs the actual lookup and tells you the decision. Every step from here is you improving the answer to that one question.
+
+## Step 2: One router at a time, testing after each
+
+Work left to right, and resist the urge to type all eight routes and then test. The whole value of static routing as a teaching tool is watching reachability grow one hop at a time.
+
+Start with r1. It is missing two subnets, and both are reached through r2:
+
+```bash
+docker exec -it $L-r1 ip route add 10.0.23.0/24 via 10.0.12.2 dev eth2
+docker exec -it $L-r1 ip route add 10.0.30.0/24 via 10.0.12.2 dev eth2 metric 100
+```
+
+Read the shape of that command, because every static route is these three parts: **the destination** (`10.0.30.0/24`, who you are describing), **the next hop** (`via 10.0.12.2`, the neighbor to hand it to), and **the exit** (`dev eth2`, the way out). The `metric 100` on the second line is doing nothing yet. It is there so the backup has something to lose to later.
+
+The next hop must be a directly reachable neighbor. You cannot say `via 10.0.23.3` here, because r1 has no interface in that subnet, and the kernel will refuse.
+
+Now test. h1 should be able to reach r2's far side:
+
+```bash
+docker exec -it $L-h1 ping -c 2 10.0.23.2
+```
+
+That works, because r1 now knows where to send it and r2 is replying from an address on its own connected subnet. But LAN B still fails:
+
+```bash
+docker exec -it $L-h1 ping -c 2 10.0.30.11
+```
+
+The request now gets as far as r2, which has never heard of `10.0.30.0/24` and drops it. **Reachability grew by exactly one hop.** Keep going.
+
+## Step 3: r2, and the default route
+
+r2 is missing three subnets. Add them hop by hop first, so you see all three:
+
+```bash
+docker exec -it $L-r2 ip route add 10.0.30.0/24 via 10.0.23.3 dev eth2
+docker exec -it $L-r2 ip route add 10.0.10.0/24 via 10.0.12.1 dev eth1
+docker exec -it $L-r2 ip route add 10.0.13.0/24 via 10.0.12.1 dev eth1
+```
+
+Now look at what you just wrote. The last two lines point the **same way**, out of eth1 at r1, and between them they cover everything r2 does not already know. That is not two facts, it is one: *everything that is not LAN B is behind r1*.
+
+That is what a default route says. Replace them:
+
+```bash
+docker exec -it $L-r2 ip route del 10.0.10.0/24 via 10.0.12.1 dev eth1
+docker exec -it $L-r2 ip route del 10.0.13.0/24 via 10.0.12.1 dev eth1
+docker exec -it $L-r2 ip route add default via 10.0.12.1 dev eth1
+docker exec -it $L-r2 ip route show
+```
+
+```
+default via 10.0.12.1 dev eth1
+10.0.12.0/24 dev eth1 proto kernel scope link src 10.0.12.2
+10.0.23.0/24 dev eth2 proto kernel scope link src 10.0.23.2
+10.0.30.0/24 via 10.0.23.3 dev eth2
+```
+
+A default route is just a static route whose destination is `0.0.0.0/0`, a prefix of length zero, which matches literally every address. It is not special, it is only the **least specific** thing in the table, so it loses to everything else and catches whatever nothing else claimed.
+
+Prove that LAN B traffic still goes the right way and is not being swallowed by the default:
+
+```bash
+docker exec -it $L-r2 ip route get 10.0.30.11
+```
+
+```
+10.0.30.11 via 10.0.23.3 dev eth2 src 10.0.23.2
+```
+
+`via 10.0.23.3`, not `via 10.0.12.1`. **That is longest prefix match doing its job.** The address matched both `10.0.30.0/24` and the default, and the /24 is longer, so it won.
+
+Test again from h1:
+
+```bash
+docker exec -it $L-h1 ping -c 2 10.0.30.11
+```
+
+Still failing, and now for the interesting reason. The request is arriving at h2. h2 is replying. But r3 has no route back to `10.0.10.0/24`, so the reply never gets home. A packet capture would show a perfectly healthy one-way conversation. This is the failure mode that makes people blame cables.
+
+## Step 4: r3, and why the return path is its own problem
+
+```bash
+docker exec -it $L-r3 ip route add 10.0.12.0/24 via 10.0.23.2 dev eth1
+docker exec -it $L-r3 ip route add 10.0.10.0/24 via 10.0.23.2 dev eth1 metric 100
+```
+
+Now:
+
+```bash
+docker exec -it $L-h1 ping -c 3 10.0.30.11
+docker exec -it $L-h2 ping -c 3 10.0.10.11
+```
+
+Both directions, end to end, across three routers that were told everything they know. Confirm the path is the one you intended:
+
+```bash
+docker exec -it $L-h1 traceroute -n 10.0.30.11
+```
+
+```
+ 1  10.0.10.1   0.5 ms
+ 2  10.0.12.2   0.9 ms
+ 3  10.0.23.3   1.2 ms
+ 4  10.0.30.11  1.4 ms
+```
+
+Four lines: r1, r2, r3, then h2. It is going the long way, exactly as designed, and the direct link is sitting there unused.
+
+> **Routers have no memory of your packet.** r3 did not "reply through r2 because the request came from r2". It looked up `10.0.10.11` in its own table like it had never seen the address before, because that is all forwarding ever is. Forward and return are two independent lookups on every hop, which is why this lab grades them as two separate objectives.
+
+## Step 5: The floating backup
+
+Everything works. Now build the route for the day it stops.
+
+```bash
+docker exec -it $L-r1 ip route add 10.0.30.0/24 via 10.0.13.3 dev eth3 metric 200
+docker exec -it $L-r1 ip route show 10.0.30.0/24
+```
+
+```
+10.0.30.0/24 via 10.0.12.2 dev eth2 metric 100
+10.0.30.0/24 via 10.0.13.3 dev eth3 metric 200
+```
+
+**Two routes to the same destination, both in the table, both valid.** The kernel is not confused and it is not load balancing. It compares them, 100 beats 200, and the metric-200 route is simply never used:
+
+```bash
+docker exec -it $L-r1 ip route get 10.0.30.11
+```
+
+```
+10.0.30.11 via 10.0.12.2 dev eth2 src 10.0.12.1
+```
+
+That is a floating static. It floats up into use only when the route above it disappears.
+
+> **Linux has no administrative distance.** On Cisco gear you float a backup route by giving it a higher *administrative distance* than the route it backs up. The Linux kernel has no such field. It does longest prefix match, and among equal prefix lengths it takes the lowest **metric**. Same idea, different knob, and lower still wins. The lesson [routing and route selection](/units/netplus-routing-and-route-selection) teaches administrative distance as the vendor concept it is and says the same thing about Linux, so the two are not in conflict. When an exam question says "raise the AD to 250 for the backup", the Linux translation is "raise the metric".
+
+Now give r3 the mirror image, for the return direction:
+
+```bash
+docker exec -it $L-r3 ip route add 10.0.10.0/24 via 10.0.13.1 dev eth3 metric 200
+```
+
+Do not skip that, and do not treat it as bookkeeping. The next step is built to show you why.
+
+## Step 6: Break the primary path
+
+Simulate r2 losing power. Both of its neighbors would see their link to it go down, so do it in two halves and watch what each half buys you.
+
+First, r1 only:
+
+```bash
+docker exec -it $L-r1 ip link set eth2 down
+docker exec -it $L-r1 ip route show 10.0.30.0/24
+```
+
+```
+10.0.30.0/24 via 10.0.13.3 dev eth3 metric 200
+```
+
+The metric-100 route is **gone**. Its gateway sat on an interface that is now down, so the kernel withdrew it, and the backup is all that is left. Confirm the decision changed:
+
+```bash
+docker exec -it $L-r1 ip route get 10.0.30.11
+```
+
+```
+10.0.30.11 via 10.0.13.3 dev eth3 src 10.0.13.1
+```
+
+Failover, in one command, with no protocol involved. Now test it:
+
+```bash
+docker exec -it $L-h1 ping -c 3 10.0.30.11
+```
+
+**It still fails.** This is the most valuable moment in the lab, so do not rush past it.
+
+Your request is fine. It goes r1 to r3 over the direct link and reaches h2. h2 replies. r3 looks up `10.0.10.0/24`, finds its metric-100 route via r2, and uses it, **because from r3's point of view nothing is wrong**. r3's link to r2 is up. r3 has no idea that r1's link died. The reply goes to r2, r2 tries to hand it to `10.0.12.1`, and it dies there.
+
+A static route reacts to its own link and to nothing else. Now down r3's link to r2, which is the other half of what "r2 lost power" would actually look like:
+
+```bash
+docker exec -it $L-r3 ip link set eth1 down
+docker exec -it $L-h1 ping -c 3 10.0.30.11
+docker exec -it $L-h2 ping -c 3 10.0.10.11
+```
+
+Both directions are back. Confirm the traffic moved:
+
+```bash
+docker exec -it $L-h1 traceroute -n 10.0.30.11
+```
+
+```
+ 1  10.0.10.1   0.5 ms
+ 2  10.0.13.3   0.9 ms
+ 3  10.0.30.11  1.1 ms
+```
+
+Three hops instead of four. r2 is gone from the path and nobody noticed, because you wrote the backup before you needed it.
+
+**That two-stage failure is the entire argument for dynamic routing protocols.** Every failover here had to be predicted, hand-written on both routers in advance, and triggered by a link that each router could see for itself. A failure one hop away is invisible to a static route. OSPF would have told r3 about r1's broken link in a couple of seconds, and nobody would have had to guess which links might fail.
+
+## Step 7: Restore
+
+```bash
+docker exec -it $L-r1 ip link set eth2 up
+docker exec -it $L-r3 ip link set eth1 up
+```
+
+The connected routes come back on their own. The **static** routes you lost may not, because the kernel dropped them when their next hop became unreachable and nothing remembers to re-add them. Check, and re-add whatever is missing:
+
+```bash
+docker exec -it $L-r1 ip route show 10.0.30.0/24
+docker exec -it $L-r1 ip route add 10.0.30.0/24 via 10.0.12.2 dev eth2 metric 100
+docker exec -it $L-r3 ip route add 10.0.10.0/24 via 10.0.23.2 dev eth1 metric 100
+```
+
+If a command answers `RTNETLINK answers: File exists`, the route survived and you are done. That "does the route come back by itself" behaviour is one of this lab's unverified assumptions, so trust what `ip route show` tells you over what this page predicts.
+
+Do this before you check your objectives. Two of them describe the steady state with every link up, and they are supposed to fail while the primary is down.
+
+## Verify
+
+✅ **Objective 1:** `h1` reaches `h2` at `10.0.30.11`, so a packet crosses all three routers.
+
+✅ **Objective 2:** `h2` reaches `h1` at `10.0.10.11`, which is a separate set of routes and a separate way to fail.
+
+✅ **Objective 3:** on `r1`, the active route to `10.0.30.0/24` goes via `10.0.12.2`, the long way through r2.
+
+✅ **Objective 4:** `r1` also holds a route to `10.0.30.0/24` via `10.0.13.3` at a higher metric.
+
+✅ **Objective 5:** no default route out of `eth0` on the routers, so nothing is leaking through the management network.
+
+Objective 5 is graded on r1, but check all three yourself, since one leak anywhere makes the whole lab lie to you:
+
+```bash
+for n in r1 r2 r3; do echo "== $n"; docker exec -it $L-$n ip route show default; done
+```
+
+r1 and r3 should print nothing at all. r2 should print exactly one line, `default via 10.0.12.1 dev eth1`, which is the default route you built on purpose. Neither of those is a leak. A line mentioning `eth0` is.
+
+## Troubleshooting
+
+- **`RTNETLINK answers: Network is unreachable` when adding a route.** The `via` address is not on any subnet this router is connected to. A next hop has to be a directly reachable neighbor, so check it against `ip -brief addr show` on that node.
+- **`RTNETLINK answers: File exists`.** That exact destination is already in the table at that exact metric. Two routes to one prefix are allowed only when their metrics differ, which is precisely what makes the floating backup possible. `ip route show 10.0.30.0/24` shows you what is already there.
+- **The ping works one way only.** The classic static-routing fault, and it is always a missing route on the return leg. Do not look at the direction that fails, look at the routers along the way back. `ip route get 10.0.10.11` on r3 answers it immediately.
+- **`ping` reaches the first router and nothing further.** Either the next router is missing the route, or it is not forwarding. Check the second one with `docker exec -it $L-r2 sysctl net.ipv4.ip_forward`, which must be `1`.
+- **Everything works, but through the wrong path.** Check your two metrics, then confirm with `ip route get`, which shows the decision rather than the options. `traceroute -n` from h1 shows the same thing hop by hop.
+- **The backup did not take over when you downed the interface.** Confirm the primary route actually left the table with `ip route show 10.0.30.0/24`. If it is still listed, the kernel did not withdraw it, and this lab's failover step depends on that withdrawal (it is flagged TO-CONFIRM). Each router also sets `net.ipv4.conf.all.ignore_routes_with_linkdown=1` for the same reason; check it with `sysctl net.ipv4.conf.all.ignore_routes_with_linkdown`.
+- **Failover worked and the ping still failed.** Read Step 6 again. That is the lab teaching, not a bug: you almost certainly floated r1 without floating r3.
+- **A node exited instead of running.** Read its logs. A `FATAL: ... is not a regular file` message means a bind mount never landed: Docker silently creates a missing bind source as an empty directory, which on macOS happens when the lab sits outside the folders your Docker VM shares, usually only your home directory.
+- **Your routes vanished after `containerlab destroy`.** Live `ip` commands never survive a redeploy. Put them in the `# TODO:` sections of `configs/<node>/boot.sh` to keep them, which is also the version worth showing somebody.
+
+## Tear down
+
+```bash
+containerlab destroy -t topology.clab.yml
+```
+
+## What you learned
+
+- **A router only knows what it is attached to, plus what you tell it.** Connected routes are free; every other line in the table is a decision somebody made.
+- **A static route is a destination, a next hop, and an exit.** The next hop must be a neighbor you can already reach, which is why you build routing outward one hop at a time.
+- **Forward and return are independent lookups.** No router remembers where your packet came from, so a working path in one direction proves nothing about the other.
+- **A default route is just the least specific route.** `0.0.0.0/0` matches everything and therefore loses to everything, which is what lets one line replace every destination that lives in the same direction.
+- **Longest prefix match settles the specific-versus-default question** before metric ever gets a vote.
+- **On Linux you float a backup with a higher metric, not a higher administrative distance.** The kernel has no AD field. Lower metric wins, so a higher one sits dormant until the better route is withdrawn.
+- **Static failover only reacts to your own link.** A failure one hop away is invisible, which is why r1 and r3 each needed their own backup, and which is the reason dynamic routing protocols exist at all.
+
+**Next:** those private addresses have to reach the outside world eventually, and there are not enough public ones to go round. `netplus-configure-nat-and-pat` puts a gateway between a private `192.168.10.0/24` and a documentation-range internet, translates a whole network onto one address, and has you read the translation table while it happens.

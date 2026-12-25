@@ -1,0 +1,118 @@
+# DNS: Hierarchy, Records, and Resolution
+
+Type a name you have never visited and the address comes back before you finish letting go of Enter. No single machine held that answer. It was assembled from a chain of servers, each knowing only enough to point at the next, then cached so aggressively that the next thousand people to ask will never touch that chain.
+
+That caching is what catches people. Most DNS answers in production are not fresh, just a copy of something true a while ago. Learn where answers come from and how long they live, and the migration that "did not take" stops being a mystery.
+
+## Read a name right to left
+
+`www.example.com.` is not a string, it is a path, written in the opposite order from the way it gets resolved. The rightmost label is the most general, the leftmost the most specific.
+
+That trailing dot is not a typo. It is the **root zone**, the top of the tree, there whether or not you type it. A **fully qualified domain name** carries the root explicitly. The difference is operational: a name typed without it can have a search domain appended, so `server1` quietly becomes `server1.corp.example.com`, which is convenient right up until it resolves something you did not mean.
+
+<HierarchyTree
+  eyebrow="The namespace, top down"
+  nodes={[
+    { id: "root", label: ".", sublabel: "the root zone", tier: 0, w: 200 },
+    { id: "com", label: ".com", tier: 1 },
+    { id: "org", label: ".org", tier: 1 },
+    { id: "arpa", label: ".arpa", tier: 1 },
+    { id: "excom", label: "example.com", sublabel: "ns1.example.com", tier: 2 },
+    { id: "exorg", label: "example.org", sublabel: "ns1.example.org", tier: 2 },
+    { id: "inaddr", label: "in-addr.arpa", sublabel: "reverse space", tier: 2 },
+  ]}
+  edges={[
+    { from: "root", to: "com" },
+    { from: "root", to: "org" },
+    { from: "root", to: "arpa" },
+    { from: "com", to: "excom" },
+    { from: "org", to: "exorg" },
+    { from: "arpa", to: "inaddr" },
+  ]}
+  tierLabels={{ 0: "Root", 1: "Top level domains", 2: "Zones with their own authoritative nameservers" }}
+  caption={<>Each level knows only the level directly beneath it. The root has never heard of `www.example.com`; it knows who runs `.com`, and that is the whole job.</>}
+/>
+
+## One server asks, the other knows
+
+This is the distinction people blur most often.
+
+A **recursive resolver** is the server your client is configured to use, from DHCP or typed in by hand. It owns no zone data. Its job is legwork: take your question, chase it down the hierarchy, hand back one answer, and remember it.
+
+An **authoritative server** holds the actual zone data for the names it is responsible for, and answers only for those. Ask it about a zone it does not serve and it turns you away rather than go looking.
+
+One does the asking, the other does the knowing. Point a client at `8.8.8.8` and you have pointed it at a recursive resolver; publish `ns1.example.com` at your registrar and you have named an authoritative one.
+
+## The walk, for a name nobody has cached
+
+Here is the full trip for a cold cache. Every other case is this one with steps skipped.
+
+<PacketExchange
+  eyebrow="Resolving www.example.com from a cold cache"
+  actors={[
+    { id: "stub", label: "Stub resolver", sublabel: "the client OS" },
+    { id: "rec", label: "Recursive resolver", sublabel: "does the legwork" },
+    { id: "root", label: "Root server", sublabel: "the . zone" },
+    { id: "tld", label: "TLD server", sublabel: ".com" },
+    { id: "auth", label: "Authoritative", sublabel: "example.com" },
+  ]}
+  messages={[
+    { from: "stub", to: "rec", label: "www.example.com A?", note: "recursion desired: you go find it, I will wait" },
+    { from: "rec", to: "root", label: "www.example.com A?", note: "nothing cached, so start at the top" },
+    { from: "root", to: "rec", label: "Referral to .com", note: "no idea, but here are the .com nameservers", dashed: true, accent: "muted" },
+    { from: "rec", to: "tld", label: "www.example.com A?", note: "same question, one level down" },
+    { from: "tld", to: "rec", label: "Referral to ns1.example.com", note: "still no idea, but that server is authoritative", dashed: true, accent: "muted" },
+    { from: "rec", to: "auth", label: "www.example.com A?", note: "third time asking the same thing" },
+    { from: "auth", to: "rec", label: "A 203.0.113.10", note: "authoritative answer, TTL 300", dashed: true, accent: "blade" },
+    { from: "rec", to: "stub", label: "A 203.0.113.10", note: "answered, and cached for the next 300 seconds", dashed: true, accent: "sakura" },
+  ]}
+  caption={<>The resolver asks the same question three times and gets two non-answers before the real one. Root and TLD servers refer; they do not resolve.</>}
+/>
+
+Look at steps 3 and 5 again. **The root server does not know the address and never looks it up.** It hands back a pointer to servers one level closer, and the TLD server does the same. Only the authoritative server produces a record. The resolver caches every referral, so the next name you resolve in `.com` skips the root entirely.
+
+## The records you will be asked about
+
+- **A**: a name to an IPv4 address. The one you mean when you say "DNS lookup".
+- **AAAA**: a name to an IPv6 address.
+- **CNAME**: a name to *another name*, an alias. The rule to memorize: **a CNAME cannot coexist with any other record at the same name.** That is why one cannot sit at the zone apex, which already carries NS and SOA.
+- **MX**: where mail for the domain goes. Carries a **priority**, and **lower wins**; higher values are backups.
+- **NS**: which servers are authoritative for a zone. It makes delegation work, and appears in both parent and child.
+- **TXT**: free text. In the real world: SPF, DKIM, and DMARC mail authentication, and the "add this string to prove you own the domain" check every cloud provider asks for.
+- **PTR**: an address back to a name, in the reverse zone.
+- **SRV**: which host and **port** provide a service, under a name like `_ldap._tcp.example.com`. It is how Active Directory clients find things.
+
+## Forward and reverse: two zones, two chores
+
+A **forward zone** maps names to addresses. A **reverse zone** maps addresses back to names, and it lives in its own branch of the tree: `in-addr.arpa` for IPv4, `ip6.arpa` for IPv6, with the address written **backwards**. So `192.0.2.15` becomes the name `15.2.0.192.in-addr.arpa`.
+
+The reversal is not an act of hostility. DNS delegates left to right from the most general label, and an IP address is most general on the *left*, where the network part sits. Reverse the octets and the address lines up with the delegation DNS already does, so an ISP holding `192.0.2.0/24` is simply handed the `2.0.192.in-addr.arpa` zone. IPv6 does the same one nibble at a time.
+
+What matters operationally: **the reverse zone is a separate zone, maintained separately.** Adding an A record does not create a PTR record. For public address space it is usually delegated to whoever owns the block, your ISP or cloud provider, not you. That is why PTR records go missing in the real world, and why mail servers and logging checks that demand a matching reverse lookup fail for hosts that otherwise work fine. A lab later in this module breaks on exactly this.
+
+## TTL: why the change did not take
+
+Every record carries a **TTL** in seconds, set by the **authoritative server**, and every cache honours it. Until it expires, resolvers answer from their copy and never ask you again.
+
+So a DNS change is never instant: you edit the zone, and the internet finds out over the next TTL as caches expire at their own pace. Hence the habit: **lower the TTL before a migration, not during it.** Drop it to 300 seconds a day ahead, cut over, then raise it back. Lowering it during the cutover does nothing for anyone already holding the old answer.
+
+## Ports: 53, twice
+
+DNS uses **UDP 53** for ordinary queries, because a question and its answer fit in one datagram and a retry is cheaper than a handshake. It uses **TCP 53** for answers too large for a datagram and for **zone transfers**, where a secondary pulls an entire zone. If those are not automatic yet, see [ports, protocols, and traffic types](/units/netplus-ports-protocols-and-traffic-types).
+
+## DoH and DoT
+
+Classic DNS is plaintext: anyone on the path can read every name you look up, and an attacker in the right position can forge a reply before the real one lands. Two protocols encrypt it.
+
+- **DNS over TLS (DoT)**, on **TCP 853**, wraps DNS in TLS on a dedicated port.
+- **DNS over HTTPS (DoH)**, on **TCP 443**, carries queries inside ordinary HTTPS requests.
+
+The port choice is the whole story. DoT is encrypted but still visibly DNS, so an operator can see it and act on it. DoH is indistinguishable from ordinary web traffic, which is excellent against a hostile network and awkward on a network you are responsible for: the same property that hides queries from an ISP hides them from your own filtering, split-horizon lookups, and threat logging, because a browser with DoH enabled bypasses the resolver you configured. Enterprises respond by blocking known DoH endpoints and requiring internal resolvers; privacy advocates note this is the same capability a hostile ISP would want. Both are true.
+
+## The tools
+
+`dig` is what you will use in the lab: it shows the answer section, the TTL, and which server replied. `dig -x 192.0.2.15` does the reverse lookup and spares you writing `in-addr.arpa` by hand. `nslookup` is the one everybody reaches for first, ships everywhere including Windows, and is fine for a quick "does this name resolve", but it hides what `dig` shows you.
+
+## What's next
+
+`netplus-configure-dhcp-and-dns` puts one dnsmasq node in charge of both: a DHCP scope handing out addresses and options, then a forward zone with **matching PTR records**, queried with `dig` and `dig -x` until both directions answer.

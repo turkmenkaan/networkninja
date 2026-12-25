@@ -1,0 +1,155 @@
+# Lab name -> containers are named clab-netplus-routing-capstone-<node>.
+#
+# Seven nodes. Three private sites, three Linux routers, one outside host.
+# r2 is BOTH the hub between the sites AND the internet edge, which is what
+# makes this a capstone instead of two separate exercises: routing and
+# translation land on the same box and fail in different ways.
+#
+#   h1 192.168.10.11/24 --- r1:eth1 192.168.10.1/24        SITE A
+#   h2 192.168.20.11/24 --- r2:eth1 192.168.20.1/24        SITE B (hub)
+#   h3 192.168.30.11/24 --- r3:eth1 192.168.30.1/24        SITE C
+#   r1:eth2 10.0.12.1/24 ==== r2:eth2 10.0.12.2/24         A to B
+#   r2:eth3 10.0.23.2/24 ==== r3:eth2 10.0.23.3/24         B to C
+#   r2:eth4 203.0.113.1/24 == net:eth1 203.0.113.10/24     internet edge
+#
+# ============================ TO-CONFIRM ============================
+# This lab has NOT been run through a `containerlab deploy`. NOTHING below
+# has been observed on a live host. Confirm during the verification pass:
+#
+#   1. IMAGE: alpine:3.22 is the only tag verified in this repo (see
+#      content/units/snmp-observe-a-walk). The base image ships busybox
+#      only, so every node `apk add`s its tools at boot, which needs CDN
+#      reachability from inside the lab. A pre-baked image is the fix.
+#   2. PACKAGES: iproute2 (busybox `ip` has no `-j` JSON output), iputils,
+#      curl, jq on every node; nftables and conntrack-tools on the three
+#      routers. Package names are TO-CONFIRM on alpine:3.22.
+#   3. NFTABLES INSIDE A CONTAINER is the biggest unknown in this lab. The
+#      learner's answer needs an ip nat table with a postrouting masquerade
+#      rule and a prerouting dnat rule, which requires NET_ADMIN plus the
+#      host kernel's nf_tables, nf_nat and nf_conntrack modules. Confirm
+#      that containerlab's linux kind grants enough privilege, and that
+#      `nft` is not silently failing with "Operation not supported".
+#   4. CONNTRACK: the port forward only works end to end if connection
+#      tracking reverses the DNAT on the way back. That is the kernel's
+#      job, not the config's, and it is the second thing to check if the
+#      forward half works and the reply half does not.
+#   5. PRIVILEGES: all three routers set net.ipv4.ip_forward, which needs a
+#      writable /proc/sys. Confirm containerlab grants that.
+#   6. RP_FILTER: reverse-path filtering drops asymmetric return traffic.
+#      Paths here are symmetric, so it should not bite, but it is the
+#      classic cause of "the ping goes out and nothing comes back".
+#   7. MANAGEMENT DEFAULT ROUTE: containerlab attaches eth0 to its own
+#      management network with a default route out of it. Every boot.sh
+#      deletes it, which is what forces the learner's own routing and
+#      translation to be the only path that works.
+#   8. INTERFACE NAMING: veths are assumed to appear with exactly the names
+#      declared in the links below. r2 carries four of them and the roles
+#      are not interchangeable, so this matters more here than usual.
+#   9. BUSYBOX HTTPD: h1 and net both serve a page with `httpd -f -p <port>
+#      -h /www`, and net additionally serves a CGI script from /www/cgi-bin.
+#      busybox CGI support is a compile-time feature. TO-CONFIRM on
+#      alpine:3.22; tasks.yaml documents the fallback if it is absent.
+#
+# CHALLENGE MODE: configs/r1, configs/r2 and configs/r3 deliberately contain
+# addressing and nothing else. No static routes, no nftables rules, no TODO
+# markers, no hints. The hosts and the outside node boot complete, because
+# they are the fixed points the spec is written against.
+#
+# Every node's `cmd` guards its own bind mount: Docker silently creates the
+# host side of a bind as an empty DIRECTORY when it cannot see the source
+# path, so without this a node boots on defaults, silently.
+# ===================================================================
+
+name: netplus-routing-capstone
+
+topology:
+  nodes:
+    r1:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/r1/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - on macOS this happens when the lab directory sits outside the
+        paths your Docker VM shares (usually only your home directory).
+        Move the lab under your home directory and redeploy.';
+        exit 1; fi; exec sh /boot.sh"
+
+    r2:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/r2/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+    r3:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/r3/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+    h1:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/h1/boot.sh:/boot.sh
+        - configs/h1/www/index.html:/www/index.html
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+    h2:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/h2/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+    h3:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/h3/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+    net:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/net/boot.sh:/boot.sh
+        - configs/net/www/index.html:/www/index.html
+        - configs/net/www/cgi-bin/whoami:/www/cgi-bin/whoami
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+  links:
+    # SITE A LAN   192.168.10.0/24: r1 eth1 .1  <----> h1 eth1 .11
+    - endpoints: ["r1:eth1", "h1:eth1"]
+    # SITE B LAN   192.168.20.0/24: r2 eth1 .1  <----> h2 eth1 .11
+    - endpoints: ["r2:eth1", "h2:eth1"]
+    # SITE C LAN   192.168.30.0/24: r3 eth1 .1  <----> h3 eth1 .11
+    - endpoints: ["r3:eth1", "h3:eth1"]
+    # A to B WAN   10.0.12.0/24:    r1 eth2 .1  <----> r2 eth2 .2
+    - endpoints: ["r1:eth2", "r2:eth2"]
+    # B to C WAN   10.0.23.0/24:    r2 eth3 .2  <----> r3 eth2 .3
+    - endpoints: ["r2:eth3", "r3:eth2"]
+    # INTERNET     203.0.113.0/24:  r2 eth4 .1  <----> net eth1 .10
+    - endpoints: ["r2:eth4", "net:eth1"]

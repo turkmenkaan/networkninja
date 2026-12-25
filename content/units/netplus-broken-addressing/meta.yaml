@@ -1,0 +1,21 @@
+id: netplus-broken-addressing
+type: lab
+title: "Broken Addressing"
+summary: "A branch office was addressed by somebody else, and three segments misbehave in three different ways. Tell a wrong mask, a wrong gateway, and a duplicate address apart by their symptoms."
+path: network-plus-labs
+module: addressing
+difficulty: beginner
+estimated_minutes: 30
+prerequisites: [netplus-build-an-addressing-plan]
+tags: [network-plus, lab, broken, subnetting, troubleshooting]
+mode: broken
+
+# Ignored in Tier 1; consumed by the Tier 2 runner for scheduling/sizing.
+runtime:
+  nodes: 5
+  est_ram_mb: 640
+  images: [alpine]
+  est_boot_seconds: 30
+
+status: published
+version: 1

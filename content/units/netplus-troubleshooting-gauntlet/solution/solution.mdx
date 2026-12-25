@@ -1,0 +1,229 @@
+# Solution: The Troubleshooting Gauntlet
+
+> Work the problem first. The value in a break-fix lab is the symptom-to-cause mapping, not the four lines of fix at the end of it. In this one the ordering is part of the lesson, so reading ahead costs more than usual.
+
+## The faults
+
+Four faults, on four devices, at four layers. Each was introduced by somebody doing something reasonable, which is how real networks acquire them.
+
+| # | Node | File | What was wrong | Symptom it caused |
+|---|---|---|---|---|
+| 1 | sw1 | `configs/sw1/boot.sh` | The access port for desk 5, `eth2`, is administratively down. The comment explains it as a port parked out of service for re-patching that nobody signed back in. | h2 is completely isolated. Its address, mask, gateway and resolver are all correct and none of them matter. |
+| 2 | r1 | `configs/r1/boot.sh` | The transit interface `eth2` is set to `mtu 1400`, sized for an encapsulation the old campus ring used to add. r2's end of the same link is 1500. The site standard is 1500 end to end. | Anything that fits in a small packet works. Anything full-size is dropped on r1's receive side, silently, with no ICMP to explain it. |
+| 3 | r2 | `configs/r2/boot.sh` | The return route reads `10.0.1.0/24 via 10.0.12.1`. The site LAN is `10.0.10.0/24`. One missing character. | Traffic from the site reaches srv perfectly. Nothing gets back. From the client end this is indistinguishable from the server being down. |
+| 4 | h1, h2 | `configs/h1/boot.sh`, `configs/h2/boot.sh` | `/etc/resolv.conf` is written with `nameserver 10.0.10.1`, which is r1, the LAN gateway. r1 runs no name service. The DNS server is srv at `10.0.20.20`. | Addresses work, names do not. `dig` times out rather than returning an error, because nothing is listening to say no. |
+
+Corrected files: `solution/sw1/boot.sh`, `solution/r1/boot.sh`, `solution/r2/boot.sh`, `solution/h1/boot.sh`, `solution/h2/boot.sh`. Each changed line is marked `SOLUTION`.
+
+### The faults are discoverable independently. Their symptoms are not.
+
+This is where the gauntlet differs from every earlier break-fix lab in this path, and it is deliberate.
+
+In `netplus-broken-vlan-trunk` and `netplus-broken-name-resolution`, no fault masked another: fix any one and exactly one column of the matrix moved. Here, **fault 3 gates faults 2 and 4.** With no return route, nothing from the site reaches back past r2, so neither the MTU symptom nor a corrected resolver can be observed from a workstation until the route is repaired.
+
+| State | h2 reaches gw | h1 pings srv | h1 full-size probe to srv | h1 resolves name | r1 full-size probe to r2 |
+|---|---|---|---|---|---|
+| All four present | fails | fails | fails | fails | fails |
+| Fix 1 only | **works** | fails | fails | fails | fails |
+| Fix 2 only | fails | fails | fails | fails | **works** |
+| Fix 3 only | fails | **works** | fails | fails | fails |
+| Fix 4 only | fails | fails | fails | fails | fails |
+| Fix 3 and 2 | fails | works | **works** | fails | works |
+| Fix 3 and 4 | fails | works | fails | **works** | fails |
+| All four fixed | works | works | works | works | works |
+
+Read the "Fix 2 only" and "Fix 4 only" rows carefully. From a workstation, both look like nothing happened. That is not a broken lab and it is not a trick: it is what a lower-layer fault does to your ability to evaluate everything above it, and it is the reason the method says work bottom-up and re-test after every fix.
+
+**Every fault is still discoverable at any time**, which is the property that keeps this fair. The last column is the point: fault 2 can be proved from r1 itself, against r2's transit address, with no dependence on r2's return route at all, because that probe's source address is on a subnet r2 is directly connected to. Likewise fault 4 is visible the moment you ask `dig @10.0.10.1` and notice nothing is listening, and fault 1 is visible in `ip link show` on either end of the cable. What is gated is the symptom a *user* reports, not the evidence available to *you*.
+
+That is the property to check during verification: fix each fault alone from a clean deploy and confirm the matrix row above matches, then confirm each fault is still locatable by inspection while the others remain.
+
+---
+
+## Fault 1: an access port left out of service (sw1, eth2)
+
+### Symptom
+
+h2 reports being disconnected. It holds `10.0.10.12/24`, a default route via `10.0.10.1`, and a resolver, and it cannot reach its own gateway on its own subnet.
+
+### Evidence
+
+```bash
+docker exec -it $L-h2 ip link show eth1
+```
+
+h2's own interface is up, but shows `NO-CARRIER` and state `LOWERLAYERDOWN`. The host end of the cable is fine; the other end is not. That single line moves the investigation off the workstation, which is where the ticket pointed and where the fault is not.
+
+```bash
+docker exec -it $L-sw1 ip link show eth2
+```
+
+`state DOWN`. The switch port is administratively down.
+
+### Root cause
+
+`configs/sw1/boot.sh` runs `ip link set eth2 down` after enslaving the ports, described in a comment as a port parked for re-patching. The floor work finished; the port was never put back.
+
+### Fix
+
+```bash
+docker exec -it $L-sw1 ip link set eth2 up
+```
+
+### Why it is first
+
+Nothing above layer 1 on h2 can be evaluated while this is true. Every other test you could run from desk 5 would fail, and each failure would invite a theory about a layer that is working perfectly.
+
+---
+
+## Fault 2: an MTU that outlived its reason (r1, eth2)
+
+### Symptom
+
+Once the path is working, small things work and large things do not. A ping succeeds. The reports page loads, because it fits in one packet. `report.bin` hangs and never completes.
+
+### Evidence
+
+Ask the two questions separately:
+
+```bash
+docker exec -it $L-h1 ping -c 3 -M do -s 1372 10.0.20.20   # succeeds
+docker exec -it $L-h1 ping -c 3 -M do -s 1472 10.0.20.20   # fails
+```
+
+A path that carries 1400 bytes and drops 1500 is not congested and is not down. Something on it accepts less than the sender is entitled to send. Walk the interfaces and compare each against the documented standard:
+
+```bash
+docker exec -it $L-r1 ip link show eth2
+docker exec -it $L-r2 ip link show eth1
+```
+
+`mtu 1400` on one end, `mtu 1500` on the other, on a site documented as 1500 end to end.
+
+The drop counter is the corroboration:
+
+```bash
+docker exec -it $L-r1 ip -s link show eth2
+```
+
+Frames arriving from r2 that exceed 1400 are dropped on receive. Note what does **not** happen: no ICMP "fragmentation needed" is generated for them, because this is a receive-side drop rather than a forwarding decision. That is what makes it a blackhole rather than a negotiation, and it is why Path MTU Discovery never rescues this direction.
+
+### Root cause
+
+`configs/r1/boot.sh` sets `ip link set eth2 mtu 1400`, sized for encapsulation added by a campus ring that no longer exists.
+
+### Fix
+
+```bash
+docker exec -it $L-r1 ip link set eth2 mtu 1500
+```
+
+### The direction that matters
+
+Going out from the site, r1 has to send a 1500-byte frame through a 1400-byte interface, so with DF set it returns ICMP "fragmentation needed" and the sender learns. Coming back, r2 sends a full 1500 into r1's 1400 interface and it is discarded on arrival with no notification to anyone. One direction complains, the other goes quiet, and the quiet one is the one that breaks downloads.
+
+---
+
+## Fault 3: a return route off by one character (r2)
+
+### Symptom
+
+From h1: the gateway answers, r1's transit address answers, and `10.0.20.20` does not. From the server's point of view nothing is wrong at all.
+
+### Evidence
+
+Walk the path and ask each device the only question that matters at its position:
+
+```bash
+docker exec -it $L-r1 ip route get 10.0.20.20     # fine, via 10.0.12.2
+docker exec -it $L-r2 ip route get 10.0.10.11     # unreachable
+```
+
+Confirm the traffic is genuinely arriving before blaming the server:
+
+```bash
+docker exec -it $L-srv tcpdump -n -i eth1 icmp
+```
+
+Echo requests arrive. Replies are generated. They die on r2.
+
+```bash
+docker exec -it $L-r2 ip route show
+```
+
+`10.0.1.0/24 via 10.0.12.1 dev eth1`. The site LAN is `10.0.10.0/24`.
+
+### Root cause
+
+`configs/r2/boot.sh` installs the return route for the wrong prefix. It is present, plausible, and one character short, which is the hardest kind of wrong to see because your eye supplies what you expect.
+
+### Fix
+
+```bash
+docker exec -it $L-r2 ip route del 10.0.1.0/24 via 10.0.12.1 dev eth1
+docker exec -it $L-r2 ip route add 10.0.10.0/24 via 10.0.12.1 dev eth1
+```
+
+### The trap
+
+The obvious "fix" is a default route on r2 pointing at r1. It makes every test go green. It is also wrong: r2 is not an internet edge and has nowhere legitimate to send unknown traffic, and a default route there hides the next typo the same way it hid this one. Objective 5 reads the specific prefix for exactly this reason.
+
+---
+
+## Fault 4: the workstations ask the wrong machine (h1, h2)
+
+### Symptom
+
+Addresses work and names do not. `dig` does not return an error, it times out, which feels like a slow server rather than a wrong one.
+
+### Evidence
+
+Ask explicitly, then ask the way the workstation does:
+
+```bash
+docker exec -it $L-h1 dig +short @10.0.20.20 www.lab.example   # 10.0.20.20
+docker exec -it $L-h1 dig +short www.lab.example               # nothing
+```
+
+The name service is healthy. The client is asking the wrong machine.
+
+```bash
+docker exec -it $L-h1 cat /etc/resolv.conf
+```
+
+`nameserver 10.0.10.1`, which is r1. r1 is a router and runs no name service, so it neither answers nor refuses; the query simply goes unanswered. Confirm nothing is listening rather than assuming it:
+
+```bash
+docker exec -it $L-h1 dig +short +time=2 +tries=1 @10.0.10.1 www.lab.example
+```
+
+### Root cause
+
+`configs/h1/boot.sh` and `configs/h2/boot.sh` both write the gateway's address as the resolver. It is a plausible mistake: on a small site the gateway often *is* the resolver, and here it is not.
+
+### Fix
+
+```bash
+docker exec -it $L-h1 sh -c 'printf "search lab.example\nnameserver 10.0.20.20\n" > /etc/resolv.conf'
+docker exec -it $L-h2 sh -c 'printf "search lab.example\nnameserver 10.0.20.20\n" > /etc/resolv.conf'
+```
+
+Written by truncate-and-append rather than by rename, because Docker bind-mounts `/etc/resolv.conf` and a rename over a bind mount fails. Same constraint as `netplus-broken-name-resolution`.
+
+---
+
+## Honesty note
+
+This lab has **not been deployed**, under containerlab or under plain Docker. Every command output described above is illustrative, derived from documented tool behaviour rather than observed. Nothing here is verified.
+
+Ranked by how much depends on it:
+
+1. **`ping -M do` availability.** Objective 4 rests on it entirely, and it is an iputils feature that busybox's ping does not implement. Every host installs `iputils`, but confirm its ping wins in PATH on `alpine:3.22`, and add `iputils-ping` explicitly if the package is split on this release.
+2. **Per-device MTU on a veth pair.** The whole of fault 2 assumes the two ends of a containerlab link hold independent MTUs, that an oversized frame is dropped on receive rather than delivered, and that the drop is counted. If veth ends share an MTU, fault 2 does not reproduce and needs rebuilding on a different mechanism.
+3. **Link-state propagation across a veth.** Fault 1's evidence assumes that downing sw1's port makes h2's end report `NO-CARRIER` and `LOWERLAYERDOWN` while keeping its address. If the far end stays oblivious, the symptom is still real but the evidence trail changes.
+4. **`/etc/resolv.conf` writable in place** on these nodes, for both the staged fault and the fix.
+5. **dnsmasq's `host-record` and `local=`** behaviour, which has partial precedent in this repo (`netplus-broken-name-resolution`, `netplus-configure-dhcp-and-dns`) but has not been run either.
+6. **`ip -j route show <prefix>`** returning `[]` for an absent route, which is what makes objective 5 fail correctly rather than error.
+7. **Bridge behaviour inside a container**, busybox `httpd` flags, package resolution on `alpine:3.22`, and the boot-time CDN dependency.
+
+Verification must prove both halves: that the lab boots with the symptoms `content.mdx` describes, and that applying `solution/` makes every objective pass. Because this is a multi-fault lab it must additionally fix the faults one at a time, from a clean deploy, in more than one order, and confirm the matrix above. A clean static review is **PARTIAL**, never **PASS**.

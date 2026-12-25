@@ -1,0 +1,21 @@
+id: netplus-operations-capstone
+type: lab
+title: "Operations Capstone"
+summary: "Two sites, one tunnel, one log collector, and exactly one way in. Build the operational plumbing a network needs before anyone will let you run it."
+path: network-plus-labs
+module: operations
+difficulty: advanced
+estimated_minutes: 50
+prerequisites: [netplus-syslog-and-snmp-monitoring, netplus-remote-access-and-vpn, lab-environment-setup]
+tags: [network-plus, lab, challenge, vpn, gre, syslog, snmp, jump-host]
+mode: challenge
+
+# Ignored in Tier 1; consumed by the Tier 2 runner for scheduling/sizing.
+runtime:
+  nodes: 6
+  est_ram_mb: 896
+  images: [alpine]
+  est_boot_seconds: 45
+
+status: published
+version: 1

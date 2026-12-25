@@ -1,0 +1,250 @@
+# Router on a Stick
+
+Last lab ended with a wall. You put h1 in VLAN 10, h2 in VLAN 20, trunked them, proved the tags were really on the wire, and then watched a ping between the two hosts go absolutely nowhere.
+
+Nothing was broken. **That silence was the feature.** A VLAN is a broadcast domain drawn in software, and two broadcast domains are supposed to be deaf to each other. Which is wonderful right up to the moment Sales needs the file server that lives in the server VLAN.
+
+So now you install a door. One router, one cable, two VLANs, and a rule that has not changed since the first bridge was built: **a frame cannot leave its broadcast domain, so something has to lift the packet out of it.** That something is a router, and here it is going to do the job over a single physical link by pretending to have two interfaces.
+
+## Topology
+
+<ASTopology
+  eyebrow="Lab topology"
+  nodes={[
+    { id: "h1", name: "h1", shape: "host", col: 0, row: 0, sublabel: ["VLAN 10", "10.0.10.11/24", "gw 10.0.10.1"] },
+    { id: "sw1", name: "sw1", shape: "switch", col: 1, row: 0, sublabel: ["VLAN-filtering bridge", "eth1 access 10, eth2 access 20"] },
+    { id: "h2", name: "h2", shape: "host", col: 2, row: 0, sublabel: ["VLAN 20", "10.0.20.12/24", "gw 10.0.20.1"] },
+    { id: "r1", name: "r1", shape: "router", col: 1, row: 1, sublabel: ["eth1.10 -> 10.0.10.1/24", "eth1.20 -> 10.0.20.1/24", "yours to build"] },
+  ]}
+  links={[
+    { from: "h1", to: "sw1", style: "access", label: "access, VLAN 10" },
+    { from: "sw1", to: "h2", style: "access", label: "access, VLAN 20" },
+    { from: "sw1", to: "r1", style: "trunk", label: "trunk: VLANs 10 and 20, tagged" },
+  ]}
+  legend="One wire from sw1 down to r1 carries both VLANs, tagged. That wire is the stick."
+  caption={<>sw1, h1 and h2 boot fully configured: this lab is about the router. r1 boots with forwarding on, one interface up, and no addresses anywhere. The two subinterfaces in its label do not exist yet. Building them is the whole exercise.</>}
+/>
+
+Count r1's cables. There is one. A textbook router would need an interface per VLAN, which means a port per VLAN and a cable per VLAN, and routers charge by the port while switches are comparatively cheap. **Router on a stick** is the workaround that stuck: give the router one trunk, and let it split that trunk into one logical interface per VLAN in software.
+
+Those logical interfaces are **subinterfaces**. `eth1.10` is not a second network card. It is a claim on eth1: "frames tagged VLAN 10 are mine". It has its own IP address, its own connected route, and its own MAC-level presence in VLAN 10, while sharing one piece of copper with `eth1.20`.
+
+## Deploy the lab
+
+Download the lab and unzip it. From inside the unzipped folder:
+
+```bash
+containerlab deploy -t topology.clab.yml
+```
+
+Each node installs its tools from the Alpine package repositories at boot, so give it half a minute. Then look at what r1 has to work with:
+
+```bash
+docker exec -it clab-netplus-router-on-a-stick-r1 ip -brief addr show
+```
+
+```
+lo               UNKNOWN        127.0.0.1/8
+eth0             UP             172.20.20.3/24
+eth1             UP
+```
+
+`eth1` is up and nameless, and there is no eth2 coming. Everything this lab asks for gets built on top of that one interface.
+
+## Step 1: Watch it fail first
+
+Never fix what you have not seen break. From h1:
+
+```bash
+docker exec -it clab-netplus-router-on-a-stick-h1 ping -c 3 10.0.20.12
+```
+
+Silence, then three lost packets. Now ask h1 what it was even trying to do:
+
+```bash
+docker exec -it clab-netplus-router-on-a-stick-h1 ip route get 10.0.20.12
+```
+
+```
+10.0.20.12 via 10.0.10.1 dev eth1 src 10.0.10.11
+```
+
+Read that carefully, because it is good news. h1's logic is already perfect: `10.0.20.12` is not inside `10.0.10.0/24`, so h1 refuses to shout for it locally and hands the packet to its gateway `10.0.10.1` instead. h1 is doing its job.
+
+The problem is that `10.0.10.1` does not exist. h1 is holding the packet out to a router that has not shown up yet.
+
+```bash
+docker exec -it clab-netplus-router-on-a-stick-h1 ping -c 2 10.0.10.1
+```
+
+Also silent. **That is your actual fault, and it is one hop away, not two.** The far VLAN was never the problem.
+
+## Step 2: Build the VLAN 10 subinterface
+
+Three commands: create it, address it, bring it up.
+
+```bash
+docker exec -it clab-netplus-router-on-a-stick-r1 \
+  ip link add link eth1 name eth1.10 type vlan id 10
+docker exec -it clab-netplus-router-on-a-stick-r1 \
+  ip addr add 10.0.10.1/24 dev eth1.10
+docker exec -it clab-netplus-router-on-a-stick-r1 \
+  ip link set eth1.10 up
+```
+
+Every word of the first command is doing work:
+
+- **`link eth1`**: the physical interface this thing rides on. The subinterface has no wire of its own, and this is where it borrows one.
+- **`type vlan id 10`**: the 802.1Q VLAN id it answers to. Frames arriving on eth1 tagged 10 get handed to `eth1.10` with the tag removed. Frames leaving through `eth1.10` get the tag added on the way out.
+- **`name eth1.10`**: just a name. The `.10` is a convention that every network engineer reads instantly, and it is a convention only. The `id 10` is what actually matters, and the classic self-inflicted outage is naming something `eth1.10` while typing `id 100`.
+
+Confirm the gateway is really there now:
+
+```bash
+docker exec -it clab-netplus-router-on-a-stick-h1 ping -c 3 10.0.10.1
+```
+
+That should answer. h1 and r1 are now both in VLAN 10, over a link where h1's frames are untagged and r1's are tagged, with sw1 doing the translation in the middle. Neither end knows or cares.
+
+## Step 3: Build the VLAN 20 subinterface
+
+Same three commands, same physical interface, different tag and different subnet:
+
+```bash
+docker exec -it clab-netplus-router-on-a-stick-r1 \
+  ip link add link eth1 name eth1.20 type vlan id 20
+docker exec -it clab-netplus-router-on-a-stick-r1 \
+  ip addr add 10.0.20.1/24 dev eth1.20
+docker exec -it clab-netplus-router-on-a-stick-r1 \
+  ip link set eth1.20 up
+```
+
+Now look at what r1 believes about the world:
+
+```bash
+docker exec -it clab-netplus-router-on-a-stick-r1 ip route show
+```
+
+```
+10.0.10.0/24 dev eth1.10 proto kernel scope link src 10.0.10.1
+10.0.20.0/24 dev eth1.20 proto kernel scope link src 10.0.20.1
+```
+
+**Two connected routes, from one cable.** Nobody typed those; the kernel wrote them the instant each address landed. That is the entire routing table of this lab, and it is enough: r1 has a way into both VLANs, so it can carry a packet from either one to the other. No routing protocol, no static routes, nothing to configure. Inter-VLAN routing on directly connected subnets is just two connected routes and `ip_forward`.
+
+Speaking of which, that sysctl was set for you at boot, and it is worth knowing what it does:
+
+```bash
+docker exec -it clab-netplus-router-on-a-stick-r1 sysctl net.ipv4.ip_forward
+```
+
+```
+net.ipv4.ip_forward = 1
+```
+
+With that at `0`, everything you just built still exists, both gateways still answer pings, and not one packet crosses between VLANs. A host with addresses in two networks is not a router until it is told to forward, and "the gateway pings but nothing behind it does" is exactly what that looks like from a help desk ticket.
+
+## Step 4: Prove it, twice
+
+The obvious test:
+
+```bash
+docker exec -it clab-netplus-router-on-a-stick-h1 ping -c 3 10.0.20.12
+docker exec -it clab-netplus-router-on-a-stick-h2 ping -c 3 10.0.10.11
+```
+
+Both directions should answer now. Two broadcast domains, talking.
+
+But a ping proves packets arrived, not **how**. So ask the same question you asked in Step 1, and watch the answer mean something different:
+
+```bash
+docker exec -it clab-netplus-router-on-a-stick-h1 ip route get 10.0.20.12
+```
+
+```
+10.0.20.12 via 10.0.10.1 dev eth1 src 10.0.10.11
+```
+
+**`via 10.0.10.1` is the objective.** It says h1 classified the destination as off-segment and gave the packet to the router, which is the one path that can legally cross a VLAN boundary. The alternative answer, with no `via` and the destination reported as on-link, would mean h1 thinks h2 is a neighbour and is ARPing into VLAN 10 for a host that lives in VLAN 20. That fault can even look like success on a lab bench with a management network quietly bridging everything, which is precisely why every node in this path deletes its containerlab default route at boot.
+
+Reachability plus the forwarding decision. One says it works, the other says it works **for the right reason**.
+
+## Step 5: Watch the tag change
+
+Here is the part worth the price of admission. Capture on the trunk while a ping crosses it, and you can watch one conversation change VLANs mid-flight.
+
+`tcpdump -e` prints the Ethernet header, which is where the 802.1Q tag lives. Without `-e` you would see the IP packets and never know a VLAN was involved. Start the capture on sw1's trunk port:
+
+```bash
+docker exec -it clab-netplus-router-on-a-stick-sw1 tcpdump -e -n -i eth3 icmp
+```
+
+In a second terminal, send exactly one ping:
+
+```bash
+docker exec -it clab-netplus-router-on-a-stick-h1 ping -c 1 10.0.20.12
+```
+
+The capture shows the echo request **twice** (illustrative output, MAC addresses will differ on your run):
+
+```
+aa:c1:ab:00:00:11 > aa:c1:ab:00:00:01, ethertype 802.1Q (0x8100), length 102:
+    vlan 10, p 0, ethertype IPv4, 10.0.10.11 > 10.0.20.12: ICMP echo request
+
+aa:c1:ab:00:00:01 > aa:c1:ab:00:00:12, ethertype 802.1Q (0x8100), length 102:
+    vlan 20, p 0, ethertype IPv4, 10.0.10.11 > 10.0.20.12: ICMP echo request
+```
+
+Same packet. Same source IP, same destination IP, same ICMP sequence number. **Different VLAN, and different MAC addresses at both ends.**
+
+That is inter-VLAN routing, caught in the act:
+
+1. h1's frame reaches sw1 on an access port with no tag. sw1 stamps it VLAN 10 and sends it out the trunk, so it crosses to r1 tagged 10, addressed at Layer 2 to r1's `eth1.10`.
+2. r1 strips the tag, finds a plain IP packet for `10.0.20.12`, matches its connected route out `eth1.20`, decrements the TTL, and builds a **brand new frame** for h2: new source MAC (r1), new destination MAC (h2), tag 20.
+3. It goes back down the same wire tagged 20, and sw1 delivers it to h2's access port with the tag stripped off.
+
+The IP addresses never changed. The Ethernet frame was thrown away and rebuilt from scratch. That is the boundary between Layer 2 and Layer 3 made visible, and it is why a tag cannot simply be rewritten in place by the switch: crossing VLANs means crossing IP subnets, and only a router is allowed to make that decision.
+
+Let the ping run without `-c 1` and you will see the echo replies too, tagged 20 heading toward r1 and tagged 10 heading back to h1. One conversation, wearing a different tag in each direction.
+
+Stop the capture with `Ctrl-C`. And note what just happened: **`tcpdump` taught you something no objective grades.** It blocks, it needs live traffic to say anything at all, and it leaves nothing behind to check. The objectives grade the durable artifacts instead, the addresses and the routing decision. Captures explain; state proves.
+
+## Verify
+
+✅ **Objective 1:** r1 has `eth1.10` carrying `10.0.10.1/24`, the VLAN 10 gateway.
+
+✅ **Objective 2:** r1 has `eth1.20` carrying `10.0.20.1/24`, the VLAN 20 gateway.
+
+✅ **Objective 3:** h1 reaches h2 at `10.0.20.12`, across the VLAN boundary.
+
+✅ **Objective 4:** `ip route get 10.0.20.12` on h1 names `10.0.10.1` as the gateway, proving the traffic was routed rather than treated as on-link.
+
+The fourth objective exists because the third one can pass for bad reasons. Reachability plus the forwarding decision is the pair that actually means something.
+
+## Troubleshooting
+
+- **`ip link add ... type vlan` fails outright.** This is environmental, not your typing. VLAN subinterfaces need the `8021q` module, and a container cannot load kernel modules: it has to already be present on the Docker host. On a host where it is missing, this lab cannot run as written. Check `docker logs clab-netplus-router-on-a-stick-r1` and the exact error text from the command.
+- **The gateway does not answer from its own VLAN.** Check that the subinterface is up (`ip -brief addr show` on r1 lists subinterfaces separately from eth1), and that its `id` matches the VLAN the switch is tagging with. A subinterface named `eth1.10` built with `id 100` looks right in every listing and is deaf to VLAN 10.
+- **Both gateways answer, nothing crosses between VLANs.** That is forwarding, almost every time: `docker exec -it clab-netplus-router-on-a-stick-r1 sysctl net.ipv4.ip_forward` must be `1`. If it is, check the far host's default route.
+- **One VLAN works and the other is dark.** Compare the two ends of the trunk. sw1 must carry that VLAN tagged on eth3 (`docker exec -it clab-netplus-router-on-a-stick-sw1 bridge vlan show`), and r1 must have a subinterface for it. A VLAN missing from a trunk is the single most common fault in this whole module, and it is the one the next lab is built around.
+- **`ping` works but `ip route get` reports the destination on-link.** Something believes the two VLANs are one subnet. Check h1's mask: `10.0.10.11/24` is right, and a stray `/16` would swallow `10.0.20.0/24` whole and break routing while looking perfectly reasonable in `ip addr`.
+- **A node exited instead of running.** Read its logs. A `FATAL: ... is not a regular file` message means a bind mount never landed: Docker silently creates a missing bind source as an empty directory, which on macOS happens when the lab sits outside the folders your Docker VM shares, usually only your home directory.
+- **Your changes vanished.** Live `ip` commands do not survive `containerlab destroy`. To keep them, put them in the `# TODO:` section of `configs/r1/boot.sh` and redeploy. That is the version worth having.
+
+## Tear down
+
+```bash
+containerlab destroy -t topology.clab.yml
+```
+
+## What you learned
+
+- **VLANs isolate by design, and routing is the only sanctioned way across.** A frame never leaves its broadcast domain; a router lifts the packet out and puts a new frame around it.
+- **A subinterface is one physical interface claiming one VLAN id.** `eth1.10` strips the tag inbound and applies it outbound, and shares its wire with every other subinterface on that link.
+- **The name is decoration, the id is the configuration.** `eth1.10` with `id 100` is a working interface in the wrong broadcast domain.
+- **Two addresses produce two connected routes, which is a complete routing table.** Inter-VLAN routing between directly connected subnets needs no protocol at all.
+- **Addresses do not make a router; `ip_forward` does.** Without it both gateways answer and nothing crosses, which is a distinctive and very confusing symptom.
+- **Reachability is not proof of routing.** `ip route get` shows the forwarding decision itself, and `via` is the word you are looking for.
+- **The trunk carries the same conversation under two different tags.** `tcpdump -e` on the trunk is the clearest picture of a Layer 3 boundary you will get.
+
+**Next:** somebody else built this network, and it half works. `netplus-broken-vlan-trunk` hands you a VLAN that crosses one switch but not the other and a host sitting in the wrong broadcast domain, and asks you to name the faults from the symptoms.

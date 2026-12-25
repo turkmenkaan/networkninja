@@ -5,6 +5,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { parse as parseYaml } from "yaml";
+import { isLive } from "./types";
+import { effectiveStatus } from "./status-overrides";
 import type {
   LearningPath,
   Objective,
@@ -33,8 +35,28 @@ function readFileOrNull(p: string): string | null {
   }
 }
 
+/**
+ * findPathForUnit() resolves every unit of every manifest on each unit page, so
+ * an un-cached read is O(paths x units) per page and O(units^2) across a build.
+ * Content is immutable during a production build, so memoizing is safe there.
+ *
+ * Disabled in development on purpose: authors edit meta.yaml constantly and a
+ * process-lifetime cache would hide those edits until the dev server restarts.
+ */
+const unitMetaCache = new Map<string, UnitMeta | null>();
+const CACHE_UNIT_META = process.env.NODE_ENV === "production";
+
 /** Load and lightly normalize a unit's meta.yaml. Returns null if not built. */
 export function loadUnitMeta(id: string): UnitMeta | null {
+  if (!CACHE_UNIT_META) return readUnitMeta(id);
+  const cached = unitMetaCache.get(id);
+  if (cached !== undefined) return cached;
+  const meta = readUnitMeta(id);
+  unitMetaCache.set(id, meta);
+  return meta;
+}
+
+function readUnitMeta(id: string): UnitMeta | null {
   const metaPath = path.join(UNITS_DIR, id, "meta.yaml");
   const raw = readFileOrNull(metaPath);
   if (raw == null) return null;
@@ -52,7 +74,9 @@ export function loadUnitMeta(id: string): UnitMeta | null {
     tags: data.tags ?? [],
     mode: data.mode,
     runtime: data.runtime,
-    status: data.status ?? "published",
+    // The database has the final say on whether a unit is released; the file is
+    // the fallback when it has nothing to say. See ./status-overrides.ts.
+    status: effectiveStatus(id, data.status ?? "published"),
     version: data.version ?? 1,
   };
 }
@@ -132,7 +156,15 @@ export function loadPath(pathId: string): LearningPath | null {
       const meta = loadUnitMeta(u.id);
       return {
         id: u.id,
-        status: (u.status as PathUnitRef["status"]) ?? "planned",
+        // Same override as readUnitMeta applies here, so a unit released
+        // through the panel cannot end up live in one place and locked in
+        // another. Note the file default differs by source and always has:
+        // a manifest entry with no status is NOT live, while a meta.yaml with
+        // no status is.
+        status: effectiveStatus(
+          u.id,
+          (u.status as PathUnitRef["status"]) ?? "planned",
+        ),
         meta,
       };
     });
@@ -163,15 +195,16 @@ export function listPathIds(): string[] {
 }
 
 /**
- * Flatten a path to its ordered, BUILT-and-PUBLISHED units. This is the spine
- * for prev/next navigation and progress counting. Planned/unbuilt units are
+ * Flatten a path to its ordered, BUILT-and-LIVE units (published or verified).
+ * This is the spine for prev/next navigation and progress counting, and via
+ * sitemap.ts it decides what gets indexed. Draft/planned/unbuilt units are
  * excluded because there's nothing to navigate to.
  */
 export function flattenPath(p: LearningPath): PathFlatUnit[] {
   const flat: PathFlatUnit[] = [];
   for (const m of p.modules) {
     for (const u of m.units) {
-      if (u.status === "published" && u.meta) {
+      if (isLive(u.status) && u.meta) {
         flat.push({
           id: u.id,
           moduleId: m.id,
@@ -198,17 +231,23 @@ export function findPathForUnit(
   return null;
 }
 
-/** Summary counts for a path (built units, labs, lessons). */
+/**
+ * Summary counts for a path (built units, labs, lessons).
+ *
+ * `live` counts everything a visitor can actually open: published AND verified.
+ * It is deliberately not named `published`, so a verified unit can never be
+ * dropped from a count by a future reader assuming an exact status match.
+ */
 export function pathStats(p: LearningPath) {
-  let published = 0;
+  let live = 0;
   let planned = 0;
   let labs = 0;
   let lessons = 0;
   let totalMinutes = 0;
   for (const m of p.modules) {
     for (const u of m.units) {
-      if (u.status === "published" && u.meta) {
-        published += 1;
+      if (isLive(u.status) && u.meta) {
+        live += 1;
         if (u.meta.type === "lab") labs += 1;
         else lessons += 1;
         totalMinutes += u.meta.estimated_minutes;
@@ -217,7 +256,7 @@ export function pathStats(p: LearningPath) {
       }
     }
   }
-  return { published, planned, labs, lessons, totalMinutes };
+  return { live, planned, labs, lessons, totalMinutes };
 }
 
 /** Recursively list file paths under `dir`, relative to it (posix separators). */

@@ -1,0 +1,138 @@
+# Lab name -> containers are named clab-netplus-broken-layer2-loop-<node>.
+#
+# Two access switches and two workstations, one flat broadcast domain, no VLANs.
+# sw1 and sw2 are Linux bridges built inside ordinary container nodes, NOT
+# containerlab's `bridge` kind, which needs a pre-created bridge on the host and
+# would break one-command deploy.
+#
+#   h1 -- sw1:eth1                      sw2:eth1 -- h2
+#         sw1:eth2 ===== uplink A ===== sw2:eth2
+#         sw1:eth3 ===== uplink B ===== sw2:eth3
+#
+# TWO links between the same pair of switches. That is a physical loop, and it
+# is the point of the lab.
+#
+# !! SAFETY !! These bridges forward frames in the LEARNER'S OWN KERNEL. A
+# broadcast storm here is a real broadcast storm on a real machine: it burns
+# host CPU and it does not stop on its own. content.mdx tells the learner to
+# observe the symptoms briefly and then break the loop with
+# `ip link set eth3 down` on sw2 before doing any extended diagnosis. Keep that
+# sequence if you edit the lab, and do not add a node or a service that
+# generates continuous broadcast traffic.
+#
+# ============================ TO-CONFIRM ============================
+# This lab has NOT been run through a `containerlab deploy`. Confirm on a
+# Linux + Docker host during the verification pass, in this order:
+#
+#   1. SPANNING TREE INSIDE A CONTAINER. `stp_state` has NO precedent anywhere
+#      in this repo, and the entire lab rests on it. Confirm that
+#      `ip link add name br0 type bridge stp_state 1` is accepted by the
+#      iproute2 build on alpine:3.22, that the kernel STP state machine
+#      actually runs for a bridge inside a container netns, and that BPDUs
+#      (destination 01:80:c2:00:00:00) cross the containerlab veth pairs
+#      rather than being filtered. If BPDUs do not cross, nothing converges
+#      and the lab needs Open vSwitch instead.
+#   2. PORT STATE READBACK. Confirm whether `bridge -j link show` reports a
+#      per-port STP state, under which key, and with what spelling
+#      ("forwarding" / "blocking" / "listening" / "learning" / "disabled").
+#      `bridge link show` prints BOTH an operational state and an STP state as
+#      the word "state" in its text form, so the JSON key may collide, may be
+#      the operstate, or may be absent without `-d`. tasks.yaml objective
+#      `exactly-one-path-forwarding` asserts on `.state == "forwarding"`.
+#      Fallback if that is wrong: /sys/class/net/<port>/brport/state, which is
+#      numeric (0 disabled, 1 listening, 2 learning, 3 forwarding, 4 blocking).
+#   3. CONVERGENCE TIME. 802.1D takes roughly 30 to 50 seconds to move a port
+#      from blocking to forwarding (two forward-delay intervals of 15s, and up
+#      to max_age 20s to notice a change). Measure it once and put the real
+#      number in content.mdx, which currently tells the learner to wait "about
+#      30 to 50 seconds".
+#   4. STORM SEVERITY. Measure what the unmitigated loop actually does to host
+#      CPU, and for how long, before this lab is put in front of anyone. If it
+#      can wedge a laptop, content.mdx needs a harder warning or the lab needs
+#      to boot with one uplink already down.
+#   5. IMAGE. alpine:3.22 is the only tag verified in this repo (see
+#      content/units/snmp-observe-a-walk). The base image ships busybox only,
+#      so every node `apk add`s its tools at boot, which needs CDN reachability
+#      from inside the lab. A pre-baked image is the fix.
+#   6. PACKAGES. iproute2 (busybox has no `bridge` command at all, and no `-j`
+#      JSON output on `ip`), iputils, tcpdump, jq. Confirm all four resolve on
+#      alpine:3.22, and confirm which `ping` ends up first in PATH: the
+#      duplicate-reply symptom depends on `ping` printing `(DUP!)`, which is
+#      iputils behaviour.
+#   7. PRIVILEGES. sw1 and sw2 create a bridge and enslave ports inside the
+#      container. That needs CAP_NET_ADMIN in the node's netns and the `bridge`
+#      module loaded on the HOST. Confirm containerlab's linux kind grants
+#      enough.
+#   8. MANAGEMENT DEFAULT ROUTE. Containerlab attaches eth0 to its own
+#      management network AND installs a default route out of it. Every boot.sh
+#      deletes it, so nothing reaches anything through the management plane and
+#      muddies a symptom.
+#   9. INTERFACE NAMING. Each node's veths are assumed to appear with the names
+#      given in the links list below.
+#  10. SYMPTOM REPRODUCTION. This lab is *supposed* to boot broken. Verification
+#      must prove BOTH halves: that it boots exhibiting the symptoms content.mdx
+#      describes (duplicate replies, a flapping FDB entry, climbing counters on
+#      both uplinks, host CPU load), and that applying solution/ makes every
+#      objective in tasks.yaml pass, with both uplinks up and exactly one of
+#      them forwarding.
+#
+# Every node's `cmd` guards its own bind mount: Docker silently creates the host
+# side of a bind as an empty DIRECTORY when it cannot see the source path, so
+# without this a node boots on defaults, silently.
+# ===================================================================
+
+name: netplus-broken-layer2-loop
+
+topology:
+  nodes:
+    sw1:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/sw1/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - on macOS this happens when the lab directory sits outside the
+        paths your Docker VM shares (usually only your home directory).
+        Move the lab under your home directory and redeploy.';
+        exit 1; fi; exec sh /boot.sh"
+
+    sw2:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/sw2/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+    h1:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/h1/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+    h2:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/h2/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+  links:
+    # Access ports
+    - endpoints: ["h1:eth1", "sw1:eth1"]
+    - endpoints: ["h2:eth1", "sw2:eth1"]
+    # Inter-switch uplink A
+    - endpoints: ["sw1:eth2", "sw2:eth2"]
+    # Inter-switch uplink B: the cable that was added at the weekend
+    - endpoints: ["sw1:eth3", "sw2:eth3"]

@@ -1,0 +1,199 @@
+# Lab name -> containers are named clab-netplus-broken-firewall-policy-<node>.
+#
+# One filtering router and five segments, one point-to-point /24 per link.
+# There is no switch anywhere: containerlab links are veth pairs, so giving
+# every segment its own /24 keeps layer 2 entirely out of a lab whose subject
+# is policy order.
+#
+#   fw:eth1 192.168.10.1/24 <--> web:eth1   192.168.10.11/24   WEB TIER
+#   fw:eth2 192.168.20.1/24 <--> app:eth1   192.168.20.11/24   APP TIER
+#   fw:eth3 192.168.30.1/24 <--> db:eth1    192.168.30.11/24   DATA TIER
+#   fw:eth4 192.168.40.1/24 <--> files:eth1 192.168.40.11/24   DATA TIER
+#   fw:eth5 192.168.50.1/24 <--> guest:eth1 192.168.50.11/24   GUEST
+#
+# fw forwards between all five and runs an nftables `filter` table whose
+# forward chain has `policy drop`. Every host has a correct address and a
+# correct default route, and fw has a connected route to all five segments.
+# ROUTING IS NOT A FAULT IN THIS LAB. Only the policy is wrong.
+#
+# This lab is in BROKEN mode. It boots deliberately misconfigured. configs/
+# carries the faults and contains no markers, TODOs or comments pointing at
+# them.
+#
+# ============================ TO-CONFIRM ============================
+# This lab has NOT been run through a `containerlab deploy`. NOTHING in this
+# directory has been executed. Confirm all of the following on a Linux +
+# Docker host during the verification pass:
+#
+#   1. AN NFTABLES `filter` TABLE WITH A DROPPING FORWARD CHAIN IS NEW
+#      GROUND IN THIS REPO, and everything here depends on it. The only
+#      nftables precedent in this content library is the `nat` table in
+#      content/units/netplus-configure-nat-and-pat, which hooks prerouting
+#      and postrouting and never sets a chain policy. This lab needs
+#      `type filter hook forward priority filter ; policy drop ;` to be
+#      accepted AND to actually drop. Confirm before anything else:
+#        docker exec -it clab-netplus-broken-firewall-policy-fw \
+#          sh -c 'nft list ruleset'
+#      If the chain is missing, fw's boot.sh failed; read `docker logs`.
+#      TO-CONFIRM separately that the symbolic `priority filter` is
+#      accepted by this nftables build. Older builds want a number, and the
+#      numeric equivalent for a filter/forward chain is `priority 0`.
+#      If nft refuses to load the ruleset at all, the fix is host-side
+#      (nf_tables available and loadable, CAP_NET_ADMIN in the node's own
+#      netns), not content-side.
+#   2. CONNTRACK. The forward chain's first rule is
+#      `ct state established,related accept`, and with `policy drop` it is
+#      the ONLY reason any reply gets home. That needs nf_conntrack
+#      available to the container's netns. If `ct state` is rejected or
+#      silently never matches, every positive objective fails at once and
+#      the lab is unrunnable rather than merely broken. Confirm early.
+#   3. `curl` IS THE GRADING PROBE and it is installed on every node in
+#      this lab. Every probe target here is a busybox httpd listener, so
+#      an HTTP request answers the reachability question directly: a
+#      reachable port answers 200, and a dropped probe times out at the
+#      `-m` window leaving an empty status, which the wrapper reports as
+#      "blocked". TO-CONFIRM that a blocked probe really returns at about
+#      that window rather than sitting longer.
+#      `nc` is deliberately NOT used: busybox offers `-z` (zero-I/O scan
+#      mode) only when built with the nc 1.10 compatibility option, and
+#      whether the alpine:3.22 busybox is, is unconfirmed.
+#      `nmap` is deliberately NOT used anywhere: it has zero precedent in
+#      this repo and its alpine:3.22 package name is unverified. Both are
+#      mentioned in prose only.
+#   4. ALWAYS PASS A TIMEOUT. A DROP (as opposed to a reject) makes a
+#      connect attempt hang until something gives up. Every probe in this
+#      lab carries `-w 2` or `-m 5` for that reason. Confirm that a blocked
+#      probe really does return within a couple of seconds rather than
+#      sitting there long enough to look like a frozen lab.
+#   5. IMAGE: alpine:3.22 is the only tag verified in this repo (see
+#      content/units/snmp-observe-a-walk). The base image ships busybox
+#      only, so every node `apk add`s its tools at boot, which needs CDN
+#      reachability from inside the lab. A pre-baked image is the fix.
+#   6. PACKAGES: iproute2 (busybox `ip` has no `-j` JSON output), iputils,
+#      jq and curl everywhere; nftables on fw; busybox-extras for the
+#      `httpd` applet on web, app, db and files. TO-CONFIRM every package
+#      name and the boot-time CDN dependency. If `httpd` is not found after
+#      installing busybox-extras, try `busybox-extras httpd ...`.
+#   7. SERVICE STAND-INS. db "runs a database" on 5432 and app "runs an
+#      application server" on 8080, and both are really `busybox httpd`
+#      listening on those ports. That is deliberate, not sloppiness: this
+#      lab grades whether a TCP connection is permitted to reach a port,
+#      and nothing it teaches depends on what answers. The boot scripts say
+#      so in their own comments. Confirm busybox httpd will bind a
+#      non-standard port like 5432 at all.
+#   8. FORWARDING: fw sets net.ipv4.ip_forward=1, which needs a writable
+#      /proc/sys, i.e. enough privilege from containerlab's linux kind.
+#      Without it every probe fails for a reason that has nothing to do
+#      with policy, and the whole lab is noise.
+#   9. MANAGEMENT DEFAULT ROUTE: containerlab attaches eth0 to its own
+#      management network with a default route out of it. Every boot.sh
+#      deletes it. It matters more here than almost anywhere: a host that
+#      can reach another segment through the management plane bypasses the
+#      firewall completely, and a negative objective would then be grading
+#      nothing at all.
+#  10. INTERFACE NAMING: fw's veths are assumed to appear as eth1..eth5 in
+#      the order the links are declared below, and every host gets eth1.
+#      If they come up in another order the addressing in configs/ moves
+#      with them, and so does which segment each rule is really about.
+#  11. SYMPTOM REPRODUCTION: this lab is *supposed* to boot failing, with
+#      three independent faults. Verification must prove BOTH halves: that
+#      it boots exhibiting all three symptoms content.mdx describes, and
+#      that applying solution/ makes every objective in tasks.yaml pass.
+#      It must also fix the three faults ONE AT A TIME from a clean deploy
+#      and confirm each fix alone moves exactly the objectives the table in
+#      solution/solution.mdx says it moves, and no others.
+#
+# Every node's `cmd` guards its own bind mount: Docker silently creates the
+# host side of a bind as an empty DIRECTORY when it cannot see the source
+# path, so without this a node boots on defaults, silently.
+# ===================================================================
+
+name: netplus-broken-firewall-policy
+
+topology:
+  nodes:
+    # fw = the filtering router between all five segments. The only node in
+    # this lab with a policy on it, and the only node with a fault on it.
+    fw:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/fw/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - on macOS this happens when the lab directory sits outside the
+        paths your Docker VM shares (usually only your home directory).
+        Move the lab under your home directory and redeploy.';
+        exit 1; fi; exec sh /boot.sh"
+
+    # web = the web tier. Serves the public site on 80 and is supposed to be
+    # able to reach the application server.
+    web:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/web/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+    # app = the application server. Listens on 8080 and is the only thing that
+    # is supposed to be able to reach the database.
+    app:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/app/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+    # db = the database. A listener on 5432; see item 7 above.
+    db:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/db/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+    # files = the internal file server, in the data tier. The subject of the
+    # security reviewer's ticket.
+    files:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/files/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+    # guest = a laptop on the guest wifi. Runs nothing and serves nothing. It
+    # exists to find out what it can reach.
+    guest:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/guest/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+  links:
+    # Web tier    fw eth1 192.168.10.1 <----> web   eth1 192.168.10.11
+    - endpoints: ["fw:eth1", "web:eth1"]
+    # App tier    fw eth2 192.168.20.1 <----> app   eth1 192.168.20.11
+    - endpoints: ["fw:eth2", "app:eth1"]
+    # Data tier   fw eth3 192.168.30.1 <----> db    eth1 192.168.30.11
+    - endpoints: ["fw:eth3", "db:eth1"]
+    # Data tier   fw eth4 192.168.40.1 <----> files eth1 192.168.40.11
+    - endpoints: ["fw:eth4", "files:eth1"]
+    # Guest       fw eth5 192.168.50.1 <----> guest eth1 192.168.50.11
+    - endpoints: ["fw:eth5", "guest:eth1"]

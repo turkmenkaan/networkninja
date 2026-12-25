@@ -1,0 +1,94 @@
+# Solution: Build VLANs and a Trunk
+
+## The configuration
+
+Six ports, three decisions per switch, and the two switches are mirror images of each other.
+
+| Switch | Port | Faces | Role | VLANs | Command |
+|---|---|---|---|---|---|
+| sw1 | eth1 | h1 | access | 10 untagged | `bridge vlan add dev eth1 vid 10 pvid untagged` |
+| sw1 | eth2 | h2 | access | 20 untagged | `bridge vlan add dev eth2 vid 20 pvid untagged` |
+| sw1 | eth3 | sw2 | trunk | 10 and 20 tagged | `bridge vlan add dev eth3 vid 10` then `vid 20` |
+| sw2 | eth1 | h3 | access | 10 untagged | `bridge vlan add dev eth1 vid 10 pvid untagged` |
+| sw2 | eth2 | h4 | access | 20 untagged | `bridge vlan add dev eth2 vid 20 pvid untagged` |
+| sw2 | eth3 | sw1 | trunk | 10 and 20 tagged | `bridge vlan add dev eth3 vid 10` then `vid 20` |
+
+The completed files are `solution/sw1/boot.sh` and `solution/sw2/boot.sh`. Each is the guided `configs/` version with the `# TODO:` block replaced by four `bridge vlan add` lines.
+
+## The commands
+
+On sw1:
+
+```bash
+docker exec -it clab-netplus-build-vlans-and-a-trunk-sw1 bridge vlan add dev eth1 vid 10 pvid untagged
+docker exec -it clab-netplus-build-vlans-and-a-trunk-sw1 bridge vlan add dev eth2 vid 20 pvid untagged
+docker exec -it clab-netplus-build-vlans-and-a-trunk-sw1 bridge vlan add dev eth3 vid 10
+docker exec -it clab-netplus-build-vlans-and-a-trunk-sw1 bridge vlan add dev eth3 vid 20
+```
+
+On sw2, identical apart from which host sits behind eth1 and eth2:
+
+```bash
+docker exec -it clab-netplus-build-vlans-and-a-trunk-sw2 bridge vlan add dev eth1 vid 10 pvid untagged
+docker exec -it clab-netplus-build-vlans-and-a-trunk-sw2 bridge vlan add dev eth2 vid 20 pvid untagged
+docker exec -it clab-netplus-build-vlans-and-a-trunk-sw2 bridge vlan add dev eth3 vid 10
+docker exec -it clab-netplus-build-vlans-and-a-trunk-sw2 bridge vlan add dev eth3 vid 20
+```
+
+The expected result of `bridge vlan show` on either switch:
+
+```
+port              vlan-id
+br0               1 PVID Egress Untagged
+eth1              10 PVID Egress Untagged
+eth2              20 PVID Egress Untagged
+eth3              10
+                  20
+```
+
+## Why it works
+
+**The access ports** do the translation. `pvid` is the ingress rule: an untagged frame from h1 arrives on eth1 and the bridge stamps it VLAN 10 internally. `untagged` is the egress rule: a VLAN 10 frame on its way out to h1 has the tag removed. The host is therefore never exposed to 802.1Q, which is the point, because a host does not know or care what a VLAN is.
+
+**The trunk** does the multiplexing. eth3 is a member of both VLANs with tagged egress, so a VLAN 10 frame crossing to sw2 leaves with a tag reading 10 and a VLAN 20 frame leaves with a tag reading 20. sw2's eth3 is also a member of both, so it accepts each frame into the VLAN its tag names, and from there normal switching resumes: a VLAN 10 frame may only leave sw2 on a port that is a member of VLAN 10, which is eth1 to h3.
+
+**The separation** is what nobody configured. There is no rule anywhere in this lab that says "block VLAN 10 from VLAN 20". Separation is the default state of two VLANs, and joining them takes an explicit device at layer 3. A VLAN-filtering bridge only forwards a frame out a port that is a member of that frame's VLAN, so h1's ARP broadcast for a VLAN 10 address reaches every VLAN 10 port and no others.
+
+**Tagged egress is the default.** `bridge vlan add dev eth3 vid 10` without flags yields a tagged member with no PVID. That absence is worth noticing: the difference between the access ports and the trunk in this lab is entirely in two words that appear on some lines and not others.
+
+## The VLAN 1 question
+
+The guided `configs/` and these solution files both start by deleting the VLAN 1 membership that the kernel adds to every bridge port automatically:
+
+```bash
+bridge vlan del dev eth1 vid 1
+bridge vlan del dev eth2 vid 1
+bridge vlan del dev eth3 vid 1
+```
+
+Two reasons, and they are different reasons.
+
+The teaching reason: the kernel's default PVID of 1 is the Linux version of what a factory-fresh managed switch does. Every port lands in VLAN 1 untagged, so an unconfigured switch is one flat broadcast domain. Leaving VLAN 1 shared across access ports and trunks is the hygiene problem the exam asks about, and the fix is to remove it and put deliberate VLANs everywhere.
+
+The lab-integrity reason: with VLAN 1 left in place on all three ports, every host in this topology could reach every host in its own subnet before the learner typed anything at all, because VLAN 1 untagged on both access ports and both trunk ends is a working flat network. Three of the four objectives would pass at boot. Starting from ports with no VLAN membership means the switch forwards nothing until it is configured, and every packet that moves later moves for a reason.
+
+Note that `br0`'s own VLAN 1 entry is left alone. That is the bridge's host-side port, and nothing in this lab sends or receives through it.
+
+## The objectives
+
+Every assertion is schema-derived and **TO-CONFIRM** (see `tasks.yaml`):
+
+1. `vlan10-crosses-trunk`: h1 to `10.0.10.13` is `reachable`.
+2. `vlan20-crosses-trunk`: h2 to `10.0.20.14` is `reachable`.
+3. `vlans-stay-separate`: h1 to `10.0.20.12` is `unreachable`. The negative objective, without which putting every port in one VLAN would satisfy the first two.
+4. `trunk-carries-both-vlans`: `bridge -j vlan show dev eth3` on sw1 reports both VID 10 and VID 20.
+
+Objective 4 deliberately does not assert on VLAN 1. It grades what its name says, which is that the trunk carries both VLANs, so a learner who leaves VLAN 1 on the trunk still passes it.
+
+Objective 3 has a known limit that is worth stating plainly rather than papering over: h1 and h2 are in different subnets and no host in this lab has a default route, so that ping fails at layer 3 before layer 2 is consulted, and it therefore also passes at boot when no VLAN exists anywhere. It proves the two hosts cannot talk. The claim that the **switch** is what stops them is demonstrated by Step 7 of the lab, where h2 is temporarily given `10.0.10.99/24`, putting it in h1's subnet on the same switch, and h1's ARP broadcast still cannot reach it.
+
+## Honesty note
+
+This lab has **not yet been deployed**. Every output above is illustrative, derived from documented iproute2 and Linux bridge behaviour rather than observed on a live run, and is flagged **TO-CONFIRM**.
+
+The least certain part is the foundation: whether `ip link add ... type bridge vlan_filtering 1` can be created and enforced inside a containerlab node at all. The curriculum doc lists VLAN filtering in a container as an open Module 3 question. If it does not work, all four objectives are meaningless rather than merely failing. Second on the list is the `bridge -j vlan show` JSON schema, whose key names have varied across iproute2 versions and which objective 4 reads directly. Third is whether the 802.1Q tag is visible to `tcpdump` at the capture points the lab suggests, which is why the capture teaches and never grades. See the TO-CONFIRM blocks in `topology.clab.yml` and `tasks.yaml`.

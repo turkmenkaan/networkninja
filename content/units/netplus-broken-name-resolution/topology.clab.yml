@@ -1,0 +1,147 @@
+# Lab name -> containers are named clab-netplus-broken-name-resolution-<node>.
+#
+# One services host that is also the router, and four clients hanging off it on
+# four point-to-point /24s. svc runs dnsmasq for both DHCP and DNS.
+#
+#   h1  192.168.51.0/24  DHCP client   "the internet is down"
+#   h2  192.168.52.0/24  DHCP client   "it cannot connect at all"
+#   srv 192.168.53.20    static        the named server
+#   mon 192.168.54.30    static        the monitoring box
+#
+#   h1 ---- svc:eth1 .1 | .1 eth3 ---- srv
+#   h2 ---- svc:eth2 .1 | .1 eth4 ---- mon
+#
+# The DNS domain is lab.example, which RFC 6761 reserves for exactly this.
+# There is no upstream resolver: dnsmasq runs with `no-resolv` and no `server=`
+# line, so every answer in this lab comes from this lab.
+#
+# This lab is in BROKEN mode. It boots deliberately misconfigured. configs/
+# carries the faults and contains no markers, TODOs or comments pointing at
+# them.
+#
+# ============================ TO-CONFIRM ============================
+# This lab has NOT been run through a `containerlab deploy`. Confirm all of
+# the following on a Linux + Docker host during the verification pass:
+#
+#   1. IMAGE: alpine:3.22 is the only tag verified in this repo (see
+#      content/units/snmp-observe-a-walk). The base image ships busybox only,
+#      so every node `apk add`s its tools at boot, which needs CDN
+#      reachability from inside the lab. A pre-baked image is the fix.
+#   2. PACKAGES: iproute2 (busybox `ip` has no `-j` JSON output), iputils,
+#      jq, bind-tools (this is where `dig` lives on Alpine), and dnsmasq on
+#      svc. Confirm all of them resolve on alpine:3.22.
+#   3. PRIVILEGES: svc sets net.ipv4.ip_forward, which needs a writable
+#      /proc/sys, i.e. enough privilege from containerlab's linux kind.
+#   4. DHCP CLIENT: h1 and h2 use busybox `udhcpc` with a small handler
+#      script written by their own boot.sh rather than Alpine's packaged
+#      /usr/share/udhcpc/default.script. That is deliberate: Docker
+#      bind-mounts /etc/resolv.conf, so a handler that writes a temp file and
+#      renames it over /etc/resolv.conf fails, while the truncate-and-append
+#      the handler here uses does not. Confirm that the handler runs, that
+#      /etc/resolv.conf really is writable in place, and that busybox udhcpc
+#      exports `mask` as a prefix length (the handler falls back to `subnet`
+#      if it does not).
+#   5. MANAGEMENT DEFAULT ROUTE: containerlab attaches eth0 to its own
+#      management network with a default route out of it. Every boot.sh
+#      deletes it, and the DHCP clients delete it again after taking a lease.
+#      This matters more in a name-resolution lab than almost anywhere: with
+#      a management default in place a client can reach things it should not
+#      be able to reach, and a symptom stops being a symptom.
+#   6. INTERFACE NAMING: svc's veths are assumed to appear as eth1..eth4 in
+#      the order the links are declared below. dnsmasq matches its scopes to
+#      interfaces by subnet, so a reordering would silently swap which
+#      client gets which scope, and therefore which client shows which fault.
+#   7. POOL EXHAUSTION MECHANISM (the single most important item here). The
+#      h2 scope is two addresses wide and both addresses are claimed by
+#      `dhcp-host` reservations for MACs that never appear. This assumes
+#      dnsmasq will not hand a dhcp-host reserved address to a different
+#      client. If that assumption is wrong, h2 gets a lease, fault 2 does not
+#      reproduce, and the fallback is to seed /var/lib/misc/dnsmasq.leases
+#      with two far-future leases instead. See the honesty note in
+#      solution/solution.mdx.
+#   8. SYMPTOM REPRODUCTION: this lab is *supposed* to boot failing, with
+#      three independent faults. Verification must prove BOTH halves: that it
+#      boots with the symptoms content.mdx describes, and that applying
+#      solution/ makes every objective in tasks.yaml pass. Fix the three
+#      faults one at a time as well, and confirm each fix alone moves exactly
+#      the objectives solution/solution.mdx says it moves.
+#
+# Every node's `cmd` guards its own bind mount: Docker silently creates the
+# host side of a bind as an empty DIRECTORY when it cannot see the source
+# path, so without this a node boots on defaults, silently.
+# ===================================================================
+
+name: netplus-broken-name-resolution
+
+topology:
+  nodes:
+    # svc = the services host AND the router. dnsmasq does DHCP for the two
+    # client segments and DNS for lab.example. Forwarding is on.
+    svc:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/svc/boot.sh:/boot.sh
+        - configs/svc/dnsmasq.conf:/etc/dnsmasq.conf
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - on macOS this happens when the lab directory sits outside the
+        paths your Docker VM shares (usually only your home directory).
+        Move the lab under your home directory and redeploy.';
+        exit 1; fi; exec sh /boot.sh"
+
+    # h1 = design floor workstation. DHCP client.
+    h1:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/h1/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+    # h2 = warehouse office laptop. DHCP client.
+    h2:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/h2/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+    # srv = the named server. Static, and the subject of both the forward and
+    # the reverse lookups this lab grades.
+    srv:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/srv/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+    # mon = the monitoring box. Static, and the one that files ticket 3.
+    mon:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/mon/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+  links:
+    # Design floor   svc eth1 192.168.51.1 <----> h1 eth1   (DHCP)
+    - endpoints: ["svc:eth1", "h1:eth1"]
+    # Warehouse      svc eth2 192.168.52.1 <----> h2 eth1   (DHCP)
+    - endpoints: ["svc:eth2", "h2:eth1"]
+    # Server segment svc eth3 192.168.53.1 <----> srv eth1  (static .20)
+    - endpoints: ["svc:eth3", "srv:eth1"]
+    # NOC segment    svc eth4 192.168.54.1 <----> mon eth1  (static .30)
+    - endpoints: ["svc:eth4", "mon:eth1"]

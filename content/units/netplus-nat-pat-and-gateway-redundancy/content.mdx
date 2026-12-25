@@ -1,0 +1,114 @@
+# NAT, PAT, and Gateway Redundancy
+
+There are about 4.3 billion IPv4 addresses and far more than 4.3 billion devices. Almost none of those devices own a public address. They borrow one, thousands at a time, from a router at the edge of their network.
+
+That borrowing is **NAT**, network address translation, the most consequential rewriting that happens to your packets on the way out.
+
+## Private space stops at the edge
+
+The RFC 1918 ranges you met in `netplus-ipv4-addressing-and-subnetting` (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`) are yours to use freely, and every other network on earth is using them too. Because they are not unique, they are **not routable on the internet**. A provider router handed a packet sourced from `192.168.10.23` drops it, and even if it did, the reply would have nowhere to go: ten million networks claim that address.
+
+So a packet leaving a private network cannot keep the address it was born with. Something at the boundary rewrites the source, remembers what it did, and reverses the edit when the reply arrives. Everything below varies that one sentence.
+
+## Four names, one worked example
+
+Take an inside host `192.168.10.23` opening a session to a web server at `198.51.100.40`. Your edge router owns one public address, `203.0.113.7`.
+
+| Term | Value here | Read it as |
+|---|---|---|
+| Inside local | 192.168.10.23 | your host, as the inside sees it |
+| Inside global | 203.0.113.7 | your host, as the internet sees it |
+| Outside global | 198.51.100.40 | their host, as the internet sees it |
+| Outside local | 198.51.100.40 | their host, as your inside sees it |
+
+Two words, two questions. **Inside or outside** says whose host you are naming. **Local or global** says which side of the router you are standing on. Outside local and outside global match here because nothing translates the server's address; they diverge only when destinations get rewritten too. The pair you use daily is inside local and inside global, and most exam questions are asking which of the two a sentence means.
+
+## Static NAT
+
+One private address permanently mapped to one public address, both directions. `192.168.10.50` is always `203.0.113.50`, whether traffic starts inside or outside, and no table gets built because the entry never changes.
+
+Use it for something that must be reachable from outside on an address of its own: a mail server, a VPN concentrator, a web server with a DNS record pointing at it. It costs one public address per host, which is why you do not use it for the other 500 machines.
+
+## Dynamic NAT
+
+A **pool** of public addresses, handed out on demand, first come first served. The first inside host to send traffic gets the first free address and gives it back when the entry ages out. Still one public address per active inside host, but they rotate through whoever needs them.
+
+The interesting case is exhaustion. When the pool is empty the next host gets nothing: with no address to translate to, the router drops the packet and may return an ICMP unreachable. Not slow, not queued, simply failing until someone else's entry expires, which is why dynamic NAT is rare today.
+
+## PAT: many hosts, one address
+
+**PAT**, port address translation, called **NAT overload** on Cisco gear, is the one actually running your home network, your office, and most of the internet. Every inside host shares a single public address, and the router keeps the conversations apart by also rewriting the **source port**.
+
+<PacketExchange
+  eyebrow="One PAT translation, out and back"
+  actors={[
+    { id: "pc", label: "PC-A", sublabel: "192.168.10.23, inside" },
+    { id: "gw", label: "Edge router", sublabel: "203.0.113.7, outside" },
+    { id: "srv", label: "Web server", sublabel: "198.51.100.40:443" },
+  ]}
+  messages={[
+    { from: "pc", to: "gw", label: "SYN to 198.51.100.40:443", note: "source 192.168.10.23:51234, the inside local address" },
+    { from: "gw", to: "srv", label: "the same SYN, rewritten", note: "source becomes 203.0.113.7:61001, and the router records the pair", accent: "blade" },
+    { from: "srv", to: "gw", label: "SYN, ACK", note: "destination 203.0.113.7:61001, the only address it has ever seen", dashed: true },
+    { from: "gw", to: "pc", label: "SYN, ACK restored", note: "port 61001 matches one row, so destination becomes 192.168.10.23:51234", dashed: true, accent: "sakura" },
+  ]}
+  caption={<>The server never learns that PC-A exists. It answers the address that spoke to it, and the router undoes its own edit on the way back in.</>}
+/>
+
+The row that exchange created:
+
+| Inside local | Inside global | Outside global | Protocol |
+|---|---|---|---|
+| 192.168.10.23:51234 | 203.0.113.7:61001 | 198.51.100.40:443 | TCP |
+
+The reply carries destination `203.0.113.7:61001`, and that port matches exactly one row, so the router knows it belongs to `192.168.10.23:51234`. Port 61001 is the whole trick: the address is shared, the port is not. With roughly 64,000 ports per public address, one address carries thousands of simultaneous conversations.
+
+A row exists only because an inside host sent something first, so an unsolicited packet from outside matches no row and dies at the edge. That is why PAT feels like a firewall even though filtering is not its job.
+
+## Port forwarding: the deliberate hole
+
+If nothing unsolicited gets in, an inside web server is unreachable. **Port forwarding**, also called static PAT or destination NAT, is the fix: a permanent entry you configure sending traffic that arrives on `203.0.113.7:443` to `192.168.10.50:443`. Under PAT it is the only way an outside client reaches an inside server, and each outside port points at exactly one inside socket, which is why two inside web servers cannot both sit behind port 443.
+
+## CGNAT, and NAT happening twice
+
+Providers ran short of public addresses too, so many translate again on their own side. **Carrier-grade NAT** gives your router an address from the shared space `100.64.0.0/10` instead of a public one, then translates thousands of subscribers behind a handful of real public addresses.
+
+Your packet is now translated twice, once by your router and once by theirs, which is **double NAT**. You cannot make a port forward work, because the outside address is not yours and the carrier's table is not yours to edit, so hosting anything inbound is out. Protocols that hand out an address for someone to call back on, such as some VoIP, peer-to-peer, and older gaming traffic, degrade or fail. A `100.64.x.x` address on your WAN interface tells you all of this at a glance.
+
+## What NAT breaks
+
+**Anything that embeds an address in its payload.** NAT rewrites headers; it does not read your data. A protocol that announces "call me back at 192.168.10.23" inside its own messages ships the inside local address across the internet, where it means nothing. Active-mode FTP, SIP and H.323, and various peer-to-peer protocols do this. The workaround is an **ALG**, an application layer gateway that rewrites the payload too, and it is as fragile as it sounds.
+
+**Anything with no ports to rewrite.** PAT needs a port to make an entry unique, and the protocols that ride directly on IP from `netplus-ports-protocols-and-traffic-types` have none: ICMP (protocol 1), GRE (47), ESP (50), AH (51). Implementations cheat where they can, translating ICMP query identifiers or tracking one GRE tunnel, but AH is unfixable by design, because it authenticates the very header fields NAT rewrites. That is why IPsec uses **NAT-T**, wrapping ESP inside UDP 4500 so there is finally a port to translate.
+
+## One gateway address, two routers
+
+Different problem, same edge of the network. A host has exactly **one default gateway** address, from DHCP or typed by hand, and no mechanism for trying a second one. If that router dies, the host keeps sending to a gateway that stopped answering. It is not equipped to fail over.
+
+A **first-hop redundancy protocol** fixes that by putting a fiction in front of the real routers. Two routers share a **virtual IP** and a **virtual MAC**. Hosts point their default gateway at the virtual IP, and the ARP reply carries the virtual MAC. One router is **active** and forwards; the other is **standby** and listens. They exchange **hellos**, and when the standby stops hearing them it claims the virtual IP and virtual MAC, usually within seconds, and sends a gratuitous ARP so the switches relearn which port that MAC lives on.
+
+<ASTopology
+  eyebrow="Two routers, one gateway address"
+  nodes={[
+    { id: "pc", name: "PC-A", col: 0, row: 1, shape: "host", sublabel: "gateway 10.10.10.1" },
+    { id: "sw", name: "SW1", col: 1, row: 1, shape: "switch" },
+    { id: "r1", name: "R1", col: 2, row: 0, shape: "router", sublabel: "10.10.10.2, active" },
+    { id: "r2", name: "R2", col: 2, row: 2, shape: "router", sublabel: "10.10.10.3, standby" },
+  ]}
+  links={[
+    { from: "pc", to: "sw", style: "access", label: "sends to 10.10.10.1" },
+    { from: "sw", to: "r1", label: "forwarding" },
+    { from: "sw", to: "r2", label: "listening", faint: true },
+    { from: "r1", to: "r2", label: "hellos", faint: true },
+  ]}
+  legend="10.10.10.1 and its virtual MAC belong to whichever router is active."
+  caption={<>Neither router owns 10.10.10.1 permanently. R1 answers for it now; if R1 stops sending hellos, R2 answers for it instead, using the same virtual MAC.</>}
+/>
+
+The important part is what does not happen. The host's gateway address never changed. Its ARP entry never changed either, because the MAC it cached is the virtual one, and that moved with the role. No DHCP renewal, no reconfiguration, no user-visible event. From the host's point of view, a failover looks like a couple of dropped packets.
+
+Three names to know. **VRRP** is the open standard (RFC 5798) and works across vendors, with a master and one or more backups. **HSRP** is Cisco proprietary, same job, different vocabulary: active and standby. **GLBP** is Cisco too and adds load balancing, handing different hosts different virtual MACs for the same virtual IP so both routers forward instead of one sitting idle.
+
+## What's next
+
+`netplus-static-routing-and-default-route` puts you back at the routing table with your hands in it: three routers, four subnets, static routes hop by hop until end-to-end works, a default route at the edge, and a floating static that stays asleep until the primary dies.

@@ -1,0 +1,198 @@
+# Objectives + verification for netplus-troubleshooting-gauntlet (BROKEN mode).
+#
+# These objectives describe the FIXED END STATE. None of them names a fault,
+# points at a file, or says which device is misconfigured, so any correct fix
+# passes and reading this file gives nothing away. Hints nudge toward a METHOD
+# only, and in a broken lab they stay collapsed in the UI.
+#
+# The network being graded, once it is healthy:
+#   10.0.10.0/24   site LAN        h1 .11, h2 .12, gateway r1 .1, behind sw1
+#   10.0.12.0/24   transit         r1 .1, r2 .2
+#   10.0.20.0/24   server segment  srv .20, gateway r2 .1
+#   srv runs DNS for lab.example; www.lab.example resolves to 10.0.20.20.
+#   The site standard is plain 1500-byte Ethernet end to end. No tunnel, no
+#   encapsulation, no jumbo frames anywhere in this topology.
+#
+# Objective 4 is the one that catches a fault which is invisible to every test
+# that fits inside a single packet. Objective 5 reads a routing table directly
+# rather than probing, because a missing return route and a filtered path look
+# identical from the client end and the learner should be able to tell them
+# apart. Objective 7 is NEGATIVE.
+#
+# ============================ TO-CONFIRM ============================
+# NOTHING HERE HAS BEEN RUN. Every assertion is derived from documented tool
+# behaviour and schemas, not from a live deploy. Confirm:
+#   - PING FLAVOUR, and objective 4 depends on it entirely. `ping -M do` is an
+#     iputils feature; busybox's ping does not implement `-M`. Every host here
+#     installs `iputils`, but confirm that its ping wins in PATH on alpine:3.22
+#     and that a too-large probe fails rather than erroring in a way the
+#     wrapper reads as success. If the package is split on this release, add
+#     `iputils-ping` explicitly to each host's apk line.
+#   - PER-DEVICE MTU ON A VETH PAIR: that the two ends of a containerlab link
+#     hold independent MTUs, and that a frame larger than the receiving end's
+#     MTU is dropped on receive rather than delivered. Objective 4 rests on it.
+#   - `ip -j route show <prefix>` returning [] for an absent route and
+#     [{"gateway": "..."}] for a present one, so objective 5's path resolves.
+#   - `dig +short` printing a bare dotted quad, and printing NOTHING on
+#     failure. The wrapper substitutes the literal string "none" so jq always
+#     receives one line and a failure reads as a wrong value, not a broken
+#     check.
+#   - `ping` exit status as a reliable reachability signal (iputils ping is
+#     installed on every node).
+#   - jq present on every node running a check (installed in each boot.sh).
+#   - objective 7 samples ONE node; see the comment on it.
+#
+# Verification must prove BOTH halves of a broken lab: that it boots with the
+# symptoms content.mdx describes, and that applying solution/ makes every
+# objective here pass. Because this is a MULTI-FAULT lab it must additionally
+# fix the faults one at a time, from a clean deploy, in more than one order,
+# and confirm each fix alone moves exactly the observations that
+# solution/solution.mdx says it moves. Note that solution.mdx documents a
+# deliberate masking relationship: one fault hides the evidence for two others
+# until it is fixed. Confirm that too, rather than treating it as a bug in the
+# lab. A clean static review is PARTIAL, never PASS.
+# ===================================================================
+
+objectives:
+  - id: h2-is-on-the-network
+    description: "h2 reaches its default gateway at 10.0.10.1, so it is actually attached to the site LAN rather than merely configured for it."
+    display_command: "docker exec -it clab-netplus-troubleshooting-gauntlet-h2 ping -c 3 10.0.10.1"
+    check:
+      node: h2
+      command: >-
+        sh -c 'ping -c 3 -W 2 10.0.10.1 >/dev/null 2>&1 && echo reachable || echo unreachable' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "reachable"   # TO-CONFIRM on a real deploy.
+    hint: >
+      A host can hold a perfectly correct address, mask and default route and
+      still be attached to nothing. Before you read any configuration, ask the
+      interface what it thinks its physical situation is, and ask the same
+      question at both ends of the cable rather than only at the end you can
+      see. `ip link show` says more than `ip addr show` here.
+
+  - id: h1-reaches-the-server
+    description: "h1 reaches the server at 10.0.20.20, so the path across the transit link works in both directions."
+    display_command: "docker exec -it clab-netplus-troubleshooting-gauntlet-h1 ping -c 3 10.0.20.20"
+    check:
+      node: h1
+      command: >-
+        sh -c 'ping -c 3 -W 2 10.0.20.20 >/dev/null 2>&1 && echo reachable || echo unreachable' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "reachable"   # TO-CONFIRM on a real deploy.
+    hint: >
+      A ping is a round trip, and the two halves are routed independently by
+      every device along the way. When a probe leaves and nothing comes back,
+      resist the urge to keep testing from the client. Walk the path and ask
+      each device the one question that matters at its position: given this
+      destination, where would you send it? `ip route get` answers that
+      without dumping a whole table at you.
+
+  - id: h2-reaches-the-server
+    description: "h2 also reaches 10.0.20.20, so the fix that put it on the network did not depend on anything specific to h1."
+    display_command: "docker exec -it clab-netplus-troubleshooting-gauntlet-h2 ping -c 3 10.0.20.20"
+    check:
+      node: h2
+      command: >-
+        sh -c 'ping -c 3 -W 2 10.0.20.20 >/dev/null 2>&1 && echo reachable || echo unreachable' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "reachable"   # TO-CONFIRM on a real deploy.
+    hint: >
+      Two workstations built from the same template should behave the same
+      way. If one of them works and the other does not, the difference is not
+      in the template. Compare what is true of one and not the other, starting
+      one layer below where you are tempted to start.
+
+  - id: large-packets-cross-the-transit-link
+    description: "From h1, a 1472-byte payload with the don't-fragment bit set reaches 10.0.20.20, so the path carries a full-size frame end to end and not merely a small one."
+    display_command: "docker exec -it clab-netplus-troubleshooting-gauntlet-h1 ping -c 3 -M do -s 1472 10.0.20.20"
+    check:
+      node: h1
+      # 1472 bytes of payload + 8 ICMP + 20 IP = 1500, exactly one standard
+      # Ethernet frame. `-M do` sets DF so nothing is allowed to fragment its
+      # way around the problem. TO-CONFIRM that iputils ping wins in PATH.
+      command: >-
+        sh -c 'ping -c 3 -W 2 -M do -s 1472 10.0.20.20 >/dev/null 2>&1 && echo reachable || echo unreachable' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "reachable"   # TO-CONFIRM on a real deploy.
+    hint: >
+      This objective and the plain reachability one can disagree, and when they
+      do, that disagreement IS the diagnosis. A path that carries small packets
+      and drops large ones is not congested and not down: something along it
+      accepts less than the sender is allowed to send. Find the narrowest point
+      by testing the same probe hop by hop and watching where it stops. Compare
+      what each interface on the path says it will accept against what the
+      site's documented standard says it should.
+
+  - id: return-path-exists
+    description: "The server-side router holds a route back to the site LAN via the transit link, so replies have a way home rather than being dropped where they are generated."
+    display_command: "docker exec -it clab-netplus-troubleshooting-gauntlet-r2 ip route show 10.0.10.0/24"
+    check:
+      node: r2
+      # Native JSON, no wrapper needed. An absent route yields [], so $[0]
+      # does not resolve and the check fails, which is the intended behaviour.
+      # TO-CONFIRM the shape of `ip -j route show <prefix>`.
+      command: "ip -j route show 10.0.10.0/24"
+      parse: json
+      assert:
+        path: "$[0].gateway"
+        equals: "10.0.12.1"   # TO-CONFIRM on a real deploy.
+    hint: >
+      Forwarding and returning are two independent lookups on every hop. A
+      device can receive your traffic perfectly, generate a perfectly good
+      reply, and then discover it has nowhere to send it. Read the routing
+      table on the far side of the path and compare every prefix in it against
+      the addressing table in the lab, character by character. A route that is
+      present, plausible and off by one digit is the hardest kind to see.
+
+  - id: names-resolve
+    description: "From h1, www.lab.example resolves to 10.0.20.20 using the resolver the workstation is configured with."
+    display_command: "docker exec -it clab-netplus-troubleshooting-gauntlet-h1 dig +short www.lab.example"
+    check:
+      node: h1
+      # No @server: this deliberately uses whatever /etc/resolv.conf says, so
+      # it grades the client's configuration and the server's data together.
+      command: >-
+        sh -c 'a=$(dig +short +time=3 +tries=1 www.lab.example 2>/dev/null | head -n 1); echo "${a:-none}"' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "10.0.20.20"   # TO-CONFIRM against real `dig +short` output.
+    hint: >
+      Separate the two halves before theorising about either. Ask the question
+      of a server you name explicitly, then ask it the way the workstation
+      normally would. If the explicit question works and the normal one does
+      not, nothing is wrong with the name service at all and you are looking
+      at the client. If neither works, ask whether anything is listening where
+      the client has been told to ask.
+
+  - id: no-management-leak
+    description: "NEGATIVE: no node is reaching anything through containerlab's management interface, so every result above was produced by the network under test."
+    display_command: "for n in h1 h2 sw1 r1 r2 srv; do echo \"== $n\"; docker exec -it clab-netplus-troubleshooting-gauntlet-$n ip route show default; done"
+    check:
+      node: r1
+      # Samples ONE node because the check schema is single-node. r1 is the
+      # sample because it is the node a learner is most likely to add a
+      # default route to while chasing the routing fault. The display_command
+      # sweeps all six, and content.mdx tells the learner to check them all.
+      command: >-
+        sh -c 'ip route show default 2>/dev/null | grep -q "dev eth0" && echo present || echo absent' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "absent"   # TO-CONFIRM on a real deploy.
+    hint: >
+      Every node in this lab is attached to two networks: the one in the
+      diagram and the one the lab runner built to manage the containers. If
+      traffic finds its way out through the second one, the first one can be
+      thoroughly broken while your tests come back green. This objective
+      passes at deploy time. Your job is to still be able to say that at the
+      end, which means fixing routing by correcting what is wrong rather than
+      by adding a default route that papers over it.

@@ -1,0 +1,91 @@
+# The OSI Model and Encapsulation
+
+Nobody has ever plugged a cable into the Presentation layer. The OSI model is not a product, it is not code, and no frame on any wire has ever carried a field that says "this is layer 5". It is a shared vocabulary for a machine that is otherwise far too complicated to talk about.
+
+That vocabulary is worth more than it sounds. When a colleague says "this smells like a layer 1 problem", an entire branch of the search space closes in four words. When a monitoring tool reports "layer 2 is up, layer 3 is down", you already know the cable is fine and the addressing is not. Network+ leans on the model constantly, and so does every engineer you will ever work with.
+
+Seven layers, top to bottom.
+
+<LayerStack
+  eyebrow="The seven layers"
+  layers={[
+    { n: 7, name: "Application", pdu: "Data", examples: ["HTTP", "DNS", "SMTP"], device: "Host" },
+    { n: 6, name: "Presentation", pdu: "Data", examples: ["TLS", "JPEG", "ASCII"], device: "Host" },
+    { n: 5, name: "Session", pdu: "Data", examples: ["setup", "teardown"], device: "Host" },
+    { n: 4, name: "Transport", pdu: "Segment / Datagram", examples: ["TCP", "UDP"], device: "L4 firewall" },
+    { n: 3, name: "Network", pdu: "Packet", examples: ["IP", "ICMP"], device: "Router" },
+    { n: 2, name: "Data Link", pdu: "Frame", examples: ["Ethernet", "802.1Q", "ARP"], device: "Switch" },
+    { n: 1, name: "Physical", pdu: "Bit", examples: ["copper", "fiber", "radio"], device: "Cable, hub, NIC" },
+  ]}
+  showTcpIp={true}
+  arrow="down"
+  caption={<>Seven layers, their PDU names, and the device that makes its decisions there. The right column maps them onto the four-layer TCP/IP model that the software you actually run was built against.</>}
+/>
+
+## What lives where
+
+**Layers 7, 6, and 5** are the part your application cares about. Layer 7 is the protocol that carries the meaning: HTTP asking for a page, DNS asking for a name, SMTP handing over mail. Layer 6 is about representation, so character encoding, image formats, and encryption, which is where TLS is usually drawn. Layer 5 is the conversation itself, the setting up and tearing down of a dialogue. In practice one library does all three at once, which is why the four-layer model collapses them into a single Application layer and nobody misses the distinction.
+
+**Layer 4** is where a single host's many conversations get told apart, using port numbers, and where you choose whether delivery is guaranteed. TCP numbers every byte, acknowledges what arrives, and retransmits what does not. UDP just sends. Its PDU is a segment for TCP and a datagram for UDP.
+
+**Layer 3** is the layer that crosses networks. An IP address is hierarchical and routable: it says which network you are on, not just who you are, so a router anywhere on earth can make a forwarding decision about it. This is also where TTL lives, the hop counter that keeps a routing mistake from becoming an infinite loop.
+
+**Layer 2** is the layer that does not cross networks. A MAC address is flat and burned into the adapter, and it is only meaningful inside one broadcast domain. Layer 2 gets a frame from one interface to another interface on the same segment, and hands it up. ARP sits right on the boundary, translating the layer 3 address you want into the layer 2 address you need to actually send.
+
+**Layer 1** is bits: voltage, light, and radio, plus the connectors and pinouts that carry them. It is unglamorous and it is where a shocking share of real outages live.
+
+## PDU names
+
+A protocol data unit is "the thing this layer sends", and the exam expects the names cold. Data at layers 7 through 5, a segment at layer 4 (or a datagram for UDP), a packet at layer 3, a frame at layer 2, and bits at layer 1.
+
+The names are not pedantry. They tell you what the speaker has already ruled out. "I see the frames arriving but no packets" means the wire and the switching are doing their job and something above them is dropping the contents.
+
+## Which device works at which layer
+
+A device belongs to the highest layer it makes decisions at.
+
+| Device | Layer | The decision it makes |
+|---|---|---|
+| Cable, transceiver, hub | 1 | Move bits, repeat them to everyone |
+| Switch, bridge, NIC | 2 | Forward a frame toward one MAC address |
+| Router, layer 3 switch | 3 | Forward a packet toward one IP network |
+| Stateless firewall, basic load balancer | 4 | Permit or deny by port and protocol |
+| Proxy, next-gen firewall, WAF | 7 | Decide based on the content of the request |
+
+A switch that can also route is called a layer 3 switch precisely because it has been promoted a rung. A hub repeats bits to every port because it has no idea what a MAC address is.
+
+## Encapsulation: wrapping on the way out
+
+Now the part the model exists to explain. When you ask for a web page, nothing travels down the stack. Instead, each layer takes what it was handed, treats it as opaque payload, and wraps it in a header of its own.
+
+<LayerStack
+  eyebrow="One HTTPS request, as it sits on the wire"
+  frame={[
+    { label: "Ethernet header", sublabel: "dst MAC, src MAC, type", width: 2 },
+    { label: "IP header", sublabel: "src IP, dst IP, TTL, proto 6", width: 2 },
+    { label: "TCP header", sublabel: "src port, dst port 443, seq", width: 2 },
+    { label: "Application data", sublabel: "GET /index.html", width: 4, highlight: true },
+    { label: "FCS", sublabel: "frame check sequence", width: 1, muted: true },
+  ]}
+  caption={<>Encapsulation is nesting, not translation. Your request is the innermost payload; every layer below added a header in front of it, and layer 2 added a trailer behind it.</>}
+/>
+
+Read that left to right and you are reading the stack bottom-up, which is exactly the order a capture shows you. The first thing on the wire is the Ethernet header, because the first question that has to be answered is "which interface on this segment gets this frame".
+
+Two details to hold on to. First, each header contains a pointer to what comes next: Ethernet's type field says "IPv4 next", IP's protocol field says "TCP next" (protocol 6), and TCP's destination port says "HTTPS next" (443). That chain is how a receiver knows how to parse anything at all, and it is how a capture tool labels your packets. Second, the trailer at the end is the frame check sequence, a checksum that lets the receiving NIC throw away a frame that got corrupted in transit.
+
+## Decapsulation: unwrapping on the way in
+
+The receiver runs the whole thing in reverse. The NIC validates the FCS and strips the Ethernet header, confirms the destination IP is its own and strips the IP header, hands the segment to the process listening on port 443, and finally the application sees the same bytes you sent. Each layer removes its own header and only its own header.
+
+The pair matters because it explains a class of faults that otherwise look like magic. A router rewrites layer 2 at every hop, because MAC addresses are only good for one segment, while layer 3 addresses survive end to end. So a packet that crosses four routers gets four completely different Ethernet headers and keeps the same IP header the whole way, minus one from TTL each time.
+
+## The model as a search strategy
+
+The real payoff is in troubleshooting. Because the layers are stacked, you can cut the problem in half instead of guessing. Work **bottom-up** when you suspect the physical world: is the link up, is there an address, is there a route, does the name resolve, does the application answer. Work **top-down** when a user reports that one application is broken while everything else is fine. Or **divide and conquer**: start in the middle at layer 3, ping the gateway, and let the answer tell you which direction to go.
+
+Every broken lab in this path is that method, applied with real commands, on a real network that is really failing.
+
+## What's next
+
+You have the map. Next you get the landmarks that the exam asks about all day: the port numbers, the protocols that use them, the IP protocol numbers, and the four ways a packet can be addressed, in `netplus-ports-protocols-and-traffic-types`.

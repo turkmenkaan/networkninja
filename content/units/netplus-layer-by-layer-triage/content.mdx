@@ -1,0 +1,131 @@
+# Layer-by-Layer Triage
+
+Here is your first ticket.
+
+> **From:** Priya, Engineering
+> **Subject:** my machine can't get to anything
+>
+> Since this morning my workstation cannot load the internal wiki, cannot ping the file server, and cannot reach anything at all as far as I can tell. Nobody else on my floor is complaining. It worked yesterday. I have not changed anything.
+
+That is all you get. No steps, no hints, and nothing in this page will tell you what is wrong, because finding out is the entire exercise. Priya's workstation is `h2`. What you know: `h1` and `h3` are fine, and `h2` is not.
+
+This is the first break-fix lab in the path and it has exactly **one fault**. That is deliberate. The point here is not the fault, it is the *method*: climb the ladder from the bottom, stop the moment something looks wrong, fix it, then prove the user's original complaint is actually gone.
+
+## Topology
+
+<ASTopology
+  nodeShape="router"
+  eyebrow="Lab topology"
+  nodes={[
+    { id: "h1", name: "h1", sublabel: ["Sales, healthy", "eth1 10.0.10.11/24"], col: 0, row: 0 },
+    { id: "r1", name: "r1", sublabel: ["router + DNS", "eth1 .1 / eth2 .1 / eth3 .1"], col: 1, row: 0 },
+    { id: "h2", name: "h2", sublabel: ["Engineering, REPORTED", "eth1 10.0.20.11/24"], col: 2, row: 0 },
+    { id: "h3", name: "h3", sublabel: ["Ops, httpd :80", "eth1 10.0.30.11/24"], col: 1, row: 1 },
+  ]}
+  links={[
+    { from: "h1", to: "r1" },
+    { from: "r1", to: "h2" },
+    { from: "r1", to: "h3" },
+  ]}
+  legend="Sales 10.0.10.0/24, Engineering 10.0.20.0/24, Ops 10.0.30.0/24, gateway .1 on each"
+  caption={<>The same network you toured in <code>netplus-toolbox-tour</code>, with the same addressing. <strong>h2</strong> is the host in the ticket. Everything else is reported healthy, which is a claim you should verify rather than trust.</>}
+/>
+
+This is how the network is *documented*. Documentation and reality are not the same thing, and the gap between them is usually where the fault is hiding.
+
+## Deploy the lab
+
+Download the lab and unzip it. From inside the unzipped folder:
+
+```bash
+containerlab deploy -t topology.clab.yml
+```
+
+Each node installs its tools from the Alpine package repositories on first boot, so give it half a minute before you begin. Then get a shell wherever you want to work from:
+
+```bash
+docker exec -it clab-netplus-layer-by-layer-triage-h2 sh
+```
+
+You have full access to every node, including `r1`. Nothing is off limits and nothing is hidden from you.
+
+## The method, not the answer
+
+You already know the seven steps and the three directions. Here is the ladder, which is what bottom-up looks like in practice on a Linux host. Each rung depends on every rung below it, so the lowest thing that looks wrong is the only thing worth fixing first.
+
+| Rung | The question | The command |
+|---|---|---|
+| 1 and 2 | Does the interface exist and is it carrying? | `ip -brief link show` |
+| 3 | Does it have the right address and the right prefix? | `ip -brief addr show` |
+| 3 | Does it know how to leave its own subnet? | `ip route show` |
+| 3 | Can it reach its own gateway? | `ping -c 3 <gateway>` |
+| 2 and 3 | Did it learn the gateway's MAC? | `ip neigh show` |
+| 3 | Where does the path stop? | `traceroute <target>` |
+| 7 | Does the name resolve? | `dig @10.0.10.1 <name>` |
+| 4 to 7 | Is the far service even listening? | `ss -ltn` on the server |
+
+Three habits that will do most of the work for you.
+
+**Compare against a known-good host.** You have two healthy machines built from the same template. Run the same command on `h1` and on `h2` and read the two outputs side by side. Two boxes that should look identical, that do not, hand you the answer.
+
+**Read the logs.** These nodes run a boot script, and anything that failed during boot said so. `docker logs clab-netplus-layer-by-layer-triage-h2` costs you one command and is frequently the whole investigation.
+
+**Stop climbing when you find it.** If a low rung is broken, everything above it will also look broken, and chasing those is wasted time. Fix the lowest fault, then re-test from the bottom.
+
+## Your job
+
+Get `h2` to the state the documentation describes, without breaking anything else:
+
+- `h2` keeps its documented address, `10.0.20.11/24`, on the Engineering segment.
+- `h2` reaches its gateway `10.0.20.1`, and reaches `h1` and `h3` through `r1`.
+- `h2` can load the web page on `h3` (`http://10.0.30.11/`), which is Priya's actual complaint.
+- `h1` and `h3` are still healthy when you are done.
+- `h2` still has no default route out of the management interface `eth0`, and still cannot reach address space that is not part of this lab. A fix that widens the network is not a fix.
+
+You can work in two ways, and both are worth knowing. **Live**, with `docker exec` and `ip` commands, which is fast but disappears on redeploy. Or **durably**, by editing the boot script for the node under `configs/` and running `containerlab destroy` then `containerlab deploy` again, which is how the change would actually be made permanent in the real world.
+
+## Verify
+
+✅ **Objective 1:** `h2` carries exactly one IPv4 address on eth1, `10.0.20.11/24`.
+
+✅ **Objective 2:** `h2`'s default route is via `10.0.20.1` out of eth1.
+
+✅ **Objective 3:** `h2` reaches its gateway `10.0.20.1`.
+
+✅ **Objective 4:** `h2` reaches `h1` at `10.0.10.11` through `r1`.
+
+✅ **Objective 5:** `h2` gets HTTP 200 from `h3` at `http://10.0.30.11/`.
+
+✅ **Objective 6 (negative):** `h2` has no default route out of `eth0`.
+
+✅ **Objective 7 (negative):** `10.0.99.1`, which is not part of this lab, stays unreachable from `h2`.
+
+✅ **Objective 8:** `h1` still reaches `h3`, so the hosts that were fine are still fine.
+
+Then do the step everybody skips: write down what the symptom was, what the root cause was, what you changed, and how you proved it fixed. One paragraph. That is step 7 of the method, and it is the difference between fixing this once and fixing it every month.
+
+## If you get stuck
+
+Not hints about the fault, just ways to get unstuck:
+
+- **Re-read the ladder table and go in order.** The temptation is to jump to the interesting layers. The boring ones are guilty far more often.
+- **Run every command on a working host too.** A difference you can see beats a theory you cannot test.
+- **Check `docker logs` for the node.** Boot-time failures are recorded there.
+- **If nothing at all works on any node,** that is a lab problem, not the puzzle. A `FATAL: ... is not a regular file` message in the logs means a bind mount never landed: Docker silently creates a missing bind source as an empty directory, which on macOS happens when the lab sits outside the folders your Docker VM shares, usually only your home directory. Move the lab under your home directory and redeploy.
+- **The answer key is in `solution/solution.mdx`.** Read it after you have found the fault, or after you have genuinely run out of ideas. It walks symptom, evidence, root cause, and fix, which is worth reading even if you got there yourself.
+
+## Tear down
+
+```bash
+containerlab destroy -t topology.clab.yml
+```
+
+## What you learned
+
+- **A ticket is a symptom, not a diagnosis.** "Cannot reach anything" describes the user's experience and says nothing about which layer failed.
+- **Bottom-up is the right default when you know nothing.** The cheapest checks are at the bottom, and they are guilty most often.
+- **A known-good neighbour is the most powerful diagnostic tool you have.** Same command, two hosts, read the difference.
+- **A broken low rung makes every rung above it look broken.** Fix the lowest fault first and re-test, rather than collecting five symptoms of one cause.
+- **Verification means the user's original task works**, not that your ping succeeded, and not at the cost of breaking someone else.
+
+**Next:** on to Module 2 and the most testable skill on the exam. `netplus-ipv4-addressing-and-subnetting` gets you fluent in the binary and the masks, then you build a real addressing plan and watch what happens when one is wrong.

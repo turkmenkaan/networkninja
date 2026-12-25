@@ -1,0 +1,341 @@
+# Solution: Broken Firewall Policy
+
+> Work the problem first. The value here is in the symptom-to-cause mapping, not in the three lines of fix.
+
+## The faults
+
+Three independent faults, all in one chain, all in `configs/fw/boot.sh`.
+
+| # | What was wrong | Symptom it caused |
+|---|---|---|
+| 1 | A broad `ip saddr 192.168.20.0/24 drop` sits above every rule that describes what the app tier may do. Both of those permits are dead. | `app` reaches nothing it initiates: not the database, not the file server. The headline ticket. |
+| 2 | The web-to-app permit names `tcp dport 8000`. `app` listens on 8080. | `web` cannot reach `app`, while the public site on `web` itself is perfectly healthy. |
+| 3 | No rule denies guest into the data tier, and a broad `tcp dport 80 accept` further down matches first. | A guest laptop opens the internal file server on port 80. The security finding. |
+
+Corrected file: `solution/fw/boot.sh`. All five host boot scripts under `configs/` are correct and untouched: every address, mask and default route in this lab matches the documentation, and `fw` forwards. The entire repair is one deleted rule, one changed port number, and one inserted deny.
+
+### The faults are independently discoverable
+
+None of them masks another, and none of their evidence depends on another being fixed first. Fix them in any order and each fix moves its own objectives and no others.
+
+| Fault | Symptom | Objective that catches it | Also moves |
+|---|---|---|---|
+| 1. Broad deny shadows the app tier's permits | `app` times out to the database | **2**, `app-reaches-db` | **6**, `stateful-return-still-works` |
+| 2. Web-to-app permit on the wrong port | `web` times out to `app`, public site fine | **1**, `web-reaches-app` | nothing |
+| 3. Missing segmentation deny for guest | Guest laptop opens the file server | **4**, `guest-cannot-reach-files` | nothing |
+
+Written out as states, from a clean deploy:
+
+| State | Obj 1 web-app | Obj 2 app-db | Obj 3 web-db (neg) | Obj 4 guest-files (neg) | Obj 5 guest-db (neg) | Obj 6 app-files |
+|---|---|---|---|---|---|---|
+| All three faults present | fail | fail | pass | fail | pass | fail |
+| Fault 1 fixed only | fail | **pass** | pass | fail | pass | **pass** |
+| Fault 2 fixed only | **pass** | fail | pass | fail | pass | fail |
+| Fault 3 fixed only | fail | fail | pass | **pass** | pass | fail |
+| All three fixed | pass | pass | pass | pass | pass | pass |
+
+That table is what verification checks: fix each fault alone from a clean deploy and confirm exactly the bolded cells move, and nothing else does.
+
+Two things in it are worth naming. **Objectives 3 and 5 are green from the first second**, which is the guardrail: they are not achievements, they are the two cells that a lazy repair destroys. And **fault 1 moves two objectives**, which is not a discoverability problem but a clue: a deny that breaks everything a segment initiates, in every direction, at every port, is telling you it matches on the source and nothing else.
+
+There is also a trap in the initial state worth naming. Tickets 1 and 2 both fail, so does the app tier's fetch from the file server, and the tempting theory is "the firewall is broken" or "the app tier is off the network". It is not. The app tier can be pinged, is correctly addressed, routes correctly, and its own listener answers locally. Only traffic it *initiates through the firewall* dies, and only because of one rule.
+
+---
+
+## Fault 1: a broad deny shadowing two permits
+
+### Symptom
+
+The application owner's ticket, and the headline. `app` times out reaching the database. It also times out reaching the file server, which nobody reported because nobody noticed. Meanwhile `app` answers requests perfectly well when something manages to reach it, which is the detail that makes this confusing: the tier looks alive from the outside and dead from the inside.
+
+### Evidence
+
+Confirm the shape first, because the shape is most of the diagnosis. Probe two unrelated destinations from `app`:
+
+```bash
+export L=clab-netplus-broken-firewall-policy
+docker exec -it $L-app curl -sS -m 5 http://192.168.30.11:5432/
+docker exec -it $L-app curl -s -m 5 http://192.168.40.11/
+```
+
+Both fail. Two different destinations, two different ports, two different segments, one source. That pattern is not about a destination or a service, it is about the source address, and it points at a rule that matches on `saddr` and nothing else.
+
+Eliminate the boring explanations quickly so you can stop thinking about them:
+
+```bash
+docker exec -it $L-app ip -brief addr show eth1
+docker exec -it $L-app ip route show
+docker exec -it $L-db ss -ltn
+```
+
+The address matches the documentation, the default route points at `192.168.20.1`, and the database is listening. Nothing on either host is at fault.
+
+Now read the chain, with handles, in the order the kernel reads it:
+
+```bash
+docker exec -it $L-fw nft list ruleset -a
+```
+
+```
+table ip filter {
+  chain forward { # handle 1
+    type filter hook forward priority filter; policy drop;
+    ct state established,related accept # handle 2
+    ip saddr 192.168.20.0/24 drop # handle 3
+    ip saddr 192.168.10.0/24 ip daddr 192.168.20.0/24 tcp dport 8000 accept # handle 4
+    ip saddr 192.168.20.0/24 ip daddr 192.168.30.0/24 tcp dport 5432 accept # handle 5
+    ip saddr 192.168.20.0/24 ip daddr 192.168.40.0/24 tcp dport 80 accept # handle 6
+    tcp dport 80 accept # handle 7
+  }
+}
+```
+
+There it is, and it takes reading in order to see it. **Handle 5 is the rule the application owner is asking about, it is correct in every detail, and it can never run.** Handle 3 drops every packet sourced from the app tier, and handle 3 comes first. So do handles 5 and 6 both sit below a rule that already decided their fate, which is why the database and the file server fail together.
+
+Handle 3's comment in `configs/fw/boot.sh` says it was added during an incident review, which is exactly how these arrive: a containment rule written in a hurry at the top of the chain, correct on the night, never removed, and now quietly deleting two rules from a distance.
+
+Confirm it with a counter rather than by reasoning, because a rule you believe is matching and a rule that is matching are different claims:
+
+```bash
+docker exec -it $L-fw nft replace rule ip filter forward handle 3 ip saddr 192.168.20.0/24 counter drop
+docker exec -it $L-app curl -sS -m 5 http://192.168.30.11:5432/
+docker exec -it $L-fw nft list ruleset -a
+```
+
+The counter on handle 3 climbs while the probe fails. That is the drop, caught in the act, and it is the difference between a theory and a finding.
+
+`tcpdump` says the same thing from the other side. Watch the firewall's app-tier interface and its database interface at the same time while the probe runs: the SYN arrives on `eth2` and nothing ever leaves `eth3`. The packet was not lost in transit, it was judged.
+
+### Root cause
+
+`configs/fw/boot.sh`:
+
+```
+# App tier containment, added during the March incident review.
+ip saddr 192.168.20.0/24 drop
+```
+
+Placed above the two permits that describe what the app tier is allowed to do. nftables evaluates a chain top to bottom and the first terminal verdict wins, so those permits are unreachable code.
+
+### Fix
+
+Delete it. The chain policy is already `drop`, so the app tier is still denied everything the policy does not explicitly name: the rule was not adding security, it was subtracting two rules.
+
+```bash
+docker exec -it $L-fw nft delete rule ip filter forward handle 3
+```
+
+Moving it below the permits instead would also work, and would also pass every objective, because down there it does nothing that the chain policy was not already doing. That is precisely the argument for deleting it. A rule that duplicates the default deny earns nothing and costs you the next hour of somebody's life when it drifts back up the chain during an edit.
+
+Durably, remove that rule from `configs/fw/boot.sh` to match `solution/fw/boot.sh` and redeploy.
+
+### Verify
+
+```bash
+docker exec -it $L-app curl -sS -m 5 http://192.168.30.11:5432/
+docker exec -it $L-app curl -s -m 5 http://192.168.40.11/
+```
+
+Both work now. `web` still cannot reach `app`, which is fault 2 and a separate problem, and `guest` still reaches the file server, which is fault 3 and a separate problem again.
+
+---
+
+## Fault 2: a permit on the wrong port
+
+### Symptom
+
+The second half of ticket 1, reported as an afterthought and assumed to be the same cause. `web` cannot reach `app` on 8080. The public site on `web` itself serves perfectly, so the front end is up and the tier behind it is unreachable.
+
+Note that this survives the fix for fault 1 completely untouched, which is the evidence that it was never the same problem.
+
+### Evidence
+
+Probe the flow and then, separately, the destination:
+
+```bash
+docker exec -it $L-web curl -sS -m 5 http://192.168.20.11:8080/
+docker exec -it $L-app ss -ltn
+```
+
+```
+State   Recv-Q  Send-Q   Local Address:Port    Peer Address:Port
+LISTEN  0       9              0.0.0.0:8080         0.0.0.0:*
+```
+
+`app` listens on 8080. Now read what the policy permits, which you already have on screen from the last section:
+
+```
+ip saddr 192.168.10.0/24 ip daddr 192.168.20.0/24 tcp dport 8000 accept # handle 4
+```
+
+Put the two numbers next to each other. The rule permits 8000. The server listens on 8080. Every other field in that rule is right, which is exactly why it survived review: source prefix right, destination prefix right, protocol right, action right, comment right. One digit.
+
+A counter is the tidiest confirmation here, because this rule's problem is that it never matches anything at all:
+
+```bash
+docker exec -it $L-fw nft replace rule ip filter forward handle 4 \
+  ip saddr 192.168.10.0/24 ip daddr 192.168.20.0/24 tcp dport 8000 counter accept
+docker exec -it $L-web curl -sS -m 5 http://192.168.20.11:8080/
+docker exec -it $L-fw nft list ruleset -a
+```
+
+The counter stays at zero. A rule at zero packets during the exact flow it was written for is not a subtle signal.
+
+### Root cause
+
+`configs/fw/boot.sh` permits the wrong port:
+
+```
+# Web tier to the application server.
+ip saddr 192.168.10.0/24 ip daddr 192.168.20.0/24 tcp dport 8000 accept
+```
+
+The comment states the intent correctly. The rule implements a different one. A permit for a port nothing listens on behaves identically to no permit at all, and it looks identical to a working one on the page, which is what makes port mismatches such reliable time sinks.
+
+### Fix
+
+```bash
+docker exec -it $L-fw nft replace rule ip filter forward handle 4 \
+  ip saddr 192.168.10.0/24 ip daddr 192.168.20.0/24 tcp dport 8080 accept
+```
+
+Durably, correct the port in `configs/fw/boot.sh` to match `solution/fw/boot.sh` and redeploy.
+
+### Verify
+
+```bash
+docker exec -it $L-web curl -sS -m 5 http://192.168.20.11:8080/
+docker exec -it $L-web curl -sS -m 5 http://192.168.30.11:5432/
+```
+
+The first must now succeed. **The second must still fail**, and it is not optional: `web` reaching the database directly is exactly what the three-tier split exists to prevent, and a permit widened one field too far while fixing this is the easiest way to lose it without noticing.
+
+---
+
+## Fault 3: a missing segmentation deny
+
+### Symptom
+
+The security reviewer's ticket. A laptop on the guest wifi opens the internal file server on port 80 and reads a page off it.
+
+### Evidence
+
+Reproduce the finding, then probe its neighbour, because the pair is what tells you what kind of fault this is:
+
+```bash
+docker exec -it $L-guest curl -s -m 5 http://192.168.40.11/
+docker exec -it $L-guest curl -sS -m 5 http://192.168.30.11:5432/
+```
+
+```
+files: the document store on 192.168.40.11
+```
+
+and the second probe fails. One box in the data tier is open to guest and the other is not, and the difference between them is not which tier they are in. It is that one of them serves port 80.
+
+That is the shape of the whole fault. Nothing is permitting *guest to the file server*. Something is permitting *port 80*, and the file server happens to be behind it. Go and find the rule that is answering a question it was never asked:
+
+```
+tcp dport 80 accept # handle 7
+```
+
+No source. No destination. Its comment in `configs/fw/boot.sh` says it exists so every segment can reach the public site on the web tier, and that intent is correct policy. The implementation is a rule that permits port 80 to anywhere in the lab, from anywhere in the lab, and the data tier has a web server in it.
+
+Now look for the rule that should have stopped this and notice its absence. Read the chain again with the question "what in here denies anything?" and the answer is: handle 3, which is about the app tier, and the chain policy. There is no deny for the guest network anywhere. The policy has a segmentation boundary in its table and the ruleset has no rule expressing it.
+
+Confirm the direction of travel on the firewall itself while the probe runs:
+
+```bash
+docker exec -it $L-fw tcpdump -n -i eth5 host 192.168.40.11
+```
+
+The guest laptop's SYN arrives, is forwarded, and is answered. Nothing is broken, which is the uncomfortable part: the firewall is doing exactly what it was told.
+
+### Root cause
+
+Two halves of one fault, and they only cause harm together.
+
+**No rule denies the guest segment access to the data tier.** Under an implicit deny that would be harmless, because nothing would permit it either. But **the broad `tcp dport 80 accept` at handle 7 matches first**, and an accept-only policy sitting under a default deny has no way to express "everyone except these people". The exception has to be written, and it has to be written above the rule it is an exception to.
+
+### Fix
+
+Insert the segmentation deny above the site-wide HTTP accept:
+
+```bash
+docker exec -it $L-fw nft insert rule ip filter forward position 7 \
+  ip saddr 192.168.50.0/24 ip daddr { 192.168.30.0/24, 192.168.40.0/24 } drop
+```
+
+`nft insert ... position <handle>` puts the new rule immediately *before* the rule with that handle, which is the placement that matters. Added with `nft add` instead, it would land at the bottom of the chain, below the accept, and change nothing at all. That is fault 1 all over again with the roles reversed, and it is worth doing once on purpose to watch it fail.
+
+Then narrow the over-broad rule to the destination its comment always claimed:
+
+```bash
+docker exec -it $L-fw nft replace rule ip filter forward handle 7 \
+  ip daddr 192.168.10.0/24 tcp dport 80 accept
+```
+
+**Either change alone passes every objective.** Doing both is the version to ship, and the reason is the ticket you are currently holding: the deny states the boundary explicitly, so the segmentation survives the next person who widens the HTTP rule for a good reason, and the narrowed accept means the deny is not the only thing standing between a visitor and the data tier.
+
+Durably, make both changes in `configs/fw/boot.sh` to match `solution/fw/boot.sh` and redeploy.
+
+### Verify
+
+```bash
+docker exec -it $L-guest curl -sS -m 5 http://192.168.40.11:80/
+docker exec -it $L-guest curl -sS -m 5 http://192.168.30.11:5432/
+docker exec -it $L-guest curl -s -m 5 http://192.168.10.11/
+docker exec -it $L-app curl -s -m 5 http://192.168.40.11/
+```
+
+The first two must fail. The third must still succeed, because guests reaching the public site is the policy, and a blanket drop on the guest segment would pass every graded objective while quietly removing the reason the guest network exists. The fourth must still succeed too: the app tier's own access to the file server runs through port 80 and it is easy to cut while narrowing a port-80 rule.
+
+---
+
+## Why the negative objectives are there
+
+Every one of these faults has a tempting wrong fix that makes its symptom disappear.
+
+Fault 1 could be "fixed" by adding `ip saddr 192.168.20.0/24 accept` at the top, which would let the app tier reach the entire network including the guest segment. Fault 2 could be "fixed" by permitting the web tier to the app tier on every port, or to the data tier as well while you are in there. Fault 3 could be "fixed" by deleting the site-wide HTTP rule, which closes the finding and takes the public site off the guest wifi with it.
+
+The common thread is that all three of those close their ticket. Two of them create a worse network than the one that was reported, and the third silently breaks a service nobody is watching.
+
+So three objectives guard the shape of the design rather than its reachability. `web` must not reach `db`. `guest` must not reach `files`. `guest` must not reach `db`. Two of them are green before you start and stay green only if the repair is a policy rather than a patch.
+
+## A gap worth knowing about
+
+**The policy line "every segment may reach the public site on `web`:80" is not graded by any of the six objectives.** A learner who fixes fault 3 with a blanket `ip saddr 192.168.50.0/24 drop` at the top of the chain passes all six and has taken the public site away from the guest network, which is the one thing the guest network is for.
+
+`content.mdx` therefore lists it in "Your job" as a check to run by hand, and this page checks it in fault 3's verify block. If a seventh objective is ever added to `tasks.yaml`, that is the one: from `guest`, `curl` of `http://192.168.10.11/` returns the web tier's page. It is written down here rather than quietly omitted because an ungraded policy line is a real hole in the grader, not a rounding error.
+
+## The write-up
+
+Two tickets, three causes, three fixes:
+
+> **Application tier (ticket 1, part one):** the application server could not reach the database or the file server, in any direction it initiated. Cause: a broad source-based drop rule added during an earlier incident review sat above both of the permits describing what the app tier may do, making them unreachable. Evidence: two unrelated destinations failed from one source, which pointed at a source match rather than a service; reading the chain in evaluation order showed the drop above both permits; a counter attached to that rule climbed during a failing probe. Fix: removed the containment rule, leaving the chain's default deny to do the same job. Verified both permitted flows.
+>
+> **Web tier (ticket 1, part two):** the web tier could not reach the application server, while the public site served normally. Cause: the web-to-app permit named tcp/8000 and the application server listens on tcp/8080. Evidence: `ss -ltn` on the destination showed 8080; a counter on the permit stayed at zero during the exact flow it was written for. Fix: corrected the port. Verified the flow works and that the web tier still cannot reach the database.
+>
+> **Guest segment (ticket 2):** a laptop on the guest wifi could open the internal file server. Cause: no rule denied the guest segment access to the data tier, and a site-wide accept for tcp/80, written to publish the public site, matched first. Evidence: guest could reach the file server on 80 but not the database on 5432, which showed the permit was about the port and not about the destination; the chain contained no deny for the guest segment at all. Fix: inserted an explicit deny for guest into both data-tier prefixes above the HTTP accept, and narrowed that accept to the web tier. Verified the data tier is closed to guest and the public site is still open to it.
+>
+> Also raised separately: the site-wide port 80 accept had been permitting guest access to the data tier for as long as it had existed, and it was found by a reviewer with a laptop rather than by any system we run. Nothing alerted, nothing logged an anomaly, and the second fault in ticket 1 was reported only as an aside. That is a monitoring gap, not three closed tickets.
+
+## Honesty note
+
+This lab has **not yet been deployed**. Nothing in this directory has been executed. Every output above is illustrative, derived from documented nftables, busybox and iproute2 behaviour rather than observed on a live run, and every one of them is **TO-CONFIRM**. Nothing here is verified or confirmed.
+
+Every TO-CONFIRM in this unit, in order of how much depends on it:
+
+1. **An nftables `filter` table with a dropping forward chain, inside a container.** This repo has no existing `filter` table usage at all: the only nftables precedent is the `nat` table in `netplus-configure-nat-and-pat`, which hooks prerouting and postrouting and never sets a chain policy. This lab needs `type filter hook forward priority filter ; policy drop ;` to be accepted and to actually drop. If the symbolic `priority filter` is rejected by this nftables build, the numeric fallback for a filter/forward chain is `priority 0`. If `nft` cannot load a ruleset at all, the fix is host-side (nf_tables loadable, CAP_NET_ADMIN in the node's own netns), not content-side. Everything else in this lab sits on top of this.
+2. **`ct state established,related accept` working here**, which needs nf_conntrack available to the container's network namespace. With a dropping policy it is the only reason any reply gets home, so if it is rejected or silently never matches, every positive objective fails at once and the lab is unrunnable rather than broken.
+3. **`curl` as the grading probe.** Five of the six objectives use it, and it is installed on every node. Every probe target in this lab is a busybox `httpd` listener, so an HTTP request answers the reachability question directly: 200 means reachable, and a timeout leaves an empty status that the wrapper reports as "blocked". TO-CONFIRM that a blocked probe returns at about the `-m` window rather than sitting longer. `nc` is deliberately not used, because busybox offers its `-z` scan flag only when built with the nc 1.10 compatibility option and Alpine's build is unconfirmed. `nmap` is deliberately not used either: zero precedent in this repo and an unverified alpine package name, so both appear in prose only.
+4. **The timeouts.** A DROP gives the client nothing to react to, so every probe in this lab carries `-w 2` or `-m 5`. Confirm a blocked probe really returns in about two seconds rather than sitting long enough to read as a frozen lab. If it does not, the symptom descriptions in `content.mdx` need rewording, not the faults.
+5. **The anonymous set** `{ 192.168.30.0/24, 192.168.40.0/24 }` in the corrected rule 2. If this nftables build rejects it, split it into two rules, one per destination prefix. Nothing about the fault or the lesson changes.
+6. **`nft insert rule ... position <handle>` placing the rule before that handle**, and `nft replace rule ... handle <n>` preserving position. Fault 3's fix depends on the first; the counter evidence in faults 1 and 2 depends on the second. Handle numbers in the illustrative output above are assumed sequential from 1 and will differ on a real deploy: read them from `nft list ruleset -a` rather than copying them from this page.
+7. **`busybox httpd` binding non-standard ports**, specifically 5432 on `db` and 8080 on `app`. Four objectives probe those ports. Also unconfirmed: the `busybox-extras` package name and whether the `httpd` applet lands on PATH. If it does not, the boot scripts note the `busybox-extras httpd ...` form as the fallback.
+8. **The service stand-ins are stand-ins, and say so.** `db` runs `busybox httpd` on 5432, not a database, and `app` runs it on 8080, not an application server. This lab grades whether a TCP connection is permitted to reach a port, and nothing it teaches depends on what answers. Each boot script states this in its own comments so it does not read as sloppiness.
+9. **`net.ipv4.ip_forward=1` on `fw`**, which needs a writable `/proc/sys`, and **the management default route deletion on all six nodes**. Either one going wrong makes the lab grade a path that has no policy on it, which would make the two green-at-deploy negative objectives meaningless.
+10. **Interface ordering**: `fw`'s veths are assumed to appear as `eth1` through `eth5` in the order `topology.clab.yml` declares them. If they come up in another order, every rule is about a different segment than it says it is.
+11. **The ungraded policy line** described in "A gap worth knowing about" above: no objective checks that `guest` can still reach the public site, so a blanket guest drop passes the grader.
+
+Verification must prove both halves of a broken lab: that it boots exhibiting all three symptoms `content.mdx` describes, and that applying `solution/` makes every objective in `tasks.yaml` pass. It must also confirm independent discoverability by fixing each fault alone from a clean deploy and checking that exactly the bolded cells in the state table near the top of this page move, and no others. See the TO-CONFIRM blocks in `topology.clab.yml` and `tasks.yaml`.

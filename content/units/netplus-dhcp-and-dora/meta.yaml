@@ -1,0 +1,12 @@
+id: netplus-dhcp-and-dora
+type: lesson
+title: "DHCP and the DORA Exchange"
+summary: "Four packets hand a host its entire identity on a network it has never seen, using an address it does not have yet."
+path: network-plus-labs
+module: network-services
+difficulty: beginner
+estimated_minutes: 16
+prerequisites: [netplus-ipv4-addressing-and-subnetting]
+tags: [network-plus, dhcp, dora, apipa, relay]
+status: published
+version: 1

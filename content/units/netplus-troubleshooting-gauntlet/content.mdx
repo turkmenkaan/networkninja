@@ -1,0 +1,194 @@
+# The Troubleshooting Gauntlet
+
+Three tickets came in before nine o'clock. They were written by people describing what they experienced, not what happened, because that is the only kind of ticket there is.
+
+Nobody is going to tell you how many faults are in this network. Nobody is going to tell you which layer they live at, or whether the three tickets are three problems or one problem wearing three hats. That is the entire exercise, and it is the last thing this path teaches you, because it is the thing the job actually consists of.
+
+Everything you need is something you have already done in an earlier module. What is new is that this time nothing is labelled.
+
+## The tickets
+
+> **Accounts, desk 5.** "I can't get on at all. It was fine on Friday. My screen says the cable is unplugged but it's plugged in, I checked twice."
+
+> **Accounts, desk 4.** "I can't open the reports site. It just spins and then gives up. My email works fine so it isn't the internet."
+
+> **Accounts, desk 4, second ticket.** "Now it says it can't find the server when I type the name. If I use the numbers somebody wrote on a sticky note it doesn't work either."
+
+Three tickets. Read them as evidence, not as a list of problems to close. Two of them came from the same person twenty minutes apart and may or may not be the same fault. One of them contains a detail that rules out an entire layer if you notice it.
+
+And the count is a trap. **The number of tickets is not the number of faults.** A single fault can generate three complaints, and a fault can sit in this network generating no complaint at all, because the fault in front of it is hiding it. Expect to find something nobody reported.
+
+## Topology
+
+<ASTopology
+  eyebrow="Lab topology"
+  nodes={[
+    { id: "h1", name: "h1", shape: "host", sublabel: ["accounts desk 4", "10.0.10.11/24"], col: 0, row: 0 },
+    { id: "h2", name: "h2", shape: "host", sublabel: ["accounts desk 5", "10.0.10.12/24"], col: 0, row: 2 },
+    { id: "sw1", name: "sw1", shape: "switch", sublabel: ["floor access switch", "no addresses"], col: 1, row: 1 },
+    { id: "r1", name: "r1", shape: "router", sublabel: ["eth1 10.0.10.1", "eth2 10.0.12.1"], col: 2, row: 1 },
+    { id: "r2", name: "r2", shape: "router", sublabel: ["eth1 10.0.12.2", "eth2 10.0.20.1"], col: 3, row: 1 },
+    { id: "srv", name: "srv", shape: "host", sublabel: ["reports + DNS", "10.0.20.20/24"], col: 4, row: 1 },
+  ]}
+  links={[
+    { from: "h1", to: "sw1", label: "access", style: "access" },
+    { from: "h2", to: "sw1", label: "access", style: "access" },
+    { from: "sw1", to: "r1", label: "uplink" },
+    { from: "r1", to: "r2", label: "10.0.12.0/24 transit" },
+    { from: "r2", to: "srv", label: "10.0.20.0/24" },
+  ]}
+  groups={[
+    { nodes: ["h1", "h2", "sw1"], label: "Site LAN 10.0.10.0/24" },
+    { nodes: ["srv"], label: "Server segment" },
+  ]}
+  legend="One site, one transit link, one server. Six devices, and any of them can be the problem."
+  caption={<>The documented design, which is not necessarily the network you have. Treat this diagram as a claim to be verified rather than as ground truth: half of troubleshooting is discovering where reality and the drawing disagree.</>}
+/>
+
+The addressing, as documented by whoever built it:
+
+| Node | Interface | Address | Role |
+|---|---|---|---|
+| h1 | eth1 | 10.0.10.11/24 | accounts desk 4, gateway 10.0.10.1 |
+| h2 | eth1 | 10.0.10.12/24 | accounts desk 5, gateway 10.0.10.1 |
+| sw1 | eth1, eth2, eth3 | none | access switch: h1, h2, uplink to r1 |
+| r1 | eth1, eth2 | 10.0.10.1/24, 10.0.12.1/24 | LAN gateway, site end of transit |
+| r2 | eth1, eth2 | 10.0.12.2/24, 10.0.20.1/24 | server-side router |
+| srv | eth1 | 10.0.20.20/24 | reports site and DNS for `lab.example` |
+
+Two facts from the site's documentation that are worth having in front of you, because a fault is a disagreement with a standard and you cannot see one without the other:
+
+- **The site runs plain 1500-byte Ethernet end to end.** There is no tunnel, no encapsulation and no jumbo frame anywhere in this design.
+- **`www.lab.example` is the reports site, and it resolves to 10.0.20.20.** The zone is served by `srv` itself.
+
+## Deploy the lab
+
+Download the lab and unzip it. From inside the unzipped folder:
+
+```bash
+containerlab deploy -t topology.clab.yml
+```
+
+Six nodes install tools at boot, so give it the better part of a minute. Then set a shortcut, because these names are long:
+
+```bash
+export L=clab-netplus-troubleshooting-gauntlet
+docker exec -it $L-h1 ip -brief addr show
+```
+
+## What you can actually see
+
+Start by reproducing the tickets rather than trusting them. These are the observations available to you before you change anything.
+
+Desk 5, which reports being disconnected:
+
+```bash
+docker exec -it $L-h2 ip -brief addr show eth1
+docker exec -it $L-h2 ping -c 2 10.0.10.1
+```
+
+Desk 4, which reports the reports site failing:
+
+```bash
+docker exec -it $L-h1 ping -c 2 10.0.10.1
+docker exec -it $L-h1 ping -c 2 10.0.12.1
+docker exec -it $L-h1 ping -c 2 10.0.20.20
+docker exec -it $L-h1 dig +short www.lab.example
+docker exec -it $L-h1 curl -sS -m 5 http://10.0.20.20/
+```
+
+Notice that those five commands do not all fail, and **where the failures start is the most valuable thing on this page.** One of them succeeds against a device that is two hops closer than the one that fails. That is a boundary, and a boundary is where you look.
+
+The tools, none of which change anything:
+
+```bash
+ip -brief addr show              # what this device thinks it is
+ip link show <iface>             # whether the interface is actually up, and what it will accept
+ip route show                    # where this device would send things
+ip route get <dst>               # the decision, rather than the whole table
+ip -s link show <iface>          # counters: errors mean corruption, drops mean congestion
+ping -c 3 <dst>                  # does a small packet make the round trip
+ping -M do -s 1472 <dst>         # does a FULL-SIZE packet make the round trip
+dig +short <name>                # ask using the configured resolver
+dig +short @<server> <name>      # ask a server you name explicitly
+traceroute -n <dst>              # where does it stop
+tcpdump -n -i <iface> host <ip>  # did it arrive, and did anything come back
+```
+
+Two of those repay special attention in this lab. **`ping` with and without `-M do -s 1472`** asks two genuinely different questions, and a path can answer yes to one and no to the other. **`dig +short @<server>`** versus plain `dig +short` separates "the name service is broken" from "this client is asking the wrong machine", which are different faults with identical complaints.
+
+## Working the method
+
+You have the seven-step method from [The Troubleshooting Methodology](/units/netplus-troubleshooting-methodology). This is where it earns its keep, so use it rather than pattern-matching.
+
+Three things worth holding onto here specifically:
+
+**Work bottom-up when you have no reason not to.** A layer 1 fault produces layer 7 symptoms, and chasing the symptom upward wastes the morning. If an interface is down, nothing above it can be evaluated at all.
+
+**Fix in priority order, and re-test after each fix.** In a multi-fault network the symptom set changes as you go, and a fault you could not see an hour ago becomes visible the moment the one in front of it is repaired. If you fix three things and then test once, you will not know which fix did what, and you will not notice the fourth problem.
+
+**Establish a theory, then try to disprove it.** The fastest way to lose an hour is to find a plausible cause and stop looking. Two of the faults in this network are individually plausible explanations for the same ticket.
+
+The field note [BGP stuck in Active](/field-notes/bgp-stuck-in-active) is the same method applied end to end to a different protocol, if you want to see the shape of it written out.
+
+## Document what you found
+
+This is not padding, and it is the habit that separates someone who fixed a network from someone who can be trusted with the next one. As you work, fill this in:
+
+| # | Symptom observed | Evidence that located it | Root cause | Fix applied | How you verified |
+|---|---|---|---|---|---|
+| 1 | | | | | |
+| 2 | | | | | |
+| 3 | | | | | |
+| 4 | | | | | |
+
+Two columns matter more than the rest. **Evidence** is what stops you from writing "it was DNS" when what you mean is "I changed something and it started working". **How you verified** is what stops a fix from being a guess that happened to coincide with somebody rebooting.
+
+Add a row whenever you find something, and do not assume in advance how many rows you need.
+
+## Verify
+
+✅ **Objective 1:** `h2` reaches its gateway at `10.0.10.1`.
+
+✅ **Objective 2:** `h1` reaches the server at `10.0.20.20`.
+
+✅ **Objective 3:** `h2` also reaches `10.0.20.20`.
+
+✅ **Objective 4:** from `h1`, `ping -M do -s 1472 10.0.20.20` succeeds, so a full-size frame crosses the whole path.
+
+✅ **Objective 5:** `r2` holds a route back to `10.0.10.0/24` via `10.0.12.1`.
+
+✅ **Objective 6:** from `h1`, `www.lab.example` resolves to `10.0.20.20` using the resolver the workstation is configured with.
+
+✅ **Objective 7 (negative):** no node is reaching anything through containerlab's management interface.
+
+Objective 4 is the one people skip past. Objectives 2 and 4 can disagree, and if they do, you have found the fault that generated no ticket. Check all six nodes for objective 7 yourself, since the grader samples one:
+
+```bash
+for n in h1 h2 sw1 r1 r2 srv; do echo "== $n"; docker exec -it $L-$n ip route show default; done
+```
+
+`h1`, `h2` and `srv` should each show exactly one default route pointing at their own segment's gateway. `r1`, `r2` and `sw1` should print nothing at all. Any line mentioning `eth0` is a leak, and it means some of your green results were produced by a network that is not the one in the diagram.
+
+## Tear down
+
+```bash
+containerlab destroy -t topology.clab.yml
+```
+
+## What you learned
+
+This is the last unit in the path, so this list is a little longer than usual, and most of it is not about this network.
+
+- **Tickets describe experiences, not faults.** Three tickets can be one problem and one ticket can be three. Reproduce before you theorise.
+- **The fault that generated no ticket is the one that will embarrass you next week.** In this network at least one problem was invisible until another was fixed, because a broken path hides everything behind it. When you repair something, re-test everything rather than only the thing you were chasing.
+- **A boundary is worth more than a symptom.** The useful question is rarely "why is this broken", it is "what is the last thing that works", and the answer is a device you can then interrogate.
+- **Forward and return are separate.** Every hop makes an independent decision in each direction, so a perfect path outbound proves nothing about the way home. Read the routing table at the far end.
+- **Small packets and full-size packets are two different tests.** A path that carries one and drops the other is the classic MTU signature, and it is invisible to ping, to a handshake, and to any page that fits in one packet.
+- **Separate name resolution from connectivity, always and early.** `dig @server` against plain `dig` tells you in one command whether you are looking at a client, a server, or neither.
+- **Compare against the documented standard, not against your intuition.** A value is only wrong relative to what it was supposed to be, which is why the site's "1500 bytes end to end" line is part of the evidence rather than background colour.
+- **A fix you cannot verify is a coincidence.** Write down what you saw, what you changed, and what you checked afterwards.
+
+You have now built, broken and repaired a network across every layer this exam cares about: framing and switching, addressing and subnetting, routing and translation, the services that hand out addresses and names, filtering and segmentation, and the monitoring you need to see any of it. Diagnosing someone else's mistakes under time pressure is the skill all of that was for.
+
+**Next:** the path ends here, but the practice does not. The other capstones in this path (`netplus-addressing-capstone`, `netplus-switching-capstone`, `netplus-routing-capstone`, `netplus-services-capstone`, `netplus-operations-capstone`) are each worth a second run from a clean deploy, now that you know what breaking them looks like. If you want to go deeper into routing than Network+ asks, [BGP Fundamentals](/paths/bgp-fundamentals) picks up where this path's routing module stops.

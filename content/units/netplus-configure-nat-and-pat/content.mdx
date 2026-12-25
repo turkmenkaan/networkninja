@@ -1,0 +1,258 @@
+# Configure NAT and PAT
+
+Two private subnets, one public address, and an internet that has never heard of either of them.
+
+That last part is not a lab simplification. Look at `net` in this topology as the real internet: it has one connected route and nothing else. No default route, no route toward `192.168.0.0/16`, no way at all to deliver a packet addressed to a private host. Every reply that finds its way home in this lab does so because the gateway rewrote the packet on the way out and remembered how to undo it.
+
+You are going to build that gateway, watch the outside world report back the wrong address on purpose, read the table that makes the return traffic work, and then punch exactly one hole back in.
+
+## Topology
+
+<ASTopology
+  eyebrow="Lab topology"
+  nodes={[
+    { id: "h1", name: "h1", shape: "host", sublabel: ["inside client", "192.168.10.11/24"], col: 0, row: 0 },
+    { id: "www", name: "www", shape: "host", sublabel: ["inside web server", "192.168.20.20/24", "httpd on :80"], col: 0, row: 2 },
+    { id: "gw", name: "gw", shape: "router", sublabel: ["eth1 192.168.10.1", "eth2 192.168.20.1", "eth3 203.0.113.1"], col: 1, row: 1 },
+    { id: "net", name: "net", shape: "host", sublabel: ["the internet", "203.0.113.10/24", "httpd + /cgi-bin/whoami"], col: 2, row: 1 },
+  ]}
+  links={[
+    { from: "h1", to: "gw", label: "192.168.10.0/24 inside" },
+    { from: "www", to: "gw", label: "192.168.20.0/24 inside" },
+    { from: "gw", to: "net", label: "203.0.113.0/24 outside" },
+  ]}
+  groups={[{ nodes: ["h1", "www"], label: "Private, RFC 1918, not routable on the internet" }]}
+  legend="One public address, 203.0.113.1, for everything in the box."
+  caption={<>Two inside subnets rather than one, because containerlab links are point-to-point: giving h1 and www their own segments keeps a layer 2 switch out of a lab about layer 3 translation. It also sharpens the point, since both private subnets end up behind the same single public address.</>}
+/>
+
+Everything is addressed and forwarding is already on. `gw` boots as a plain router with an empty ruleset, which in this topology means a router that cannot help anybody.
+
+## Deploy the lab
+
+Download the lab and unzip it. From inside the unzipped folder:
+
+```bash
+containerlab deploy -t topology.clab.yml
+```
+
+Each node installs its tools from the Alpine package repositories at boot, so give it half a minute. The node names are long here, so set a shortcut:
+
+```bash
+export L=clab-netplus-configure-nat-and-pat
+docker exec -it $L-gw ip -brief addr show
+```
+
+```
+lo               UNKNOWN        127.0.0.1/8
+eth0             UP             172.20.20.2/24
+eth1             UP             192.168.10.1/24
+eth2             UP             192.168.20.1/24
+eth3             UP             203.0.113.1/24
+```
+
+Three networks, all directly connected, which is why `gw` needs no routes of its own. What it needs is a translation policy, and it has none.
+
+## Step 1: Understand why this network cannot work yet
+
+Start at the far end, because `net` is the whole reason NAT exists:
+
+```bash
+docker exec -it $L-net ip route show
+```
+
+```
+203.0.113.0/24 dev eth1 proto kernel scope link src 203.0.113.10
+```
+
+One line. `net` can deliver a packet to `203.0.113.0/24` and to nowhere else in the universe. Now try to reach it from inside:
+
+```bash
+docker exec -it $L-h1 ping -c 2 203.0.113.10
+```
+
+```
+PING 203.0.113.10 (203.0.113.10): 56 data bytes
+
+--- 203.0.113.10 ping statistics ---
+2 packets transmitted, 0 packets received, 100% packet loss
+```
+
+Here is the part worth slowing down for, because it is not what most people assume. **The request almost certainly arrived.** `h1` sent it to `gw`, `gw` is forwarding, and `gw` has a connected route to `203.0.113.0/24`, so it handed the packet to `net` with its original source address of `192.168.10.11` still on it. `net` received it and tried to reply.
+
+Then `net` looked up `192.168.10.11` in that one-line routing table, found nothing, and gave up. Confirm the diagnosis rather than trusting it:
+
+```bash
+docker exec -it $L-net ip route get 192.168.10.11
+```
+
+```
+RTNETLINK answers: Network is unreachable
+```
+
+**Nothing is broken.** The network is behaving exactly as designed, and the design is the internet's. Private addresses are not routable out there, so a packet that leaves with one is a packet that can never be answered. Routing cannot fix this. Only translation can.
+
+## Step 2: Many private addresses, one public address
+
+Open `configs/gw/boot.sh` and read TODO 1, then apply it live so you can watch it take effect:
+
+```bash
+docker exec -it $L-gw nft add table ip nat
+docker exec -it $L-gw nft 'add chain ip nat postrouting { type nat hook postrouting priority srcnat ; policy accept ; }'
+docker exec -it $L-gw nft add rule ip nat postrouting oifname "eth3" masquerade
+```
+
+Three commands, three separate ideas. The first makes a table, because nftables has no NAT table until you create one. The second hangs a chain on the kernel's **postrouting** hook, the last moment before a packet leaves, which is where you rewrite a source address without disturbing a routing decision that has already been made. The third is the policy itself.
+
+Now test:
+
+```bash
+docker exec -it $L-h1 ping -c 3 203.0.113.10
+```
+
+```
+PING 203.0.113.10 (203.0.113.10): 56 data bytes
+64 bytes from 203.0.113.10: seq=0 ttl=63 time=0.4 ms
+64 bytes from 203.0.113.10: seq=1 ttl=63 time=0.3 ms
+```
+
+Nothing changed on `h1`. Nothing changed on `net`. One rule on the gateway turned a dead network into a working one.
+
+Two details in that rule are worth more than the rule itself:
+
+**`masquerade` rather than a fixed address.** It is source NAT that takes whatever address the outgoing interface currently holds. That is what a home or branch gateway with a dynamic public address needs, and it is why this rule keeps working if `eth3` is renumbered.
+
+**`oifname "eth3"` rather than a source prefix.** Matching on the way out covers both `192.168.10.0/24` and `192.168.20.0/24` with one line, and it deliberately leaves inside-to-inside traffic alone. Traffic from `h1` to `www` is routed, not translated, and that distinction is the difference between a gateway and a mess. Prove it:
+
+```bash
+docker exec -it $L-h1 ping -c 2 192.168.20.20
+```
+
+That works, and no translation was involved, because the packet never left through `eth3`.
+
+## Step 3: Ask the internet who it thinks you are
+
+A ping proves a round trip happened. It does not show you what the far end saw. `net` serves a CGI script that reports back the source address of whoever connected, which makes it a mirror:
+
+```bash
+docker exec -it $L-h1 curl -s http://203.0.113.10/cgi-bin/whoami
+```
+
+```
+203.0.113.1
+```
+
+**`h1` asked the internet for its own address and the internet answered with the gateway's.** That single line is NAT, from the only viewpoint that matters. `h1` still believes it is `192.168.10.11`, and it is right; the outside world has simply never been told, and never will be.
+
+Run the same command from `www` and you get the same answer. Two hosts, two different private subnets, one public identity between them. That is the many-to-one relationship the exam calls PAT or NAT overload, and it is why one public address can serve a building.
+
+## Step 4: Read the table that makes the return traffic work
+
+Rewriting the source address on the way out is the easy half. The hard half is recognising the reply and putting the original address back, and that is bookkeeping, not policy. Send something, then look at the books within about half a minute:
+
+```bash
+docker exec -it $L-h1 ping -c 3 203.0.113.10
+docker exec -it $L-gw conntrack -L
+```
+
+```
+icmp 1 29 src=192.168.10.11 dst=203.0.113.10 type=8 code=0 id=1234 src=203.0.113.10 dst=203.0.113.1 type=0 code=0 id=1234 mark=0 use=1
+```
+
+Read that as **two tuples, not one long line**. The first half is what the sender sent: from `192.168.10.11` to `203.0.113.10`. The second half is what a reply is expected to look like coming back: from `203.0.113.10` to `203.0.113.1`, the gateway's public address.
+
+The gateway is not consulting your rule when a reply arrives. It is matching the reply against that second tuple and reversing the change it already recorded. This is why the table exists, why NAT is stateful, and why the number of simultaneous flows (not the number of hosts) is what a gateway actually runs out of.
+
+The `29` near the front is a countdown in seconds. ICMP entries are short lived, so if the table looks empty, send another ping and look again before concluding anything is wrong.
+
+For a TCP flow you would see the source **port** rewritten too, which is the part that makes many-to-one possible: the gateway tells thousands of conversations apart by the port it assigned each one.
+
+## Step 5: One door back in
+
+Everything so far is inside-out. Try the other direction:
+
+```bash
+docker exec -it $L-net curl -s -m 5 http://203.0.113.1:8080/
+```
+
+Nothing. There is no rule, nothing is listening on 8080, and `net` has no way to name `www` even if it wanted to. Under PAT, an outside client cannot reach an inside server, because the gateway has no entry in its table to reverse and no idea which inside host the connection was meant for. You have to tell it, in advance, and that is a port forward. Apply TODO 2:
+
+```bash
+docker exec -it $L-gw nft 'add chain ip nat prerouting { type nat hook prerouting priority dstnat ; policy accept ; }'
+docker exec -it $L-gw nft add rule ip nat prerouting iifname "eth3" tcp dport 8080 dnat to 192.168.20.20:80
+```
+
+```bash
+docker exec -it $L-net curl -s http://203.0.113.1:8080/
+```
+
+```
+www: the inside web server on 192.168.20.20
+```
+
+Read that rule as a sentence: TCP arriving on the outside interface for port 8080 is really for `www` on port 80. The two port numbers differ on purpose, so you can see that the destination **port** is being rewritten alongside the address.
+
+**Why prerouting and not postrouting.** Destination NAT has to happen before the routing decision, because the routing decision is made on the destination address. Rewrite it too late and the gateway has already decided to keep the packet for itself. Source NAT is the opposite: it has to happen after routing, or you would be changing the address the decision was based on. The two hooks are not interchangeable, and picking the wrong one is the single most common way this step fails.
+
+Note what did not change. `net` has no route into `192.168.20.0/24` and does not need one. `www` was never touched. The entire trick lives on the gateway.
+
+## Step 6: The door that stays shut
+
+One port is open. Confirm that is genuinely all:
+
+```bash
+docker exec -it $L-net ping -c 2 -W 2 192.168.10.11
+```
+
+```
+2 packets transmitted, 0 packets received, 100% packet loss
+```
+
+This objective passes at deploy time and your job is to avoid breaking it. It is here because there is a way to make Step 2 appear to work that is not NAT at all: give `net` a route back into the private space and let `gw` forward. Reachability would look identical from `h1`, and you would have quietly connected the entire inside network to the entire outside world.
+
+That is the difference between a translated network and a routed one, and it is the reason this lab grades a direction that is supposed to fail.
+
+## Verify
+
+✅ **Objective 1:** `h1` reaches `net` at `203.0.113.10`, which it cannot do without translation.
+
+✅ **Objective 2:** asked who it is talking to, `net` answers `203.0.113.1`, not `192.168.10.11`.
+
+✅ **Objective 3:** on `gw`, the connection tracking table holds an entry for `h1` whose reply tuple is addressed to `203.0.113.1`.
+
+✅ **Objective 4:** from `net`, `http://203.0.113.1:8080/` returns the page served by `www`.
+
+✅ **Objective 5:** from `net`, the inside address `192.168.10.11` stays unreachable.
+
+Run them in that order. Objective 3 reads a table whose ICMP entries expire in about half a minute, so if it fails while 1 and 2 pass, re-send the ping and look again before believing it.
+
+## Troubleshooting
+
+- **`nft` answers "Operation not permitted" or "No such file or directory".** Nothing in this lab can work until this does, and the fix is host-side rather than content-side: the host kernel needs `nf_tables` and its NAT support available, and the node needs `CAP_NET_ADMIN` in its own namespace. Check with `docker exec -it $L-gw nft list ruleset`. This is the lab's least certain assumption and it is flagged TO-CONFIRM in `topology.clab.yml`.
+- **`priority srcnat` or `priority dstnat` is rejected.** Older nftables builds want numbers. Use `priority 100` for postrouting and `priority -100` for prerouting.
+- **The ping still fails after adding the masquerade rule.** Confirm the rule landed with `docker exec -it $L-gw nft list ruleset`, then confirm forwarding with `docker exec -it $L-gw sysctl net.ipv4.ip_forward`, which must be `1`.
+- **`whoami` comes back empty.** The request never completed, so this is Step 2 failing again rather than a translation problem. Fix the ping first.
+- **`whoami` comes back as `192.168.10.11`.** Packets are being forwarded rather than translated, and a private address is leaking onto the public segment. Your postrouting rule is missing, or it is matching on something that does not apply.
+- **`conntrack -L` prints nothing at all.** Either nothing has sent anything in the last half minute, or no NAT hook is registered, in which case the kernel has no reason to track anything. Send a ping and look again.
+- **The port forward returns nothing.** Check the chain is on **prerouting**, check the match is `iifname "eth3"` (the outside interface, where the request arrives), and check the ports are the right way round: 8080 outside, 80 inside.
+- **`net` can ping an inside host.** Objective 5 is failing, which means something is routing private space rather than translating it. Look for a route on `net` that should not exist: `docker exec -it $L-net ip route show` must list exactly one connected route.
+- **A node exited instead of running.** Read its logs. A `FATAL: ... is not a regular file` message means a bind mount never landed: Docker silently creates a missing bind source as an empty directory, which on macOS happens when the lab sits outside the folders your Docker VM shares, usually only your home directory.
+- **Your rules vanished after `containerlab destroy`.** Live `nft` commands never survive a redeploy. Paste them into the TODO sections of `configs/gw/boot.sh` to keep them.
+
+## Tear down
+
+```bash
+containerlab destroy -t topology.clab.yml
+```
+
+## What you learned
+
+- **Private addresses are unreachable from the outside by design, and routing cannot fix it.** A packet that leaves with an RFC 1918 source is a packet that can never be answered, which is the entire reason translation exists.
+- **A failed ping does not mean the request failed.** In this lab the request arrived every time; it was the reply that had nowhere to go. Always ask which half is broken.
+- **Source NAT happens at postrouting, destination NAT at prerouting.** The hooks are chosen by what the routing decision depends on, not by convention, and swapping them breaks the thing silently.
+- **`masquerade` is source NAT that borrows the outgoing interface's address**, which is what makes it the right tool for a gateway whose public address can change.
+- **Matching on the outgoing interface beats matching on a source prefix.** One rule covered two inside subnets and still left inside-to-inside traffic untranslated.
+- **NAT is stateful, and the state is per flow.** The gateway reverses a reply by matching a recorded tuple, not by re-reading your rules, which is why a gateway runs out of flows rather than hosts.
+- **Under PAT nothing outside can start a conversation inward** unless you mapped a port in advance, which is the whole story behind port forwarding.
+
+**Next:** you have routed a network and you have translated one. `netplus-routing-capstone` hands you three sites, an internet edge, and a reachability matrix, and asks you to do both at once with no steps in front of you.

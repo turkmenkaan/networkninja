@@ -1,0 +1,12 @@
+id: netplus-ports-protocols-and-traffic-types
+type: lesson
+title: "Ports, Protocols, and Traffic Types"
+summary: "The port table to know cold, TCP against UDP, the IP protocol numbers that have no ports at all, and the four ways traffic can be addressed."
+path: network-plus-labs
+module: foundations
+difficulty: beginner
+estimated_minutes: 14
+prerequisites: [netplus-osi-and-encapsulation]
+tags: [network-plus, fundamentals, ports, protocols, multicast]
+status: published
+version: 1

@@ -1,0 +1,275 @@
+# Objectives + verification for netplus-syslog-and-snmp-monitoring.
+#
+# The end state these objectives grade:
+#   - configs/collector/rsyslog.conf has an imudp input on port 514 and a rule
+#     filing messages to /var/log/remote/all.log with facility and severity
+#     still attached.
+#   - each device's syslogd forwards to its own collector address:
+#       dev1  syslogd -C64 -R 10.0.71.1:514 -L
+#       dev2  syslogd -C64 -R 10.0.72.1:514 -L
+#       dev3  syslogd -C64 -R 10.0.73.1:514 -L
+#   - the devices answer SNMP polls on UDP 161 (they boot that way) and one of
+#     them has fired a trap at the collector on UDP 162.
+#
+# EVERY GRADED SYSLOG OBJECTIVE USES A MESSAGE THE LEARNER SENDS WITH
+# `logger`, AND THAT IS A DELIBERATE DESIGN DECISION, NOT A SHORTCUT.
+# The obvious alternative is to grade a real kernel event: take a link down
+# with `ip link set eth2 down` and grade the link-down message that follows.
+# It was rejected because whether a kernel message ever reaches a syslog
+# daemon inside a container depends on rsyslog's imklog module and on the
+# container being able to read kernel messages at all, neither of which is
+# true by default and neither of which has been tested here. A learner would
+# then fail an objective for a reason that has nothing to do with syslog.
+# busybox `logger` is in the base image, it lets you pick the facility and the
+# severity explicitly (`logger -p local0.crit`), and picking them explicitly is
+# also the clearest possible way to teach the severity table. content.mdx
+# keeps the real `ip link set eth2 down` step as a clearly labelled TO-CONFIRM
+# exploration that no objective depends on.
+#
+# THE MESSAGE TEXT IS PART OF THE CONTRACT. Objectives 1, 2 and 3 grep for
+# specific strings, so content.mdx tells the learner to type those exact
+# messages and says why. If you change a message in one file, change it in
+# both.
+#
+# Each check is read-only and idempotent: it reads a log file or asks an agent
+# a question, and changes nothing. Tier 1 renders these as a self-verify
+# checklist (the learner sees display_command). Tier 2 runs the `check` blocks.
+#
+# ============================ WHAT WAS LIFTED =======================
+# Objectives 4 and 5 are LIFTED FROM content/units/snmp-observe-a-walk,
+# whose tasks.yaml carries a VERIFIED block. What was verified there, on
+# a live net-snmp 5.9.4 agent using the same snmpd.conf these devices
+# use:
+#   - `snmpget -Oqv -v2c -c public <agent> 1.3.6.1.2.1.1.5.0 | jq -R
+#      '{value: .}'` produced {"value": "<the configured sysName>"}
+#   - `snmpwalk -Oqv -v2c -c public <agent> 1.3.6.1.2.1.2.2.1.2 |
+#      grep -c . | jq -R '{count: (. | tonumber)}'` produced
+#      {"count": 2}
+# So the COMMAND SHAPES, the `-Oqv` output format and the jq wraps are
+# confirmed. Everything containerlab-specific around them is NOT: the
+# addresses, the interface naming, the node names in display_command,
+# and the fact that it was all run under plain Docker rather than a
+# containerlab deploy.
+# ====================================================================
+#
+# ============================ TO-CONFIRM ============================
+# NOTHING IN THIS FILE HAS BEEN RUN. Beyond the two lifted SNMP shapes
+# above, every assertion is derived from documented behaviour. Confirm:
+#
+#   - rsyslog AT ALL. The package, /etc/rsyslog.conf as its config path,
+#     `rsyslogd -n`, and the RainerScript in configs/collector/rsyslog.conf.
+#     Objectives 1, 2 and 3 all die together if any of it is wrong. The
+#     fallback (busybox syslogd on the devices, `nc -u -l -p 514` on the
+#     collector) is documented in topology.clab.yml and content.mdx; if
+#     it is used, the log path stays /var/log/remote/all.log and these
+#     checks keep working, except that objective 2 then has to grep the
+#     numeric priority `<130>` instead of the word "crit", and busybox
+#     `nc` in UDP listen mode latches onto one sender, which objective 3
+#     will not survive without one listener per device.
+#
+#   - THE LOG PATH /var/log/remote/all.log. It is named in the TODO in
+#     configs/collector/rsyslog.conf, in the solution, and in three
+#     checks here. If rsyslog on Alpine insists on another location,
+#     change it in all of them together.
+#
+#   - THE SEVERITY WORD in objective 2. rsyslog's
+#     %syslogseverity-text% is expected to print severity 2 as "crit".
+#     The check greps for "crit", which also matches "critical", so it
+#     survives either. It does NOT survive a numeric-only template.
+#
+#   - busybox syslogd -R. That this build supports remote forwarding at
+#     all, and that the facility and severity chosen with `logger -p`
+#     survive the forward rather than being rewritten by the sender.
+#     Objective 2 is the one that fails if the priority is not preserved,
+#     which is exactly why objective 2 exists as a separate objective.
+#
+#   - THE HOSTNAME FIELD IS NOT GRADED, ON PURPOSE. Objective 3 greps
+#     the message TEXT for "reporting in from dev1" and so on, because
+#     what fills the HOSTNAME field is the sending daemon, and busybox
+#     syslogd's forwarded hostname has not been observed here.
+#
+#   - snmptrapd. `-Lf /var/log/snmptrapd.log`, and the
+#     `authCommunity log public` line it needs to accept a v2c trap at
+#     all. net-snmp refuses unauthorized traps SILENTLY, which looks
+#     identical to a trap that never arrived. Objective 6 greps for
+#     either the trap OID or the name "linkDown", since whether MIB
+#     files are installed decides which one snmptrapd writes.
+#
+#   - jq is required on whichever node runs a check. Every node in this
+#     lab installs it.
+#
+#   - THE ORDER OF THE OBJECTIVES IS THE ORDER OF THE LAB. Objectives 1
+#     to 3 cannot pass before the collector is listening, and objective 3
+#     needs all three devices forwarding. Run them in order before
+#     believing a failure.
+#
+# Per the repository's honesty rule, a clean static review of this file
+# is PARTIAL, never PASS.
+# ===================================================================
+
+objectives:
+  - id: collector-receives-remote-logs
+    description: "A message sent on dev1 with `logger` arrives on the collector and is written to /var/log/remote/all.log, which means the receiver is listening on UDP 514 and the device is forwarding to it."
+    # The learner runs this after sending, from the collector:
+    #   docker exec -it clab-...-dev1 logger -t nnlab -p local0.info "hello from dev1"
+    display_command: "docker exec -it clab-netplus-syslog-and-snmp-monitoring-collector tail -n 20 /var/log/remote/all.log"
+    check:
+      node: collector
+      # `cat ... 2>/dev/null` rather than `grep file` so that a MISSING file
+      # feeds grep an empty stream instead of an error: grep -c then prints
+      # "0" and jq still gets exactly one line to wrap. A log file that does
+      # not exist yet is the normal early state of this lab, and it should
+      # grade as zero, not crash the runner.
+      command: >-
+        sh -c 'cat /var/log/remote/all.log 2>/dev/null | grep -c "hello from dev1"' | jq -R '{count: (. | tonumber)}'
+      parse: json
+      assert:
+        path: "$.count"
+        greater_than: 0   # TO-CONFIRM on a real deploy.
+    hint: >
+      Two things have to be true and they fail in opposite places. The
+      COLLECTOR has to be listening: `ss -lun` on the collector should show
+      something bound to port 514, and if it does not, the imudp input is
+      missing from rsyslog.conf or the node was not restarted after you edited
+      it. The DEVICE has to be forwarding: `ps | grep syslogd` on dev1 should
+      show the -R flag pointing at 10.0.71.1. Note that a message sent BEFORE
+      you fixed either side is simply gone. UDP does not retry, so send a fresh
+      one after every change.
+
+  - id: severity-is-preserved
+    description: "A message sent at severity crit is recorded on the collector AS crit, which proves the 0 to 7 severity scale travels on the wire rather than being invented by whatever reads the log."
+    # The learner runs, on dev1:
+    #   logger -t nnlab -p local0.crit "link down on eth2 (simulated)"
+    display_command: "docker exec -it clab-netplus-syslog-and-snmp-monitoring-collector grep 'link down on eth2' /var/log/remote/all.log"
+    check:
+      node: collector
+      # Grep the marker first, then the severity word, so the check cannot
+      # pass on some unrelated critical message. "crit" also matches
+      # "critical", which keeps this robust to the exact word the template
+      # renders. TO-CONFIRM: a numeric-only template would break it.
+      command: >-
+        sh -c 'cat /var/log/remote/all.log 2>/dev/null | grep "link down on eth2" | grep -c "crit"' | jq -R '{count: (. | tonumber)}'
+      parse: json
+      assert:
+        path: "$.count"
+        greater_than: 0   # TO-CONFIRM: the severity word rsyslog renders for severity 2.
+    hint: >
+      If the line is in the file but this still fails, you are looking at a
+      TEMPLATE problem, not a network problem: rsyslog's stock output formats
+      throw the priority away, so the message survives and the severity does
+      not. The template in the TODO keeps `%syslogfacility-text%` and
+      `%syslogseverity-text%`. If the line is not in the file at all, go back
+      to the previous objective. And check what you typed: `-p local0.crit` is
+      facility.severity, and `logger` will happily send at the default
+      user.notice if the -p is malformed.
+
+  - id: all-three-devices-report
+    description: "Messages from dev1, dev2 AND dev3 are present in the one collector log, so every device on the network reports to a single place."
+    # The learner runs, on each device in turn:
+    #   logger -t nnlab -p local0.notice "reporting in from dev1"   (dev2, dev3)
+    display_command: "docker exec -it clab-netplus-syslog-and-snmp-monitoring-collector grep 'reporting in from' /var/log/remote/all.log"
+    check:
+      node: collector
+      # Count how many of the three markers are present, rather than counting
+      # lines: repeating a message must not be able to pass this on its own.
+      # The message TEXT is graded and the HOSTNAME field is not, because what
+      # fills HOSTNAME is the sending daemon and that has not been observed
+      # here. See the TO-CONFIRM header.
+      command: >-
+        sh -c 'c=0; for d in dev1 dev2 dev3; do grep -q "reporting in from $d" /var/log/remote/all.log 2>/dev/null && c=$((c+1)); done; echo $c' | jq -R '{count: (. | tonumber)}'
+      parse: json
+      assert:
+        path: "$.count"
+        equals: 3   # TO-CONFIRM on a real deploy.
+    hint: >
+      This one usually fails at two out of three, and the missing device is
+      almost always pointing at the wrong collector address. Each device meets
+      the collector on its own link: dev1 sends to 10.0.71.1, dev2 to
+      10.0.72.1, dev3 to 10.0.73.1. Copying dev1's line onto dev2 gives you a
+      device forwarding into a subnet it is not on, which fails silently
+      because UDP never reports anything back. `ping` the collector address
+      from the device before you suspect syslog.
+
+  - id: snmp-poll-identifies-the-device
+    description: "From the collector, an SNMP GET of sysName.0 against dev2 comes back as netplus-dev2, so the answer identifies WHICH box replied and not merely that something did."
+    display_command: "docker exec -it clab-netplus-syslog-and-snmp-monitoring-collector snmpget -v2c -c public 10.0.72.11 1.3.6.1.2.1.1.5.0"
+    check:
+      node: collector
+      # LIFTED VERBATIM (bar the address) from snmp-observe-a-walk's
+      # system-group-readable check, which was VERIFIED against a live
+      # net-snmp 5.9.4 agent using this same snmpd.conf shape.
+      # -Oqv => quick, value-only. jq -R wraps the raw line as {"value": ...}.
+      command: "snmpget -Oqv -v2c -c public 10.0.72.11 1.3.6.1.2.1.1.5.0 | jq -R '{value: .}'"
+      parse: json
+      assert:
+        path: "$.value"
+        # VERIFIED IN THE SOURCE LAB that snmpd serves the sysName set in its
+        # config and that this wrap produces {"value": "<sysName>"}. The name
+        # itself (netplus-dev2) and the address are this lab's, and are
+        # TO-CONFIRM.
+        contains: "netplus-dev2"
+    hint: >
+      A timeout and a wrong answer are different failures. A TIMEOUT means the
+      agent is unreachable or snmpd is not running: ping 10.0.72.11 from the
+      collector, then check `ps | grep snmpd` on dev2. AN ANSWER THAT SAYS
+      netplus-dev1 or netplus-dev3 means you polled the wrong address, which is
+      the whole reason this objective reads a name instead of just checking
+      that something replied. Each device is on its own /24 here: dev1 is
+      10.0.71.11, dev2 is 10.0.72.11, dev3 is 10.0.73.11.
+
+  - id: interface-counters-readable
+    description: "From the collector, walking the interface table on dev1 returns at least one row, so the tabular MIB that holds per-interface counters is populated and readable."
+    display_command: "docker exec -it clab-netplus-syslog-and-snmp-monitoring-collector snmpwalk -v2c -c public 10.0.71.11 1.3.6.1.2.1.2.2.1.2"
+    check:
+      node: collector
+      # LIFTED VERBATIM (bar the address) from snmp-observe-a-walk's
+      # interface-table-readable check, which was VERIFIED against a live
+      # net-snmp 5.9.4 agent and observed 2 rows.
+      # ifDescr column = 1.3.6.1.2.1.2.2.1.2, one row per interface. -Oqv emits
+      # one value per line; grep -c . counts non-empty lines; jq wraps that
+      # integer as {"count": N}.
+      command: "snmpwalk -Oqv -v2c -c public 10.0.71.11 1.3.6.1.2.1.2.2.1.2 | grep -c . | jq -R '{count: (. | tonumber)}'"
+      parse: json
+      assert:
+        path: "$.count"
+        # VERIFIED IN THE SOURCE LAB that the ifTable is populated and that
+        # this count wrap parses. The address is this lab's and is
+        # TO-CONFIRM; dev1 should show more rows than that lab's agent did,
+        # since it has lo plus four interfaces.
+        greater_than: 0
+    hint: >
+      Walking ifDescr (1.3.6.1.2.1.2.2.1.2) returns one line per interface, and
+      each line's OID ends in that interface's ifIndex. The index is the point:
+      to read a COUNTER for the same interface you keep the index and change
+      the column, so ifInOctets is 1.3.6.1.2.1.2.2.1.10 and
+      ifInOctets.<ifIndex> is the byte count for one specific port. If the walk
+      returns nothing, it is the same two failures as the previous objective:
+      unreachable, or snmpd not running.
+
+  - id: trap-received
+    description: "A trap sent from a device with `snmptrap` is written to the collector's trap log, so the collector has now been reached in BOTH directions: it polled on 161 and it was spoken to, unasked, on 162."
+    display_command: "docker exec -it clab-netplus-syslog-and-snmp-monitoring-collector cat /var/log/snmptrapd.log"
+    check:
+      node: collector
+      # Grep for the numeric linkDown trap OID (1.3.6.1.6.3.1.1.5.3) OR its
+      # name, because whether snmptrapd prints a name depends on the MIB files
+      # being installed, which has not been confirmed on this image.
+      # Same cat-into-grep shape as the syslog checks, so a missing file grades
+      # as zero rather than erroring.
+      command: >-
+        sh -c 'cat /var/log/snmptrapd.log 2>/dev/null | grep -c -E "linkDown|1\.3\.6\.1\.6\.3\.1\.1\.5\.3"' | jq -R '{count: (. | tonumber)}'
+      parse: json
+      assert:
+        path: "$.count"
+        greater_than: 0   # TO-CONFIRM: the snmptrapd log path, its flags and its output format.
+    hint: >
+      A trap that is refused and a trap that never arrived look exactly the
+      same from here, which is the single most annoying thing about running a
+      trap receiver. Work through it in this order. Is snmptrapd even alive?
+      `ps | grep snmptrapd` on the collector, remembering it runs in the
+      BACKGROUND there and nothing restarts it if it dies. Is the community
+      right? The trap has to carry `public`, and snmptrapd.conf has to have an
+      `authCommunity log public` line, or the trap is dropped without a word.
+      Is the log file the one you are reading? boot.sh starts the daemon with
+      `-Lf /var/log/snmptrapd.log`. And did you aim it at the right address?
+      dev1's collector is 10.0.71.1, on UDP 162, not 161.

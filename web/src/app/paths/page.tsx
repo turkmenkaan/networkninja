@@ -26,10 +26,10 @@ export default function PathsIndexPage() {
   // A path is "available" once it has at least one live unit; otherwise it is
   // advertised as coming soon. Available paths sort by how much is live.
   const available = entries
-    .filter((e) => e.stats.published > 0)
-    .sort((a, b) => b.stats.published - a.stats.published);
+    .filter((e) => e.stats.live > 0)
+    .sort((a, b) => b.stats.live - a.stats.live);
   const comingSoon = entries
-    .filter((e) => e.stats.published === 0)
+    .filter((e) => e.stats.live === 0)
     .sort((a, b) => a.path.title.localeCompare(b.path.title));
 
   const structuredData = {
