@@ -35,10 +35,10 @@ modules:
   - id: snmp-polling-v2c
     title: "Polling with SNMPv2c"
     units:
-      - { id: snmp-enable-the-agent,        status: planned }
-      - { id: snmp-get-walk-bulk,           status: planned }
-      - { id: snmp-interface-table,         status: planned }
-      - { id: snmp-polling-capstone,        status: planned }
+      - { id: snmp-enable-the-agent,        status: published }
+      - { id: snmp-get-walk-bulk,           status: published }
+      - { id: snmp-interface-table,         status: published }
+      - { id: snmp-polling-capstone,        status: published }
 
   - id: snmp-v3-security
     title: "Securing SNMP with v3"

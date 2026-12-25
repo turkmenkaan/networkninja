@@ -1,0 +1,68 @@
+# Objectives + verification for snmp-polling-capstone (challenge).
+# Each check is read-only and idempotent. JSON-wrap pattern as in the other
+# SNMP labs: net-snmp text on nms, wrapped as JSON with jq. eth1's ifIndex
+# changes per deploy, so the counter check looks it up via ifDescr first.
+
+objectives:
+  - id: sysname-readable
+    description: "The netops-ro community reads sysName.0 as 'core-rtr-01'."
+    display_command: "docker exec -it clab-snmp-polling-capstone-nms snmpget -v2c -c netops-ro 10.0.0.11 sysName.0"
+    check:
+      node: nms
+      command: "snmpget -Oqv -v2c -c netops-ro -t 2 -r 1 10.0.0.11 sysName.0 | jq -R '{value: .}'"
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "core-rtr-01"
+    hint: "Timeout? Check the community spelling, the source range, and that you reloaded with pkill -HUP snmpd."
+
+  - id: location-readable
+    description: "sysLocation.0 reads 'NetworkNinjas Lab, Rack 4'."
+    display_command: "docker exec -it clab-snmp-polling-capstone-nms snmpget -v2c -c netops-ro 10.0.0.11 sysLocation.0"
+    check:
+      node: nms
+      command: "snmpget -Oqv -v2c -c netops-ro -t 2 -r 1 10.0.0.11 sysLocation.0 | jq -R '{value: .}'"
+      parse: json
+      assert:
+        path: "$.value"
+        contains: "Rack 4"
+    hint: "sysLocation is a plain snmpd.conf directive."
+
+  - id: eth1-counter-readable
+    description: "A live 64-bit input counter for eth1 (ifHCInOctets) is readable and above zero."
+    display_command: "docker exec -it clab-snmp-polling-capstone-nms snmpget -v2c -c netops-ro 10.0.0.11 ifHCInOctets.<eth1 ifIndex>"
+    check:
+      node: nms
+      command: |-
+        i=$(snmpwalk -Oqn -v2c -c netops-ro 10.0.0.11 ifDescr | awk '$2=="eth1"{n=split($1,a,".");print a[n]}'); snmpget -Oqv -v2c -c netops-ro 10.0.0.11 ifHCInOctets.$i | jq -R '{value: tonumber}'
+      parse: json
+      assert:
+        path: "$.value"
+        greater_than: 0
+    hint: "ifDescr lives under .1.3.6.1.2.1.2; ifHCInOctets lives under .1.3.6.1.2.1.31. The view needs both."
+
+  - id: outside-view-hidden
+    description: "Objects outside the system and interface MIBs (e.g. TCP-MIB tcpActiveOpens.0) are not visible."
+    display_command: "docker exec -it clab-snmp-polling-capstone-nms snmpget -v2c -c netops-ro 10.0.0.11 tcpActiveOpens.0"
+    check:
+      node: nms
+      command: "snmpget -Oqv -v2c -c netops-ro -t 2 -r 1 10.0.0.11 tcpActiveOpens.0 | jq -R '{value: .}'"
+      parse: json
+      assert:
+        path: "$.value"
+        contains: "No Such Object"
+    hint: >
+      If this returns a number, the community sees the whole tree. Tie it to a
+      view with -V and include only the three subtrees you need.
+
+  - id: public-rejected
+    description: "The default community 'public' gets no answer."
+    display_command: "docker exec -it clab-snmp-polling-capstone-nms snmpget -v2c -c public -t 2 -r 0 10.0.0.11 sysName.0"
+    check:
+      node: nms
+      command: "(snmpget -v2c -c public -t 2 -r 0 10.0.0.11 sysName.0 >/dev/null 2>&1 && echo accepted || echo rejected) | jq -R '{value: .}'"
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "rejected"
+    hint: "Only netops-ro should be configured."

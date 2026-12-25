@@ -1,0 +1,166 @@
+# Switch On the Agent
+
+In the last lab the agent was already talking. This time it boots **silent**. `snmpd` is running and listening on UDP 161, but its config grants access to nobody, so every question the manager asks disappears into the void. You'll write the three lines that turn it into a device a monitoring system can actually read: a read-only community, a location, and a contact.
+
+This is the most common SNMP task in the real world. Every switch, router, firewall and server you'll ever onboard into monitoring starts exactly here.
+
+## Topology
+
+<ASTopology
+  nodeShape="router"
+  eyebrow="Lab topology"
+  nodes={[
+    { id: "nms", name: "nms", sublabel: ["manager / poller", "eth1 10.0.0.10/24"], col: 0, row: 0 },
+    { id: "agent", name: "agent", sublabel: ["snmpd (no access yet)", "eth1 10.0.0.11/24"], col: 1, row: 0 },
+  ]}
+  links={[{ from: "nms", to: "agent", label: "UDP 161" }]}
+  legend="Management LAN 10.0.0.0/24 (nms .10, agent .11, on eth1)"
+  caption={<>The manager (<strong>nms</strong>) will poll the <strong>agent</strong> over UDP 161. The agent runs <code>snmpd</code> from the start, but until you add a community it answers no one.</>}
+/>
+
+## Deploy the lab
+
+Download the lab and unzip it (the download includes the topology and the agent's `snmpd.conf`). From inside the unzipped folder, run:
+
+```bash
+containerlab deploy -t topology.clab.yml
+```
+
+Each node installs net-snmp from the Alpine package repos on first boot, so give it ten seconds or so before you start polling.
+
+## Step 1: Watch it ignore you
+
+Before you fix anything, see the broken state with your own eyes. From the manager, ask for `sysName.0`, the device's name:
+
+```bash
+docker exec -it clab-snmp-enable-the-agent-nms snmpget -v2c -c public 10.0.0.11 sysName.0
+```
+
+After a few seconds:
+
+```
+Timeout: No Response from 10.0.0.11.
+```
+
+Notice what you did *not* get: no "access denied", no "wrong password". An SNMPv2c agent that doesn't recognize the community string simply **drops the packet**. To the manager, a wrong community, a dead agent and an unreachable host all look identical: silence. Remember that, because it's the first thing that will bite you in production.
+
+## Step 2: Open the agent's config
+
+Drop into a shell on the agent and look at what's there:
+
+```bash
+docker exec -it clab-snmp-enable-the-agent-agent sh
+cat /etc/snmp/snmpd.conf
+```
+
+Nothing but comments and three `TODO` markers. Open it in an editor:
+
+```bash
+vi /etc/snmp/snmpd.conf
+```
+
+> New to `vi`? Press `i` to start typing, `Esc` to stop, then type `:wq` and Enter to save and quit. If you'd rather skip the editor, you can append lines with a heredoc instead, as shown in Step 4.
+
+## Step 3: Add a read-only community
+
+Under the first `TODO`, add:
+
+```
+rocommunity nn-monitor 10.0.0.0/24
+```
+
+Read it left to right:
+
+- **`rocommunity`**: a **read-only** community. A manager using it can GET, GETNEXT and GETBULK, but any SET is refused. Its sibling `rwcommunity` allows writes, and you should almost never need one.
+- **`nn-monitor`**: the community string itself. Not `public`. As you saw in `snmp-versions-and-communities`, `public` and `private` are the first two strings every scanner on earth tries, so they never belong on a real device.
+- **`10.0.0.0/24`**: a **source restriction**. The agent only honors this community from addresses in the management LAN. Someone who sniffs the string still can't use it from elsewhere on the network. It's cheap, and it's one of the best things you can do for a v2c agent.
+
+## Step 4: Say where it is and who owns it
+
+Under the other two `TODO`s, add:
+
+```
+sysLocation NetworkNinjas Lab, Rack 2
+sysContact  noc@networkninja.example
+```
+
+These fill in `sysLocation.0` and `sysContact.0` in the system group. They look like trivia until 3 a.m., when an alert fires for a device nobody recognizes and the only clues are where it lives and who to call.
+
+If you skipped the editor, here's the same change as one heredoc, run inside the agent shell:
+
+```bash
+cat >> /etc/snmp/snmpd.conf <<'EOF'
+rocommunity nn-monitor 10.0.0.0/24
+sysLocation NetworkNinjas Lab, Rack 2
+sysContact  noc@networkninja.example
+EOF
+```
+
+Notice you did **not** set `sysName`. When it's absent, snmpd reports the host name, which containerlab set to the node name, `agent`. Most network gear works the same way: the configured hostname becomes `sysName`.
+
+## Step 5: Reload snmpd
+
+`snmpd` reads its config at startup and again whenever it receives a hang-up signal. Still on the agent:
+
+```bash
+pkill -HUP snmpd
+exit
+```
+
+That's a reload, not a restart: the daemon keeps running and re-reads the file. (Don't `docker restart` the container to apply changes. Restarting a containerlab node drops its lab links.)
+
+## Step 6: Ask again
+
+Back on the manager, use your new community:
+
+```bash
+docker exec -it clab-snmp-enable-the-agent-nms snmpget -v2c -c nn-monitor 10.0.0.11 sysName.0 sysLocation.0 sysContact.0
+```
+
+`snmpget` accepts several objects in one request, and all three come back in one response:
+
+```
+SNMPv2-MIB::sysName.0 = STRING: agent
+SNMPv2-MIB::sysLocation.0 = STRING: NetworkNinjas Lab, Rack 2
+SNMPv2-MIB::sysContact.0 = STRING: noc@networkninja.example
+```
+
+Now try the old default again:
+
+```bash
+docker exec -it clab-snmp-enable-the-agent-nms snmpget -v2c -c public -t 2 -r 0 10.0.0.11 sysName.0
+```
+
+Still a timeout, exactly as it should be. (`-t 2 -r 0` means "wait 2 seconds, don't retry", so you aren't left waiting.)
+
+## Verify
+
+✅ **Objective 1:** `snmpget ... -c nn-monitor ... sysName.0` returns `agent`.
+
+✅ **Objective 2:** `sysLocation.0` reads `NetworkNinjas Lab, Rack 2`.
+
+✅ **Objective 3:** `sysContact.0` reads `noc@networkninja.example`.
+
+✅ **Objective 4:** the default community `public` gets no answer.
+
+## Troubleshooting
+
+- **Still timing out with nn-monitor?** Did you reload? `pkill -HUP snmpd` on the agent is the step everyone forgets. Then check the spelling: community strings are case-sensitive, and `nn-monitor` is not `nn_monitor`.
+- **Is snmpd still alive?** `docker exec -it clab-snmp-enable-the-agent-agent ps` should list `snmpd`. Its log goes to the container's output: `docker logs clab-snmp-enable-the-agent-agent` shows `Reconfiguring daemon` after each reload, plus any line it didn't understand. (Two messages are harmless noise: the repeated `systemstats_linux: unexpected header length`, from snmpd parsing the host kernel's statistics, and `duplicate registration: MIB modules ipAddressTable` after each reload.)
+- **Wrong source range?** If you typed something like `10.0.1.0/24`, the agent rejects the manager at `10.0.0.10`. The range has to contain the manager's address.
+- **Agent container exited?** Read `docker logs clab-snmp-enable-the-agent-agent`. `FATAL: /etc/snmp/snmpd.conf is not a regular file` means the config never mounted: on macOS that happens when the lab folder sits outside the directories your Docker VM shares (usually only your home directory). Move the lab under your home directory and redeploy.
+
+## Tear down
+
+```bash
+containerlab destroy -t topology.clab.yml
+```
+
+## What you learned
+
+- An SNMPv2c agent with no matching community **silently drops** requests: a wrong community looks exactly like a dead device.
+- **`rocommunity <string> <source>`** grants read-only access, and the source restriction limits who can use the string even if it leaks.
+- **`sysLocation`** and **`sysContact`** fill in the system group; **`sysName`** defaults to the host name.
+- snmpd re-reads its config on **SIGHUP** (`pkill -HUP snmpd`), so you can change access without restarting the agent.
+
+**Next:** the agent is talking. In `snmp-get-walk-bulk` you'll learn the full set of questions a manager can ask, and when to use each one.

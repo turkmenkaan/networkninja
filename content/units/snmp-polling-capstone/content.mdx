@@ -1,0 +1,97 @@
+# Capstone: Make It Pollable
+
+A new router just arrived in Rack 4, and the monitoring team wants it on their dashboards by the end of the day. Their requirements are short, and they are not negotiable.
+
+The agent is running `snmpd` with an **empty** config. No community, no view, no system values. You build all of it. This is your proof that the polling module stuck.
+
+## Topology
+
+<ASTopology
+  nodeShape="router"
+  eyebrow="Lab topology"
+  nodes={[
+    { id: "nms", name: "nms", sublabel: ["monitoring system", "eth1 10.0.0.10/24"], col: 0, row: 0 },
+    { id: "agent", name: "agent", sublabel: ["snmpd, blank config", "eth1 10.0.0.11/24"], col: 1, row: 0 },
+  ]}
+  links={[{ from: "nms", to: "agent", label: "UDP 161" }]}
+  legend="Management LAN 10.0.0.0/24 (nms .10, agent .11, on eth1)"
+  caption={<>The <strong>nms</strong> plays the monitoring system. The <strong>agent</strong> is the new router: <code>snmpd</code> is up, but its config grants nothing.</>}
+/>
+
+## Deploy the lab
+
+Download the lab and unzip it. From inside the unzipped folder, run:
+
+```bash
+containerlab deploy -t topology.clab.yml
+```
+
+Edit the agent's config from a shell on the agent, and reload with `pkill -HUP snmpd` after each change:
+
+```bash
+docker exec -it clab-snmp-polling-capstone-agent sh
+vi /etc/snmp/snmpd.conf
+```
+
+Run every poll from the manager, `clab-snmp-polling-capstone-nms`.
+
+## Your mission
+
+The monitoring team's requirements:
+
+- The device identifies itself as **`core-rtr-01`**, located at **`NetworkNinjas Lab, Rack 4`**, with contact **`noc@networkninja.example`**.
+- Monitoring reads with the SNMPv2c community **`netops-ro`**, which is **read-only** and only honored from the management LAN **`10.0.0.0/24`**.
+- That community sees **exactly** three branches: the system group, the interfaces group, and the IF-MIB extensions with the 64-bit counters. Nothing else on the device is visible to it.
+- The default community **`public`** must not work.
+
+When you're done, prove it from the manager: read `sysName.0`, find eth1's row, and read a live 64-bit input counter for it.
+
+## Objectives
+
+- ✅ `netops-ro` reads `sysName.0` as `core-rtr-01`.
+- ✅ `sysLocation.0` reads `NetworkNinjas Lab, Rack 4`.
+- ✅ eth1's `ifHCInOctets` is readable and above zero.
+- ✅ `tcpActiveOpens.0` (in TCP-MIB, outside the three branches) returns `No Such Object`.
+- ✅ `public` gets no answer.
+
+## Hints
+
+Terse nudges only. Reach for these when you're stuck.
+
+- **Three branches, three OIDs:** `.1.3.6.1.2.1.1`, `.1.3.6.1.2.1.2`, `.1.3.6.1.2.1.31`.
+- **A view does nothing on its own.** It has to be attached to the community with `-V`.
+- **`rocommunity` takes a source before the view:** `rocommunity <community> <source> -V <view>`.
+- **Everything times out?** You didn't reload, or the community has a typo. The agent's log (`docker logs clab-snmp-polling-capstone-agent`) prints a warning for any line it can't parse.
+- **`tcpActiveOpens.0` returns a number?** The community can see the whole tree, which means the view isn't attached.
+
+## Verify
+
+From the manager:
+
+```bash
+docker exec -it clab-snmp-polling-capstone-nms snmpget -v2c -c netops-ro 10.0.0.11 sysName.0 sysLocation.0
+docker exec -it clab-snmp-polling-capstone-nms snmpwalk -v2c -c netops-ro 10.0.0.11 ifDescr
+docker exec -it clab-snmp-polling-capstone-nms snmpget -v2c -c netops-ro 10.0.0.11 ifHCInOctets.<eth1 ifIndex>
+docker exec -it clab-snmp-polling-capstone-nms snmpget -v2c -c netops-ro 10.0.0.11 tcpActiveOpens.0
+docker exec -it clab-snmp-polling-capstone-nms snmpget -v2c -c public -t 2 -r 0 10.0.0.11 sysName.0
+```
+
+For one last sanity check, walk the whole tree the community can see and confirm it ends where you expect:
+
+```bash
+docker exec -it clab-snmp-polling-capstone-nms snmpbulkwalk -v2c -c netops-ro 10.0.0.11 .1 | tail -3
+```
+
+## Tear down
+
+```bash
+containerlab destroy -t topology.clab.yml
+```
+
+## What you learned
+
+- Onboarding a device into monitoring comes down to a few lines of agent config: **identity** (`sysName`, `sysLocation`, `sysContact`), a **read-only community**, a **source restriction**, and a **view**.
+- A **view** is how you give a poller exactly what it needs. A community with no view sees the entire MIB, including things a dashboard has no reason to read.
+- You can prove a config from the outside: what should be readable is, what shouldn't be isn't, and the default community is dead.
+
+**Next:** every byte you sent in this module crossed the wire with `netops-ro` in plain text. The next module, starting with `snmp-v3-security-model`, fixes that for good.

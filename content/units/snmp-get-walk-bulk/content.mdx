@@ -1,0 +1,226 @@
+# GET, WALK and BULK in Practice
+
+You've switched an agent on. Now learn to interrogate it properly. A manager has exactly four ways to ask a question: **GET** one object, **GETNEXT** the object after this one, **WALK** a whole branch, and **GETBULK** a whole branch in far fewer packets. Every monitoring tool you'll ever use is built from these four moves, and picking the wrong one is the difference between a poller that hums along and one that hammers your devices.
+
+In this lab the agent is already configured. Everything you do happens on the manager.
+
+## Topology
+
+<ASTopology
+  nodeShape="router"
+  eyebrow="Lab topology"
+  nodes={[
+    { id: "nms", name: "nms", sublabel: ["manager / poller", "eth1 10.0.0.10/24"], col: 0, row: 0 },
+    { id: "agent", name: "agent", sublabel: ["snmpd, sysName edge-sw-01", "eth1 10.0.0.11/24"], col: 1, row: 0 },
+  ]}
+  links={[{ from: "nms", to: "agent", label: "UDP 161" }]}
+  legend="Management LAN 10.0.0.0/24 (nms .10, agent .11, on eth1)"
+  caption={<>The <strong>agent</strong> boots answering the read-only community <code>nn-monitor</code> (the config you wrote in the last lab, plus a <code>sysName</code> of <code>edge-sw-01</code>). You drive everything from <strong>nms</strong>.</>}
+/>
+
+## Deploy the lab
+
+Download the lab and unzip it. From inside the unzipped folder, run:
+
+```bash
+containerlab deploy -t topology.clab.yml
+```
+
+Give it ten seconds to install net-snmp, then open a shell on the manager. Every command below runs in that shell:
+
+```bash
+docker exec -it clab-snmp-get-walk-bulk-nms sh
+```
+
+## Step 1: GET, one exact object
+
+`snmpget` asks for exactly the OIDs you name, and nothing else:
+
+```bash
+snmpget -v2c -c nn-monitor 10.0.0.11 sysName.0
+```
+
+```
+SNMPv2-MIB::sysName.0 = STRING: edge-sw-01
+```
+
+You can name the object or give its number. These two are the same request on the wire:
+
+```bash
+snmpget -v2c -c nn-monitor 10.0.0.11 1.3.6.1.2.1.1.5.0
+```
+
+Now leave off the `.0` instance:
+
+```bash
+snmpget -v2c -c nn-monitor 10.0.0.11 sysName
+```
+
+```
+SNMPv2-MIB::sysName = No Such Instance currently exists at this OID
+```
+
+GET is literal. `sysName` is the name of the *object type*; `sysName.0` is the one *instance* that holds a value. Scalars always live at `.0`, and GET won't guess for you.
+
+## Step 2: GETNEXT, the object after this one
+
+`snmpgetnext` returns the first object whose OID comes **after** the one you give it, in tree order:
+
+```bash
+snmpgetnext -v2c -c nn-monitor 10.0.0.11 sysName.0
+```
+
+```
+SNMPv2-MIB::sysLocation.0 = STRING: NetworkNinjas Lab, Rack 2
+```
+
+You asked about `sysName.0` (`...1.1.5.0`) and got `sysLocation.0` (`...1.1.6.0`), the next leaf in the tree. That's the whole trick. GETNEXT is also forgiving where GET is strict:
+
+```bash
+snmpgetnext -v2c -c nn-monitor 10.0.0.11 system
+```
+
+```
+SNMPv2-MIB::sysDescr.0 = STRING: Linux agent 6.8.0-50-generic ...
+```
+
+`system` isn't an object with a value, it's a branch. GETNEXT happily answers with the first leaf inside it. Feed each answer back in as the next question and you can crawl the entire MIB without knowing a single OID in advance.
+
+## Step 3: WALK, GETNEXT on repeat
+
+That crawl is exactly what `snmpwalk` automates. It sends GETNEXT, feeds the answer back in, and stops as soon as an answer falls outside the branch you started from:
+
+```bash
+snmpwalk -v2c -c nn-monitor 10.0.0.11 system
+```
+
+You'll get 37 lines: the scalars you know, then the `sysOR` table of MIB modules the agent implements. Now count what it cost. The `-d` flag dumps every packet; each request starts with a `Sending` line:
+
+```bash
+snmpwalk -d -v2c -c nn-monitor 10.0.0.11 system 2>&1 | grep -c '^Sending'
+```
+
+```
+38
+```
+
+**One request per object**, plus one final request whose answer falls outside `system` and tells the walk to stop. On a 48-port switch, walking the interface table this way means thousands of round trips.
+
+While you have `-d` output in front of you, look at one packet:
+
+```bash
+snmpget -d -v2c -c nn-monitor 10.0.0.11 sysName.0 2>&1 | head -5
+```
+
+```
+Sending 47 bytes to UDP: [10.0.0.11]:161->[0.0.0.0]:45411
+0000: 30 2D 02 01  01 04 0A 6E  6E 2D 6D 6F  6E 69 74 6F    0-.....nn-monito
+0016: 72 A0 1C 02  04 17 36 97  E0 02 01 00  02 01 00 30    r.....6........0
+```
+
+There's your community string, `nn-monitor`, readable in the right-hand column. That's the plaintext weakness from `snmp-versions-and-communities`, seen with your own eyes. Hold that thought until the v3 module.
+
+## Step 4: GETBULK, many objects per request
+
+SNMPv2c added **GETBULK**: "give me the next *N* objects in one response." `snmpbulkwalk` is a walk built on it:
+
+```bash
+snmpbulkwalk -d -v2c -c nn-monitor 10.0.0.11 system 2>&1 | grep -c '^Sending'
+```
+
+```
+4
+```
+
+Same 37 objects, **4 requests instead of 38**. net-snmp asks for 10 repetitions per request by default. Try the interface table, which is bigger:
+
+```bash
+snmpwalk -d -v2c -c nn-monitor 10.0.0.11 ifTable 2>&1 | grep -c '^Sending'
+snmpbulkwalk -d -v2c -c nn-monitor 10.0.0.11 ifTable 2>&1 | grep -c '^Sending'
+```
+
+Roughly 67 against 7. And the results are identical; GETBULK changes how objects are packed, never which objects come back:
+
+```bash
+snmpwalk -Oqv -v2c -c nn-monitor 10.0.0.11 ifDescr
+snmpbulkwalk -Oqv -v2c -c nn-monitor 10.0.0.11 ifDescr
+```
+
+To see the raw operation, use `snmpbulkget`. `-Cr3` asks for three repetitions; `-Cn0` says none of the OIDs are "non-repeaters" (objects fetched once, like a GET):
+
+```bash
+snmpbulkget -Cn0 -Cr3 -v2c -c nn-monitor 10.0.0.11 system
+```
+
+```
+SNMPv2-MIB::sysDescr.0 = STRING: Linux agent ...
+SNMPv2-MIB::sysObjectID.0 = OID: NET-SNMP-MIB::netSnmpAgentOIDs.10
+DISMAN-EVENT-MIB::sysUpTimeInstance = Timeticks: (2497) 0:00:24.97
+```
+
+The rule of thumb: **GET** when you know the exact objects (a dashboard polling three counters), **BULKWALK** when you need a whole table. Plain GETNEXT walking only survives for SNMPv1 gear, which has no GETBULK.
+
+## Step 5: Shape the output with -O
+
+The same answer can be printed many ways, and choosing the right one saves you from fighting the output in scripts:
+
+| Flag | Output for sysName.0 | Use it when |
+|------|----------------------|-------------|
+| (none) | `SNMPv2-MIB::sysName.0 = STRING: edge-sw-01` | Reading by eye |
+| `-Os` | `sysName.0 = STRING: edge-sw-01` | Less noise, still labelled |
+| `-On` | `.1.3.6.1.2.1.1.5.0 = STRING: edge-sw-01` | You need the real OID |
+| `-Of` | `.iso.org.dod.internet.mgmt.mib-2.system.sysName.0 = ...` | Seeing the full tree path |
+| `-Oq` | `SNMPv2-MIB::sysName.0 edge-sw-01` | Name and value, no type |
+| `-Oqv` | `edge-sw-01` | Scripts: just the value |
+
+Try a couple:
+
+```bash
+snmpget -On -v2c -c nn-monitor 10.0.0.11 sysName.0
+snmpget -Oqv -v2c -c nn-monitor 10.0.0.11 sysName.0
+```
+
+And when you need to translate between names and numbers without asking any agent at all, `snmptranslate` reads the local MIB files:
+
+```bash
+snmptranslate -On SNMPv2-MIB::sysName.0
+snmptranslate 1.3.6.1.2.1.2.2.1.10
+```
+
+```
+.1.3.6.1.2.1.1.5.0
+IF-MIB::ifInOctets
+```
+
+## Verify
+
+✅ **Objective 1:** GETNEXT from `sysName.0` returns `sysLocation.0`.
+
+✅ **Objective 2:** `-On` prints the full numeric OID `.1.3.6.1.2.1.1.5.0`.
+
+✅ **Objective 3:** `snmpbulkwalk` and `snmpwalk` return the same `ifDescr` values.
+
+✅ **Objective 4:** walking `system` with GETBULK takes fewer requests than with GETNEXT.
+
+## Troubleshooting
+
+- **Timeouts?** The agent needs a few seconds on first boot to install net-snmp. Check `docker exec -it clab-snmp-get-walk-bulk-agent ps` lists `snmpd`. If you typed the community by hand, it's `nn-monitor`.
+- **`No Such Instance` on a scalar?** You forgot the `.0`.
+- **`No Such Object`?** The name or number doesn't exist in this agent's MIB. Check it with `snmptranslate`.
+- **Your ifIndex numbers differ from the examples?** Expected: on Linux, the ifIndex is the kernel's interface number, and it changes from deploy to deploy.
+
+## Tear down
+
+```bash
+containerlab destroy -t topology.clab.yml
+```
+
+## What you learned
+
+- **GET** fetches exactly the instances you name; scalars live at `.0`.
+- **GETNEXT** returns the next object in tree order, which lets a manager discover a MIB it knows nothing about.
+- **WALK** is GETNEXT on repeat: one request per object. **GETBULK** (v2c and later) packs many objects into each response, so `snmpbulkwalk` gets the same answer in a fraction of the requests.
+- **`-O` flags** reshape output: `-Oqv` for scripts, `-On` for the real OID, and `snmptranslate` converts names to numbers offline.
+- A v2c packet carries the community string **in clear text**, readable in a plain packet dump.
+
+**Next:** in `snmp-interface-table` you'll point these tools at the table every monitoring system lives on, and turn its counters into traffic rates.

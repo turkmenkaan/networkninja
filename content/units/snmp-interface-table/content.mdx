@@ -1,0 +1,210 @@
+# Reading the Interface Table
+
+Ask any network engineer what they actually poll with SNMP and the answer is almost always the same: **interfaces**. Is the port up? How much traffic is going through it? Every bandwidth graph you have ever seen is built from a handful of columns in one table, polled every minute or so, with a bit of arithmetic on top.
+
+In this lab you'll unlock that table on the agent, learn to find a specific port's row, and turn a raw byte counter into a bits-per-second rate.
+
+## Topology
+
+<ASTopology
+  nodeShape="router"
+  eyebrow="Lab topology"
+  nodes={[
+    { id: "nms", name: "nms", sublabel: ["manager / poller", "eth1 10.0.0.10/24"], col: 0, row: 0 },
+    { id: "agent", name: "agent", sublabel: ["snmpd, view: system only", "eth1 10.0.0.11/24"], col: 1, row: 0 },
+  ]}
+  links={[{ from: "nms", to: "agent", label: "UDP 161" }]}
+  legend="Management LAN 10.0.0.0/24 (nms .10, agent .11, on eth1)"
+  caption={<>The <strong>agent</strong> answers <code>nn-monitor</code>, but that community is tied to a <strong>view</strong> that only contains the system group. The interface table is there; you just aren't allowed to see it yet.</>}
+/>
+
+## Deploy the lab
+
+Download the lab and unzip it. From inside the unzipped folder, run:
+
+```bash
+containerlab deploy -t topology.clab.yml
+```
+
+Give it ten seconds to install net-snmp.
+
+## Step 1: Find the wall
+
+From the manager, walk the interface descriptions:
+
+```bash
+docker exec -it clab-snmp-interface-table-nms snmpwalk -v2c -c nn-monitor 10.0.0.11 ifDescr
+```
+
+```
+IF-MIB::ifDescr = No more variables left in this MIB View (It is past the end of the MIB tree)
+```
+
+But the system group still answers:
+
+```bash
+docker exec -it clab-snmp-interface-table-nms snmpget -v2c -c nn-monitor 10.0.0.11 sysName.0
+```
+
+```
+SNMPv2-MIB::sysName.0 = STRING: edge-sw-01
+```
+
+The community works, so this isn't an access problem in the yes/no sense. It's a **view** problem. Notice the wording: the agent doesn't say "denied", it says there's nothing more *in this MIB View*. To a manager using `nn-monitor`, the interface table simply does not exist.
+
+## Step 2: Read the agent's config
+
+```bash
+docker exec -it clab-snmp-interface-table-agent cat /etc/snmp/snmpd.conf
+```
+
+The two lines that matter:
+
+```
+view monitoring included .1.3.6.1.2.1.1
+rocommunity nn-monitor 10.0.0.0/24 -V monitoring
+```
+
+A **view** is a named list of OID subtrees. `view monitoring included .1.3.6.1.2.1.1` puts the system group (and everything under it) into a view called `monitoring`. The `-V monitoring` on the community line says "this community can only see that view". This is the **View-based Access Control Model (VACM)**, and it's how you give a monitoring system exactly what it needs and nothing more. Real devices use it to hide things like routing tables or ARP caches from a poller that has no business reading them.
+
+## Step 3: Widen the view
+
+Two subtrees hold interface data:
+
+- **`.1.3.6.1.2.1.2`**, the `interfaces` group: `ifNumber` and the original **ifTable** (descriptions, status, 32-bit counters).
+- **`.1.3.6.1.2.1.31`**, `ifMIB`: the **ifXTable** extension (`ifName`, 64-bit counters, `ifHighSpeed`).
+
+Open the agent's config and add both, under the `TODO` markers:
+
+```bash
+docker exec -it clab-snmp-interface-table-agent vi /etc/snmp/snmpd.conf
+```
+
+```
+view monitoring included .1.3.6.1.2.1.2
+view monitoring included .1.3.6.1.2.1.31
+```
+
+Then reload:
+
+```bash
+docker exec -it clab-snmp-interface-table-agent pkill -HUP snmpd
+```
+
+Walk again:
+
+```bash
+docker exec -it clab-snmp-interface-table-nms snmpwalk -v2c -c nn-monitor 10.0.0.11 ifDescr
+```
+
+```
+IF-MIB::ifDescr.1 = STRING: lo
+IF-MIB::ifDescr.1030 = STRING: eth0
+IF-MIB::ifDescr.1032 = STRING: eth1
+```
+
+## Step 4: Find your port's row
+
+Everything in ifTable is indexed by **ifIndex**, the number after the last dot. Here, `eth1` is row `1032`. Yours will be different: on Linux the ifIndex is the kernel's interface number, and it changes every time the lab is deployed. Real routers are often just as unpredictable, especially after line cards are swapped. So a poller always **looks the index up first** by walking `ifDescr` (or `ifName`), and never hard-codes it.
+
+For the rest of this lab, substitute your own eth1 index wherever you see `1032`. Read several columns of that row in one request:
+
+```bash
+docker exec -it clab-snmp-interface-table-nms snmpget -v2c -c nn-monitor 10.0.0.11 \
+  ifDescr.1032 ifType.1032 ifAdminStatus.1032 ifOperStatus.1032 ifInOctets.1032 ifOutOctets.1032
+```
+
+```
+IF-MIB::ifDescr.1032 = STRING: eth1
+IF-MIB::ifType.1032 = INTEGER: ethernetCsmacd(6)
+IF-MIB::ifAdminStatus.1032 = INTEGER: up(1)
+IF-MIB::ifOperStatus.1032 = INTEGER: up(1)
+IF-MIB::ifInOctets.1032 = Counter32: 1036
+IF-MIB::ifOutOctets.1032 = Counter32: 1046
+```
+
+Two status columns, and the difference matters:
+
+- **`ifAdminStatus`** is what the operator *asked for*: has someone shut the port?
+- **`ifOperStatus`** is what's actually *happening*: is it passing traffic?
+
+Admin up and oper down is the classic alarm: someone wants that link up and it isn't. Admin down and oper down is just a port someone turned off on purpose.
+
+Want the whole table at once? `snmptable` lays it out in columns:
+
+```bash
+docker exec -it clab-snmp-interface-table-nms snmptable -Cb -v2c -c nn-monitor 10.0.0.11 ifTable
+```
+
+## Step 5: Counters are not rates
+
+`ifInOctets` is a **counter**: the total number of bytes received since the counter started. It only ever goes up. On its own, `1036` tells you almost nothing. What you want is "bytes per second *right now*", and you get it by sampling twice:
+
+**rate (bits/s) = (second sample - first sample) x 8 / seconds between samples**
+
+Let's make some traffic and measure it. This shell on the manager starts a stream of large pings in the background, samples eth1's input counter, waits ten seconds, samples again, and does the arithmetic (replace `1032` with your index):
+
+```bash
+docker exec -it clab-snmp-interface-table-nms sh -c '
+  ping -q -s 1400 -i 0.05 -c 400 10.0.0.11 >/dev/null &
+  a=$(snmpget -Oqv -v2c -c nn-monitor 10.0.0.11 ifHCInOctets.1032)
+  sleep 10
+  b=$(snmpget -Oqv -v2c -c nn-monitor 10.0.0.11 ifHCInOctets.1032)
+  echo "$(( (b - a) * 8 / 10 )) bit/s"'
+```
+
+```
+211239 bit/s
+```
+
+About 20 pings a second at roughly 1450 bytes each on the wire comes to roughly 230 kbit/s, so the measurement is in the right place. That one line of arithmetic is what every monitoring system does to draw an interface graph.
+
+## Step 6: Why 64-bit counters exist
+
+You used `ifHCInOctets` above, not `ifInOctets`. Here's why. Compare the two speed columns for eth1:
+
+```bash
+docker exec -it clab-snmp-interface-table-nms snmpget -v2c -c nn-monitor 10.0.0.11 ifSpeed.1032 ifHighSpeed.1032
+```
+
+```
+IF-MIB::ifSpeed.1032 = Gauge32: 4294967295
+IF-MIB::ifHighSpeed.1032 = Gauge32: 10000
+```
+
+`ifSpeed` is in bits per second and only 32 bits wide, so it tops out at 4,294,967,295, about 4.3 Gbit/s. This virtual link reports 10 Gbit/s, so `ifSpeed` is simply pinned at its maximum, and you have to read `ifHighSpeed` (in Mbit/s) instead.
+
+The 32-bit octet counters have the same problem, and it's nastier. `ifInOctets` **wraps** back to zero after 4,294,967,295 bytes. At a full 1 Gbit/s that's every 34 seconds; at 10 Gbit/s, every 3.4 seconds. Poll once a minute and the counter can wrap more than once between samples, and your graph becomes fiction. The **ifXTable** "high capacity" counters (`ifHCInOctets`, `ifHCOutOctets`) are 64 bits wide and won't wrap for centuries. They need SNMPv2c or later (v1 has no 64-bit counter type), and RFC 2863 requires them on any interface faster than 20 Mbit/s for exactly this reason.
+
+## Verify
+
+✅ **Objective 1:** walking `ifDescr` returns the interfaces, including `eth1`.
+
+✅ **Objective 2:** eth1's `ifOperStatus` is `up`.
+
+✅ **Objective 3:** eth1's `ifInOctets` is readable and above zero.
+
+✅ **Objective 4:** eth1's 64-bit `ifHCInOctets` is readable and above zero.
+
+## Troubleshooting
+
+- **`ifDescr` works but `ifHCInOctets` says `No Such Object`?** You added the interfaces group but not `ifMIB`. The 64-bit counters live under `.1.3.6.1.2.1.31`, a separate branch.
+- **Nothing changed after editing?** Reload with `pkill -HUP snmpd` on the agent. `docker logs clab-snmp-interface-table-agent` shows `Reconfiguring daemon` each time it re-reads the file. (`duplicate registration: MIB modules ipAddressTable` and `systemstats_linux: unexpected header length` there are harmless.)
+- **`Unknown Object Identifier (Index out of range)`?** You left an index off, or used one from the examples. Walk `ifDescr` to find your eth1 index.
+- **A rate of 0?** The ping must be running while you sample, and both samples must read the same row.
+
+## Tear down
+
+```bash
+containerlab destroy -t topology.clab.yml
+```
+
+## What you learned
+
+- A **view** (`view <name> included <subtree>`) limits what a community can see, and `rocommunity ... -V <view>` applies it. Outside the view, objects simply don't exist.
+- Interface data lives in **ifTable** (`.1.3.6.1.2.1.2`) and **ifXTable** (`.1.3.6.1.2.1.31`), one row per interface, indexed by **ifIndex**. Look the index up; never assume it.
+- **ifAdminStatus** is the intent, **ifOperStatus** is reality, and the gap between them is the alarm.
+- Counters only go up. A **rate** is the difference between two samples, times 8, divided by the interval.
+- 32-bit counters wrap in seconds on fast links; use the 64-bit **ifHC** counters and `ifHighSpeed`.
+
+**Next:** `snmp-polling-capstone`. A blank agent, and you build all of this yourself.

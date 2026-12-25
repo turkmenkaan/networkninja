@@ -1,0 +1,21 @@
+id: snmp-polling-capstone
+type: lab
+mode: challenge
+title: "Capstone: Make It Pollable"
+summary: "From a blank snmpd.conf, build a read-only community and a view that expose exactly the system and interface MIBs, then prove a monitoring system can read them."
+path: snmp-fundamentals
+module: snmp-polling-v2c
+difficulty: intermediate
+estimated_minutes: 30
+prerequisites: [snmp-interface-table, lab-environment-setup]
+tags: [snmp, lab, snmpv2c, capstone, challenge, vacm]
+
+# Ignored in Tier 1; consumed by the Tier 2 runner for scheduling/sizing.
+runtime:
+  nodes: 2
+  est_ram_mb: 256
+  images: [alpine]
+  est_boot_seconds: 20
+
+status: published
+version: 1

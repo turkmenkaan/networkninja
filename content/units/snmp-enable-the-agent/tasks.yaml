@@ -1,0 +1,69 @@
+# Objectives + verification for snmp-enable-the-agent.
+# Each check is read-only and idempotent: it observes state, never changes it.
+# Tier 1 renders these as a self-verify checklist (display_command is what
+# the learner runs). Tier 2 executes the identical checks to auto-grade.
+#
+# JSON-wrap pattern (docs/curriculum/snmp-fundamentals.md): net-snmp prints
+# text, so each check runs an snmp* tool with -Oqv (value only) on nms and
+# pipes it through `jq -R` to wrap it as {"value": ...}. jq is installed on
+# nms by topology.clab.yml.
+#
+# Verification status is recorded in the commit that last touched this file
+# and in the per-unit report; status in meta.yaml stays `planned` until a
+# real containerlab deploy has passed every check below.
+
+objectives:
+  - id: community-answers
+    description: "The agent answers the nn-monitor community: sysName.0 comes back as 'agent'."
+    display_command: "docker exec -it clab-snmp-enable-the-agent-nms snmpget -v2c -c nn-monitor 10.0.0.11 sysName.0"
+    check:
+      node: nms
+      command: "snmpget -Oqv -v2c -c nn-monitor -t 2 -r 1 10.0.0.11 sysName.0 | jq -R '{value: .}'"
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "agent"
+    hint: >
+      A timeout means snmpd is not accepting nn-monitor yet. Check that the
+      rocommunity line is spelled exactly `rocommunity nn-monitor 10.0.0.0/24`
+      and that you reloaded with `pkill -HUP snmpd` after saving.
+
+  - id: location-set
+    description: "sysLocation.0 reads 'NetworkNinjas Lab, Rack 2'."
+    display_command: "docker exec -it clab-snmp-enable-the-agent-nms snmpget -v2c -c nn-monitor 10.0.0.11 sysLocation.0"
+    check:
+      node: nms
+      command: "snmpget -Oqv -v2c -c nn-monitor -t 2 -r 1 10.0.0.11 sysLocation.0 | jq -R '{value: .}'"
+      parse: json
+      assert:
+        path: "$.value"
+        contains: "Rack 2"
+    hint: "Add `sysLocation NetworkNinjas Lab, Rack 2` to snmpd.conf and reload snmpd."
+
+  - id: contact-set
+    description: "sysContact.0 reads 'noc@networkninja.example'."
+    display_command: "docker exec -it clab-snmp-enable-the-agent-nms snmpget -v2c -c nn-monitor 10.0.0.11 sysContact.0"
+    check:
+      node: nms
+      command: "snmpget -Oqv -v2c -c nn-monitor -t 2 -r 1 10.0.0.11 sysContact.0 | jq -R '{value: .}'"
+      parse: json
+      assert:
+        path: "$.value"
+        contains: "noc@networkninja.example"
+    hint: "Add `sysContact noc@networkninja.example` to snmpd.conf and reload snmpd."
+
+  - id: public-rejected
+    description: "The default community 'public' gets no answer."
+    display_command: "docker exec -it clab-snmp-enable-the-agent-nms snmpget -v2c -c public -t 2 -r 0 10.0.0.11 sysName.0"
+    check:
+      node: nms
+      # A wrong community is silently dropped, so the client just times out.
+      # Wrap the outcome as {"value": "accepted"|"rejected"}.
+      command: "(snmpget -v2c -c public -t 2 -r 0 10.0.0.11 sysName.0 >/dev/null 2>&1 && echo accepted || echo rejected) | jq -R '{value: .}'"
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "rejected"
+    hint: >
+      Only nn-monitor should work. If public answers, you added a second
+      rocommunity line (or used `rocommunity public`); remove it and reload.
