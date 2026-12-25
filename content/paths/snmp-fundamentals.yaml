@@ -30,7 +30,7 @@ modules:
       - { id: snmp-oids-and-mibs,           status: published }
       - { id: snmp-versions-and-communities, status: published }
       - { id: lab-environment-setup,        status: published }
-      - { id: snmp-observe-a-walk,          status: planned }
+      - { id: snmp-observe-a-walk,          status: published }
 
   - id: snmp-polling-v2c
     title: "Polling with SNMPv2c"
