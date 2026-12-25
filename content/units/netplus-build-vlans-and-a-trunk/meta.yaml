@@ -1,0 +1,21 @@
+id: netplus-build-vlans-and-a-trunk
+type: lab
+title: "Build VLANs and a Trunk"
+summary: "Two switches, four hosts, two VLANs. Put each host in its VLAN, carry both VLANs across one trunk, and prove the two broadcast domains still cannot see each other."
+path: network-plus-labs
+module: switching
+difficulty: beginner
+estimated_minutes: 30
+prerequisites: [netplus-vlans-and-trunking, lab-environment-setup]
+tags: [network-plus, lab, vlan, trunking, 802.1q]
+mode: guided
+
+# Ignored in Tier 1; consumed by the Tier 2 runner for scheduling/sizing.
+runtime:
+  nodes: 6
+  est_ram_mb: 768
+  images: [alpine]
+  est_boot_seconds: 30
+
+status: published
+version: 1

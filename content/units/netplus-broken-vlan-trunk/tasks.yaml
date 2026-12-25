@@ -1,0 +1,131 @@
+# Objectives + verification for netplus-broken-vlan-trunk (BROKEN mode).
+#
+# These objectives describe the FIXED END STATE, taken straight from the VLAN
+# plan that content.mdx publishes. None of them names a fault, points at a file,
+# or says which device is misconfigured, so any correct fix passes and reading
+# this file gives nothing away. Hints nudge toward a METHOD only.
+#
+# The VLAN plan being graded:
+#   VLAN 10   10.0.10.0/24   h1 10.0.10.11 (floor 1), h3 10.0.10.13 (floor 2)
+#   VLAN 20   10.0.20.0/24   h2 10.0.20.12 (floor 1), h4 10.0.20.14 (floor 2)
+#   The inter-switch link is a trunk and carries both VLANs.
+#   There is no router, so the two VLANs must not be able to reach each other.
+#
+# Two objectives are NEGATIVE. They exist because the laziest way to make every
+# ping succeed is to put every port in one VLAN, or to allow every VLAN
+# everywhere and let untagged traffic flood. Both of those destroy the
+# segmentation the plan is built on, and both fail objectives 3 and 4.
+#
+# ============================ TO-CONFIRM ============================
+# NOTHING HERE HAS BEEN RUN. Every assertion is derived from documented tool
+# behaviour and schemas, not from a live deploy. Confirm:
+#   - `bridge -j vlan show dev eth3` shape. Assumed:
+#       [{"ifname":"eth3","vlans":[{"vlan":10,...},{"vlan":20,...}]}]
+#     The key names here vary by iproute2 version, and some versions collapse
+#     adjacent VIDs into a {"vlan":N,"vlanEnd":M} range. VIDs 10 and 20 are not
+#     adjacent so a range should not form, but confirm both points on the
+#     alpine:3.22 iproute2 build before trusting objective 5.
+#   - that `bridge vlan show` accepts `dev <port>` on that same build.
+#   - `ping` exit status is a reliable reachability signal for the wrapper
+#     below (busybox ping vs iputils ping: iputils is installed on every host).
+#   - jq present on every node running a check (installed in each boot.sh).
+#   - the two negative objectives assume no route to the other subnet exists at
+#     all, so `ping` fails immediately with "Network is unreachable" and exits
+#     non-zero. Confirm that is what the wrapper sees.
+# Verification must prove BOTH halves of a broken lab: that it boots with the
+# symptoms content.mdx describes, and that applying solution/ makes every
+# objective here pass. It must also fix the two faults one at a time, in both
+# orders, and confirm each fix alone moves exactly the objectives that
+# solution/solution.mdx says it moves. A clean static review is PARTIAL,
+# never PASS.
+# ===================================================================
+
+objectives:
+  - id: vlan10-crosses-trunk
+    description: "h1 reaches h3 (10.0.10.13), so VLAN 10 works end to end across both switches."
+    display_command: "docker exec -it clab-netplus-broken-vlan-trunk-h1 ping -c 3 10.0.10.13"
+    check:
+      node: h1
+      command: >-
+        sh -c 'ping -c 3 -W 2 10.0.10.13 >/dev/null 2>&1 && echo reachable || echo unreachable' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "reachable"   # TO-CONFIRM on a real deploy.
+    hint: >
+      A ping across two switches passes through four decisions: the ingress
+      port's VLAN, the trunk at this end, the trunk at the far end, and the
+      egress port's VLAN. `bridge vlan show` on both switches prints all four,
+      and comparing them side by side is faster than reasoning about any one of
+      them alone. If ARP never resolves, `ip neigh show` will say so.
+
+  - id: vlan20-crosses-trunk
+    description: "h2 reaches h4 (10.0.20.14), so VLAN 20 works end to end across both switches."
+    display_command: "docker exec -it clab-netplus-broken-vlan-trunk-h2 ping -c 3 10.0.20.14"
+    check:
+      node: h2
+      command: >-
+        sh -c 'ping -c 3 -W 2 10.0.20.14 >/dev/null 2>&1 && echo reachable || echo unreachable' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "reachable"   # TO-CONFIRM on a real deploy.
+    hint: >
+      "Works inside one switch, stops between them" is a distinctive shape, and
+      it points at the link between the switches rather than at either host. A
+      trunk is an agreement with two ends: it is not enough for one end to be
+      willing to send a VLAN if the other end is not willing to accept it. Watch
+      the trunk with `tcpdump -e -n -i eth3` while you ping and read the tag on
+      the frames.
+
+  - id: vlans-stay-separate
+    description: "NEGATIVE: h1 (VLAN 10) cannot reach h2 (10.0.20.12, VLAN 20). There is no router, so the two broadcast domains stay isolated."
+    display_command: "docker exec -it clab-netplus-broken-vlan-trunk-h1 ping -c 2 -W 2 10.0.20.12"
+    check:
+      node: h1
+      command: >-
+        sh -c 'ping -c 2 -W 2 10.0.20.12 >/dev/null 2>&1 && echo reachable || echo unreachable' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "unreachable"   # TO-CONFIRM on a real deploy.
+    hint: >
+      Restore the plan, not more than the plan. Collapsing everything into one
+      VLAN, or allowing every VLAN on every port, makes pings succeed while
+      deleting the segmentation the design exists for. Both VLANs working and
+      still being unable to see each other is the point, not an accident.
+
+  - id: guest-host-isolated-from-other-vlan
+    description: "NEGATIVE: h3 (VLAN 10) cannot reach h4 (10.0.20.14, VLAN 20), even though both hang off the same switch."
+    display_command: "docker exec -it clab-netplus-broken-vlan-trunk-h3 ping -c 2 -W 2 10.0.20.14"
+    check:
+      node: h3
+      command: >-
+        sh -c 'ping -c 2 -W 2 10.0.20.14 >/dev/null 2>&1 && echo reachable || echo unreachable' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "unreachable"   # TO-CONFIRM on a real deploy.
+    hint: >
+      Two ports on one switch are only in the same broadcast domain if the
+      switch says they are. Check which VLAN each access port actually belongs
+      to, and remember that a host's IP address does not place it in a VLAN: the
+      port it is plugged into does.
+
+  - id: trunk-carries-both-vlans
+    description: "The far end of the inter-switch link (sw2's eth3) is a member of both VLAN 10 and VLAN 20."
+    display_command: "docker exec -it clab-netplus-broken-vlan-trunk-sw2 bridge vlan show dev eth3"
+    check:
+      node: sw2
+      command: >-
+        bridge -j vlan show dev eth3 | jq -c '{value: ([.[0].vlans[].vlan] | sort | map(tostring) | join(","))}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "10,20"   # TO-CONFIRM against real `bridge -j vlan show` output.
+    hint: >
+      Print the membership on both ends of the inter-switch link and read them
+      as a pair. A VLAN that one end tags and the other end does not allow is
+      dropped on arrival, and nothing about the link will look down while it
+      happens. Access ports appear in this output too, which makes it worth
+      reading every line rather than only the one you came for.

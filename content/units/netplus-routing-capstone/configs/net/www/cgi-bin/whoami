@@ -1,0 +1,10 @@
+#!/bin/sh
+# CGI: report the source address this server sees, one line, no decoration.
+#
+# Behind PAT, every inside host should come out of here as the edge router's
+# outside address. That is the objective, and this is the cheapest honest way
+# to observe it from the outside rather than inferring it from the inside.
+#
+# busybox httpd sets REMOTE_ADDR for CGI scripts. TO-CONFIRM on alpine:3.22.
+printf 'Content-type: text/plain\r\n\r\n'
+printf '%s\n' "${REMOTE_ADDR:-unknown}"

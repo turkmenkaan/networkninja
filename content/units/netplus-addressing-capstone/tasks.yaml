@@ -1,0 +1,193 @@
+# Objectives + verification for netplus-addressing-capstone (CHALLENGE mode).
+#
+# Blank slate: configs/ has no addressing at all, so every value asserted below
+# is something the learner derived from the requirements sheet in content.mdx.
+# The grader is identical in shape to the guided lab's; only the starting state
+# differs.
+#
+# The reference plan (parent 10.0.4.0/24, allocated largest first; gateway =
+# first usable address, department host = LAST usable address):
+#   Front Office  100 + gw = 101 -> /25   10.0.4.0/25     gw 10.0.4.1     h1 10.0.4.126
+#   Warehouse      50 + gw =  51 -> /26   10.0.4.128/26   gw 10.0.4.129   h2 10.0.4.190
+#   Lab Bench      20 + gw =  21 -> /27   10.0.4.192/27   gw 10.0.4.193   h3 10.0.4.222
+#   Kiosks          4 + gw =   5 -> /29   10.0.4.224/29   gw 10.0.4.225   h4 10.0.4.230
+#   free          10.0.4.232/29 and 10.0.4.240/28
+#
+# Each check is read-only and idempotent. Hints are collapsed in challenge mode,
+# so they are written as a last resort rather than as guidance.
+#
+# ============================ TO-CONFIRM ============================
+# NOTHING HERE HAS BEEN RUN. Every assertion is derived from documented
+# JSON schemas and tool behaviour, not from a live deploy. Confirm:
+#   - `ip -4 -j addr show <dev>` shape: [{ifname, addr_info:[{local,prefixlen}]}],
+#     and that -4 leaves ONLY IPv4 entries in addr_info.
+#   - For gateways-match-plan: that `ip -4 -j addr show` lists interfaces in
+#     ifindex order so eth1..eth4 come out in that sequence, and that the
+#     jq `test()` regex filter is available in the packaged jq.
+#   - `ip -j route show default` shape: [{dst:"default", gateway, dev}].
+#   - jq present on every node running a check (installed in each boot.sh).
+# A clean static review of this file is PARTIAL, never PASS.
+# ===================================================================
+
+objectives:
+  - id: front-office-host-addressed
+    description: "h1 carries exactly one IPv4 address on eth1: 10.0.4.126/25."
+    display_command: "docker exec -it clab-netplus-addressing-capstone-h1 ip -brief addr show eth1"
+    check:
+      node: h1
+      command: >-
+        ip -4 -j addr show eth1 | jq '{value: ([.[0].addr_info[] | .local + "/" + (.prefixlen | tostring)] | join(" "))}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "10.0.4.126/25"   # TO-CONFIRM against real `ip -4 -j addr` output.
+    hint: >
+      Front Office is the largest requirement, so it is allocated first and from
+      the start of the block. 100 devices plus a gateway is 101 usable
+      addresses, which no /26 can hold.
+
+  - id: warehouse-host-addressed
+    description: "h2 carries exactly one IPv4 address on eth1: 10.0.4.190/26."
+    display_command: "docker exec -it clab-netplus-addressing-capstone-h2 ip -brief addr show eth1"
+    check:
+      node: h2
+      command: >-
+        ip -4 -j addr show eth1 | jq '{value: ([.[0].addr_info[] | .local + "/" + (.prefixlen | tostring)] | join(" "))}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "10.0.4.190/26"   # TO-CONFIRM.
+    hint: >
+      The block above consumed 10.0.4.0 through 10.0.4.127, so this one starts
+      at 10.0.4.128. A /26 has block size 64.
+
+  - id: lab-bench-host-addressed
+    description: "h3 carries exactly one IPv4 address on eth1: 10.0.4.222/27."
+    display_command: "docker exec -it clab-netplus-addressing-capstone-h3 ip -brief addr show eth1"
+    check:
+      node: h3
+      command: >-
+        ip -4 -j addr show eth1 | jq '{value: ([.[0].addr_info[] | .local + "/" + (.prefixlen | tostring)] | join(" "))}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "10.0.4.222/27"   # TO-CONFIRM.
+    hint: >
+      Block size 32, starting on the next legal boundary after the /26 ends at
+      10.0.4.191.
+
+  - id: kiosk-host-addressed
+    description: "h4 carries exactly one IPv4 address on eth1: 10.0.4.230/29."
+    display_command: "docker exec -it clab-netplus-addressing-capstone-h4 ip -brief addr show eth1"
+    check:
+      node: h4
+      command: >-
+        ip -4 -j addr show eth1 | jq '{value: ([.[0].addr_info[] | .local + "/" + (.prefixlen | tostring)] | join(" "))}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "10.0.4.230/29"   # TO-CONFIRM.
+    hint: >
+      The smallest requirement is the easiest one to get wrong. Four kiosks plus
+      a gateway is five usable addresses. A /30 offers two, so it cannot work;
+      the smallest prefix that holds five is a /29.
+
+  - id: gateways-match-plan
+    description: "r1 holds the first usable address of each of the four subnets, one per interface, with the correct prefix on each."
+    display_command: "docker exec -it clab-netplus-addressing-capstone-r1 ip -brief addr show"
+    check:
+      node: r1
+      # One check for all four gateways: any missing address, wrong address or
+      # wrong prefix changes the joined string. `// "none"` keeps an
+      # unaddressed interface from erroring the jq expression.
+      command: >-
+        ip -4 -j addr show | jq '{value: ([.[] | select(.ifname | test("^eth[1-4]$")) | .ifname + "=" + ((.addr_info[0].local // "none") + "/" + ((.addr_info[0].prefixlen // 0) | tostring))] | join(" "))}'
+      parse: json
+      assert:
+        path: "$.value"
+        # TO-CONFIRM: also depends on interfaces being listed in eth1..eth4 order.
+        equals: "eth1=10.0.4.1/25 eth2=10.0.4.129/26 eth3=10.0.4.193/27 eth4=10.0.4.225/29"
+    hint: >
+      The router needs an address inside every segment, because that is what
+      creates the four connected routes it forwards between. Each gateway takes
+      the first usable address of its own subnet, and carries that subnet's
+      prefix length, which is different on every interface here.
+
+  - id: largest-reaches-smallest
+    description: "h1 reaches h4 (10.0.4.230), so the /25 and the /29 can talk."
+    display_command: "docker exec -it clab-netplus-addressing-capstone-h1 ping -c 3 10.0.4.230"
+    check:
+      node: h1
+      command: >-
+        sh -c 'ping -c 3 -W 2 10.0.4.230 >/dev/null 2>&1 && echo reachable || echo unreachable' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "reachable"   # TO-CONFIRM on a real deploy.
+    hint: >
+      Test the extremes of the plan against each other: the biggest subnet and
+      the smallest. If this fails, work outward from h1: its own gateway first,
+      then the far gateway, then the far host.
+
+  - id: smallest-reaches-largest
+    description: "h4 reaches h1 (10.0.4.126), proving the return path."
+    display_command: "docker exec -it clab-netplus-addressing-capstone-h4 ping -c 3 10.0.4.126"
+    check:
+      node: h4
+      command: >-
+        sh -c 'ping -c 3 -W 2 10.0.4.126 >/dev/null 2>&1 && echo reachable || echo unreachable' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "reachable"   # TO-CONFIRM on a real deploy.
+    hint: >
+      A ping proves a round trip, so this and the previous objective are not
+      redundant only in the sense that they start from different hosts: each
+      needs its own default route to exist.
+
+  - id: lab-bench-reaches-warehouse
+    description: "h3 reaches h2 (10.0.4.190), so the middle two segments route as well as the extremes."
+    display_command: "docker exec -it clab-netplus-addressing-capstone-h3 ping -c 3 10.0.4.190"
+    check:
+      node: h3
+      command: >-
+        sh -c 'ping -c 3 -W 2 10.0.4.190 >/dev/null 2>&1 && echo reachable || echo unreachable' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "reachable"   # TO-CONFIRM on a real deploy.
+    hint: >
+      Full reachability means every pair, not just the pairs you happened to
+      test. A plan with one wrong prefix often passes two of three pings.
+
+  - id: free-space-stays-unreachable
+    description: "NEGATIVE: 10.0.4.250, which the plan leaves free and unassigned, stays unreachable from h1."
+    display_command: "docker exec -it clab-netplus-addressing-capstone-h1 ping -c 2 -W 2 10.0.4.250"
+    check:
+      node: h1
+      command: >-
+        sh -c 'ping -c 2 -W 2 10.0.4.250 >/dev/null 2>&1 && echo reachable || echo unreachable' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "unreachable"   # TO-CONFIRM on a real deploy.
+    hint: >
+      Right-sized subnets are the deliverable, not merely working ones. Giving
+      every segment a /24 would make the pings pass and would fail this
+      objective, because nothing should answer in space you never allocated.
+
+  - id: mgmt-path-not-used
+    description: "NEGATIVE: h1 has no default route out of containerlab's management interface eth0."
+    display_command: "docker exec -it clab-netplus-addressing-capstone-h1 ip route show default"
+    check:
+      node: h1
+      command: >-
+        sh -c 'if ip route show default | grep -q eth0; then echo mgmt-default-present; else echo mgmt-default-absent; fi' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "mgmt-default-absent"   # TO-CONFIRM: route output prints the dev name.
+    hint: >
+      The only path between segments should be the one you built. Containerlab's
+      management interface is not part of your design and must not be carrying
+      your traffic.

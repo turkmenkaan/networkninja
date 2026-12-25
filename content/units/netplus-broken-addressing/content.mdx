@@ -1,0 +1,152 @@
+# Broken Addressing
+
+You built an addressing plan in the last lab and it worked, because you made it. This time somebody else did the work, the branch has been live since Monday, and three of the four segments are misbehaving in three different ways.
+
+There are **three independent faults** here. Each one produces a distinctive symptom, and learning to tell those symptoms apart is the actual skill: a wrong mask, a wrong gateway, and a duplicate address all present as "I cannot reach things", and each one needs a completely different fix. None of them will be named for you, and no file in this lab contains a hint.
+
+## The documented plan
+
+This is what the branch is *supposed* to look like. It came from the same requirements sheet you worked from last time.
+
+| Segment | Department | Subnet | Mask | Gateway (r1) | Host | Node |
+|---|---|---|---|---|---|---|
+| eth1 | Sales | `10.0.0.0/26` | 255.255.255.192 | 10.0.0.1 | 10.0.0.62 | h1 |
+| eth2 | Engineering | `10.0.0.64/27` | 255.255.255.224 | 10.0.0.65 | 10.0.0.94 | h2 |
+| eth3 | Ops | `10.0.0.96/28` | 255.255.255.240 | 10.0.0.97 | 10.0.0.110 | h3 |
+| eth4 | Guest wifi | `10.0.0.112/29` | 255.255.255.248 | 10.0.0.113 | 10.0.0.118 | h4 |
+
+`10.0.0.120/29` and `10.0.0.128/25` are deliberately free and must stay unassigned.
+
+Keep this table next to you. Almost every question you are about to ask is really "does reality match this".
+
+## Topology
+
+<ASTopology
+  nodeShape="router"
+  eyebrow="Lab topology"
+  nodes={[
+    { id: "h1", name: "h1", sublabel: ["Sales, REPORTED", "should be 10.0.0.62/26"], col: 0, row: 0 },
+    { id: "r1", name: "r1", sublabel: ["branch router", "gateway on all four"], col: 1, row: 0 },
+    { id: "h2", name: "h2", sublabel: ["Engineering, no reports", "should be 10.0.0.94/27"], col: 2, row: 0 },
+    { id: "h3", name: "h3", sublabel: ["Ops, REPORTED", "should be 10.0.0.110/28"], col: 0, row: 1 },
+    { id: "h4", name: "h4", sublabel: ["Guest, REPORTED", "should be 10.0.0.118/29"], col: 2, row: 1 },
+  ]}
+  links={[
+    { from: "h1", to: "r1" },
+    { from: "r1", to: "h2" },
+    { from: "h3", to: "r1" },
+    { from: "r1", to: "h4" },
+  ]}
+  legend="One 10.0.0.0/24 carved into four segments, per the plan above"
+  caption={<>The branch as designed. Three of these segments have a complaint against them. Remember that a symptom appearing on a host does not mean the fault lives on that host.</>}
+/>
+
+## The tickets
+
+Three separate reports came in. Per the method, treat them as **three separate problems** until you have evidence that they share a cause.
+
+> **Ticket 1, Sales (h1).** "I can print to the printer next to me and I can reach the router, but I cannot get to anything in Engineering or Ops. Everything on my own floor is fine."
+
+> **Ticket 2, Ops (h3).** "Nothing works. I cannot reach any other department. The router seems to be there, it answers when I ping it, but nothing past it."
+
+> **Ticket 3, Guest wifi (h4).** "The guest laptop cannot reach anything at all off the guest network. I checked the address, the mask, and the gateway against the documentation three times and they are all correct. But here is the strange part: when someone on another floor pings the guest laptop's address, they get replies. The laptop itself never sees any traffic arrive."
+
+Engineering (h2) has not complained.
+
+## Deploy the lab
+
+Download the lab and unzip it. From inside the unzipped folder:
+
+```bash
+containerlab deploy -t topology.clab.yml
+```
+
+Each node installs its tools at boot, so give it half a minute. You have full access to every node, including `r1`:
+
+```bash
+docker exec -it clab-netplus-broken-addressing-h1 sh
+```
+
+## How to work this
+
+You have three tickets and one network. Two habits matter more than any command.
+
+**Work one ticket at a time, to a conclusion.** Three faults investigated simultaneously produce six symptoms and no answers. Pick the one with the clearest story, find it, fix it, verify it, then start the next.
+
+**Do not assume the fault is where the symptom is.** The complaint arrives from wherever the user is sitting. The cause can be on that host, on the router, or on a completely different device sharing the segment. Ticket 3 is practically shouting this at you.
+
+The commands that answer addressing questions, none of which change anything:
+
+```bash
+ip -brief addr show              # address AND prefix, on every interface
+ip route show                    # connected routes and the default
+ip route get <destination>        # which decision the kernel actually makes
+ip neigh show                     # who answered, and with which MAC
+ping -c 3 <target>                # does the round trip work
+```
+
+Two of those deserve special attention in an addressing lab. **`ip route get`** makes the kernel show its reasoning, which is the difference between reading a mask and understanding its consequences. And **`ip neigh show`** tells you *who answered*, which is the only way to catch two devices claiming one address.
+
+Also: `ip -brief addr show` prints every address on an interface on one line. Read all of them, not just the first.
+
+## Your job
+
+Make reality match the documented plan, without breaking Engineering and without making the network more permissive than the plan:
+
+- Every host and every gateway carries exactly the address and prefix the table gives it, and no extras.
+- Every segment reaches every other segment, in both directions.
+- When you ping h4's planned address, it is really h4 that answers.
+- `10.0.0.200`, which the plan leaves free, stays unreachable. Widening a mask until things work is not a fix.
+- No node gains a default route out of the management interface `eth0`.
+
+Fix live with `docker exec` and `ip` commands, or durably by editing the boot script under `configs/` and redeploying. The durable version is what you would actually ship.
+
+## Verify
+
+✅ **Objective 1:** `h1` carries exactly one address on eth1, `10.0.0.62/26`.
+
+✅ **Objective 2:** `h3`'s default route is via `10.0.0.97` out of eth1.
+
+✅ **Objective 3:** r1's Guest interface carries exactly one address, `10.0.0.113/29`.
+
+✅ **Objective 4:** `h1` reaches `h2` at `10.0.0.94`.
+
+✅ **Objective 5:** `h1` sends off-segment traffic via its gateway rather than treating it as on-link.
+
+✅ **Objective 6:** `h3` reaches `h1` at `10.0.0.62`.
+
+✅ **Objective 7:** `h4` reaches `h2` at `10.0.0.94`.
+
+✅ **Objective 8:** `h1` reaches `h4` at `10.0.0.118`, and it is really h4 answering.
+
+✅ **Objective 9 (negative):** `10.0.0.200` stays unreachable from `h1`.
+
+✅ **Objective 10 (negative):** `h1` has no default route out of `eth0`.
+
+Then write the incident up: three symptoms, three root causes, three fixes, and how you proved each one. Three tickets means three write-ups, because they are three unrelated problems that happened to arrive in the same week.
+
+## If you get stuck
+
+- **Compare every host against the table**, field by field, including the prefix length. Most of this lab is that comparison done carefully.
+- **h2 is your control.** It works. Run any command on h2 first to see what the healthy answer looks like.
+- **When a host's own configuration is provably correct**, stop re-reading it and look at the other end of the wire, or at who else is on the segment.
+- **A ping that answers does not prove you reached the right device.** Check from the far side whether the traffic arrived.
+- **`docker logs clab-netplus-broken-addressing-<node>`** shows anything that failed at boot.
+- **The answer key is `solution/solution.mdx`**, with a fault list and a full walkthrough. Read it once you have found the faults, or once you are truly stuck.
+
+## Tear down
+
+```bash
+containerlab destroy -t topology.clab.yml
+```
+
+## What you learned
+
+- **Three addressing faults, three signatures.** "Reaches its own segment but nothing beyond" points at the mask. "Reaches the gateway address but nothing past it" points at what that address actually is. "Everything is configured correctly and still nothing works, but others get replies from my address" points at a duplicate.
+- **The mask is a belief about neighbours**, and `ip route get` is how you read that belief back. An on-link answer where you expected a gateway is a wrong mask, every time.
+- **`ip neigh show` answers "who replied", not "what did I configure"**, which makes it the tool for duplicate addresses.
+- **An interface can hold more than one address**, and the extra one will be the one you skimmed past.
+- **The fault is not always where the symptom is.** A host with a perfect configuration can be cut off by something else on its segment.
+- **Separate multiple problems before you start.** One root cause for three tickets is a hypothesis, and here it was wrong.
+
+**Next:** no plan, no configs, no scaffolding. `netplus-addressing-capstone` hands you a blank network and a requirements sheet, and you design and build the whole thing from nothing.

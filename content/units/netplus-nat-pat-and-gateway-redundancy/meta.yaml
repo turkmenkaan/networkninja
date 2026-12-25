@@ -1,0 +1,12 @@
+id: netplus-nat-pat-and-gateway-redundancy
+type: lesson
+title: "NAT, PAT, and Gateway Redundancy"
+summary: "How thousands of private hosts share one public address, why the return traffic still finds them, and how a gateway can fail without any host noticing."
+path: network-plus-labs
+module: routing-and-nat
+difficulty: beginner
+estimated_minutes: 16
+prerequisites: [netplus-routing-and-route-selection]
+tags: [network-plus, nat, pat, cgnat, fhrp, vrrp]
+status: published
+version: 1

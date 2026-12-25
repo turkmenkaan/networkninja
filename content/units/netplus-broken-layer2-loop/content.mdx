@@ -1,0 +1,299 @@
+# Broken: The Redundant Link
+
+Three tickets, all logged before 09:10 on a Monday.
+
+> **Reception, ground floor.** "Nothing works. The shared drive spins and gives up. Sometimes a page loads, then the next one doesn't. It's not slow exactly, it's more like it's there and then it isn't."
+
+> **Accounts, first floor.** "I pinged the reception machine like you showed me and it's answering twice? Same line twice, with a little exclamation mark. I don't know if that's good."
+
+> **Facilities.** "Both comms cabinets are warm and the switch fans are flat out. They weren't doing that on Friday."
+
+And one note from the weekend, on the job sheet, not on a ticket:
+
+> "Ran a second patch cable between the ground floor and first floor cabinets so we aren't relying on one link any more. Both ends clicked in, all four lights green. No config changes."
+
+Nothing was reconfigured. A cable was added. On Friday the building worked, and the only thing that changed was a piece of copper that was supposed to make it safer.
+
+## The floor
+
+<ASTopology
+  eyebrow="Lab topology"
+  nodes={[
+    { id: "h1", name: "h1", shape: "host", sublabel: ["reception, ground floor", "10.0.10.11/24"], col: 0, row: 0 },
+    { id: "sw1", name: "sw1", shape: "switch", sublabel: ["ground floor cabinet", "eth1 h1, eth2 + eth3 uplinks"], col: 1, row: 0 },
+    { id: "sw2", name: "sw2", shape: "switch", sublabel: ["first floor cabinet", "eth1 h2, eth2 + eth3 uplinks"], col: 2, row: 0 },
+    { id: "h2", name: "h2", shape: "host", sublabel: ["accounts, first floor", "10.0.10.12/24"], col: 3, row: 0 },
+  ]}
+  links={[
+    { from: "h1", to: "sw1" },
+    { from: "sw1", to: "sw2", label: "eth2 and eth3: TWO cables", style: "trunk" },
+    { from: "sw2", to: "h2" },
+  ]}
+  groups={[
+    { nodes: ["h1", "sw1", "sw2", "h2"], label: "one broadcast domain, 10.0.10.0/24, no VLANs" },
+  ]}
+  legend="The doubled line between the switches is two separate cables, sw1:eth2 to sw2:eth2 and sw1:eth3 to sw2:eth3. It is drawn once because both ends land on the same pair of boxes."
+  caption={<>Small, flat, and boring: one subnet, two switches, two workstations, no VLANs and no router. The only unusual thing in the picture is that the switches are joined twice.</>}
+/>
+
+There is no router in this building and there are no VLANs. Everything lives in `10.0.10.0/24`, which means everything lives in one broadcast domain: when one machine shouts, every machine hears it.
+
+## Before you deploy: read this
+
+<strong>This lab deliberately builds a real forwarding loop, and it runs in your kernel.</strong>
+
+These switches are Linux bridges inside containers. They are not simulations. Frames they forward are forwarded by the same kernel that is running your editor, so a broadcast storm in this lab is a broadcast storm on your actual machine. It will pin a core or several, it will make `docker exec` feel sticky, and it does not calm down on its own, because there is nothing in the frame that expires.
+
+So:
+
+- **Do not walk away from this lab while the loop is live.** Not for coffee, not for a meeting.
+- **Do not leave it deployed overnight.** Tear it down when you stop.
+- **Do not run a long capture or a long-running command during the storm.** You will be told exactly when to stop the storm, which is about sixty seconds from now, and everything after that point is calm and inspectable.
+- **Close what you care about first** if you are on a small or fanless laptop, and know where your terminal is.
+
+The kill switch is one command and it is printed twice below so you never have to scroll for it:
+
+```bash
+docker exec -it clab-netplus-broken-layer2-loop-sw2 ip link set eth3 down
+```
+
+That takes one of the two cables out of service and the storm stops instantly. It is not the fix. It is the equivalent of unplugging the cable at the wall so you can think, which is a completely legitimate thing to do at 09:10 on a Monday, and a completely illegitimate place to leave the network.
+
+## Deploy
+
+Download the lab and unzip it. From inside the unzipped folder:
+
+```bash
+containerlab deploy -t topology.clab.yml
+```
+
+Each node installs its tools at boot, so give it half a minute. The container names are long, so park the prefix in a variable:
+
+```bash
+export L=clab-netplus-broken-layer2-loop
+docker exec -it $L-h1 sh
+docker exec -it $L-sw1 sh
+```
+
+You have full access to every node, switches included.
+
+## Observe the symptoms, then stop
+
+Work through these four quickly. Do not go exploring yet. There is a `sixty seconds` budget here and the point is to collect evidence, not to understand it.
+
+**One. Ping across the building.**
+
+```bash
+docker exec -it $L-h1 ping -c 10 10.0.10.12
+```
+
+Read every line of the output rather than just the summary. Note anything that arrives more than once, anything with a wildly different round-trip time from its neighbours, and what the loss figure says compared to what the lines above it say.
+
+**Two. Counters on both uplinks, twice, five seconds apart.**
+
+```bash
+docker exec -it $L-sw1 ip -s link show eth2
+docker exec -it $L-sw1 ip -s link show eth3
+```
+
+A counter is only ever interesting as a rate, so run the pair twice and subtract. Compare the numbers against the amount of traffic you actually generated: ten pings is twenty frames.
+
+**Three. The MAC address table, twice in a row.**
+
+```bash
+docker exec -it $L-sw1 bridge fdb show
+docker exec -it $L-sw1 bridge fdb show
+```
+
+Look specifically for the entry for h1's or h2's MAC address and which port it was learned on. Then look at the same entry in the second output. A switch that changes its mind about where a machine is, twice a second, is telling you something specific.
+
+**Four. What this is doing to your own machine.**
+
+```bash
+docker stats --no-stream
+```
+
+**Now stop the storm.** This is the kill switch again:
+
+```bash
+docker exec -it $L-sw2 ip link set eth3 down
+```
+
+Because the two ends are a single cable, sw1's `eth3` loses carrier at the same moment. Give it a couple of seconds and re-run the ping. You should now be looking at a quiet, ordinary, working network with one obvious deficiency: the redundancy that the weekend work installed is currently sitting on the floor, switched off, by you.
+
+That is the state you diagnose from, and that is the state you have to leave behind.
+
+## Background: what a second cable is supposed to cost
+
+You can do this lab without the next three sections. You cannot write the incident up without them, and the exam asks about all three.
+
+### An Ethernet frame has no TTL, and that is the whole problem
+
+An IP packet carries a time-to-live. Every router that forwards it decrements the field, and a packet that somehow ends up in a routing loop dies after at most 255 hops. The loop is still a fault, but it is a self-limiting fault.
+
+An Ethernet frame has no such field. Nothing in the header counts hops, nothing in it expires, and a switch has no way to recognise a frame it has already seen. So when a frame with a broadcast destination enters a network that contains a physical loop, this happens:
+
+1. sw1 receives a broadcast on the port facing h1. A broadcast is flooded out of every other port, so it goes out of both uplinks.
+2. sw2 receives the same frame twice, once on each uplink. It floods each copy out of every other port, which includes the other uplink and the port facing h2.
+3. sw1 now receives copies back from sw2 on both uplinks and floods them again.
+
+The frame count does not merely fail to fall, it multiplies at every pass, in both directions, forever. That is a **broadcast storm**, and it is why a Layer 2 loop is not a degraded network but a dead one. Three separate things then go wrong at once:
+
+- **Bandwidth is consumed** by copies of the same frame, until real traffic cannot get a turn.
+- **Switch CPUs saturate**, because flooding, and updating the MAC table over and over, is work.
+- **The MAC address table is destroyed.** This is the subtle one. sw1 sees h1's source MAC arriving on the uplink from sw2 (it went round the loop), so it learns h1 as reachable through the uplink, which is wrong. A moment later it sees it on the access port again and moves it back. That is **MAC flapping**, and while it lasts, the switch is misdelivering ordinary unicast traffic, not just the broadcasts.
+
+And the duplicate ping replies are the same mechanism seen from the end station: two copies of one request reach h2 by two paths, h2 answers both, because as far as h2 is concerned it was asked twice.
+
+### Spanning tree, in the order the protocol does it
+
+Spanning tree exists to turn a physical loop into usable redundancy. It does not remove the loop. It leaves the cable in place and refuses to use it, and it keeps refusing until the path it is using fails. Redundancy without a protocol to arbitrate it is not redundancy, it is an outage with a spare cable attached.
+
+Every switch running it sends and listens for BPDUs, and the algorithm runs in this order:
+
+1. **Elect one root bridge** for the whole broadcast domain. Lowest **bridge ID** wins.
+2. **Every other switch works out its cheapest path to the root**, and the port that path leaves by becomes its **root port**.
+3. **Each link elects a designated port**, the one end of the link that is allowed to forward towards everybody downstream.
+4. **Every remaining port is not needed**, and is held in a state where it does not forward, does not learn, and only listens for BPDUs, so it notices immediately if the active path dies.
+
+### The root election is decided by a number you should have chosen
+
+The bridge ID is **priority first, then MAC address**. Priority is a configurable number, default 32768 on essentially every switch ever sold. The MAC address is a tiebreaker nobody chose.
+
+If every switch in your network is left on the default priority, the election is decided entirely by MAC address, and lower wins. Older hardware tends to have lower MACs. So the default behaviour of spanning tree is to hand the root of your network to **the oldest, slowest, cheapest switch in the building**, which is very likely the access switch under someone's desk. Everything then paths through it.
+
+The fix is not clever, it is only a decision: set the priority deliberately on the switch you want as root, and set a second value on the switch you want to take over if the first one dies. Two commands, at install time, and the topology is yours instead of accidental. `solution/sw1/boot.sh` and `solution/sw2/boot.sh` do exactly that, and say why.
+
+### The honesty note: 802.1D states here, RSTP roles on the exam
+
+<strong>Read this before you go looking for port roles in the output, because you will not find them.</strong>
+
+A Linux bridge runs **802.1D**, the original 1990 spanning tree, and it reports port **states**:
+
+<StateMachine
+  eyebrow="802.1D port states, which is what a Linux bridge reports"
+  states={[
+    { id: "disabled", label: "Disabled", row: 0, note: "port down, or STP off" },
+    { id: "blocking", label: "Blocking", row: 1, note: "the redundant port lives here" },
+    { id: "listening", label: "Listening", row: 2, note: "BPDUs only" },
+    { id: "learning", label: "Learning", row: 3, note: "builds the MAC table" },
+    { id: "forwarding", label: "Forwarding", row: 4, note: "the one active path" },
+  ]}
+  transitions={[
+    { from: "disabled", to: "blocking", label: "port enabled" },
+    { from: "blocking", to: "listening", label: "this port is not the one to block" },
+    { from: "listening", to: "learning", label: "forward delay, 15s" },
+    { from: "learning", to: "forwarding", label: "forward delay, 15s" },
+  ]}
+  caption={<>Two forward-delay timers of 15 seconds each is why 802.1D takes roughly 30 to 50 seconds to bring a port into service. That slowness is exactly what RSTP was invented to fix, and it is why you will be told to wait after you make a change in this lab.</>}
+  ariaLabel="802.1D port states: disabled, blocking, listening, learning, forwarding, in order."
+/>
+
+The exam teaches **RSTP**, 802.1w, which is what real networks have run for twenty years. RSTP talks about port **roles**, which is a different axis entirely: **root**, **designated**, **alternate**, and **backup**. It also collapses the states down to three: **discarding**, **learning**, **forwarding**.
+
+Those two vocabularies are not translations of each other, and this lab will not pretend they are:
+
+| | 802.1D, what you will see here | RSTP, what the exam asks |
+|---|---|---|
+| Vocabulary | port **states** | port **roles**, plus three states |
+| The idle port | `blocking` | role `alternate` or `backup`, state `discarding` |
+| The active uplink | `forwarding` | role `root` or `designated`, state `forwarding` |
+| Convergence | 30 to 50 seconds | under a second, typically |
+
+A Linux bridge will never print the word `alternate`, and a `blocking` port here is **not** the same claim as "this is the alternate port". Reading roles out of this lab's output would be inventing them. Getting real RSTP roles would mean running Open vSwitch instead of a Linux bridge, and that is deliberately out of scope: it would double the setup for one column of vocabulary. So learn the roles from your course, learn the mechanism here, and keep the two labelled.
+
+## How to work this
+
+The method, not the answer.
+
+**Name the symptom class first.** Almost every network fault is one of two shapes: **traffic is not arriving** or **traffic is arriving too much**. Bottom-up triage, addresses, masks, gateways, cables, is built for the first shape and wastes your morning on the second. The evidence you collected in the sixty seconds above says which shape this is, and duplicated replies belong to only one of them.
+
+**Believe the change log.** One thing changed at the weekend, the job sheet says what it was, and "no config changes" is offered as reassurance. Treat it as the most important sentence in the ticket rather than as a reason to look elsewhere. A change that is harmless on its own can still be harmless only given a setting somewhere else, and nobody checked that setting because nobody changed it.
+
+**Ask what both ends believe.** A device's own idea of a link is only half of it. Two switches connected twice have four ports between them and two opinions about what those ports are for, and the interesting question is whether those opinions are compatible.
+
+**Read settings off the device, not out of the file.** The detailed form of the link output prints everything a bridge holds, including every setting nobody touched today. That is the difference between what somebody meant and what is running.
+
+Commands worth knowing here, none of which change anything:
+
+```bash
+ip -d link show br0            # every bridge-level switching setting, spelled out in full
+bridge link show               # port by port: what the bridge is doing with each one
+bridge fdb show                # which MAC was learned on which port
+ip -s link show eth2           # counters; interesting as a rate, so read it twice
+ip -brief link show            # up or down, administratively and operationally
+ip neigh show                  # on a host: who answered an ARP and who kept changing their mind
+ping -c 10 <target>            # read every line, not the summary
+```
+
+Two notes on using them. **`ip -d link show br0` is the highest-yield command in this lab** and it is worth running on both switches and diffing the output, because a setting that differs between two neighbours and a setting that is wrong on both look completely different and need different write-ups. And **counters are a rate**: a large total tells you the lab has been up a while, whereas a total that moves by thousands while you are not sending anything tells you something is generating traffic all by itself.
+
+One thing you may want to do and should not: do not run a long `tcpdump` with the loop live. If you want a capture of the storm, cap it hard, `tcpdump -c 20`, and do it knowing you are adding load to the thing you are measuring.
+
+## Your job
+
+Leave the building in the state the weekend work was trying to buy:
+
+- h1 and h2 reach each other on `10.0.10.0/24`, and replies arrive **once**.
+- **Both cables between the switches stay connected and up.** Putting `eth3` back is part of the job, not optional. The kill switch you used earlier is a tourniquet and tourniquets come off.
+- **Exactly one of the two inter-switch ports actually forwards traffic.** The other one stays connected, stays up, and stays out of the way until it is needed.
+- The switches, not you, are what make that decision, and they keep making it after a reboot.
+
+Recommended order, because it keeps the lab calm and it is also the right order on a real network:
+
+1. Leave `eth3` down while you work.
+2. Fix the configuration properly, on **both** switches, live with `docker exec` or durably in `configs/` plus a redeploy.
+3. Then bring `eth3` back up: `docker exec -it $L-sw2 ip link set eth3 up`.
+4. **Wait.** Roughly 30 to 50 seconds. 802.1D is slow by design and a port cannot go from idle to forwarding without sitting through two 15-second timers. During that window the output is mid-flight and proves nothing.
+5. Confirm the second cable is up and carrying nothing, and that the network stayed calm when you plugged it back in. If the storm returns, the fix is not in place, and the kill switch is still one command away.
+
+The durable version is what you would actually ship, and a redeploy is how you prove your fix survives the next power cut. A live fix that dies on reboot is a fix that reproduces this outage at 03:00 on a night when nobody is watching.
+
+## Verify
+
+Give the network its settle time before you read any of these.
+
+✅ **Objective 1:** `h1` reaches `h2` at `10.0.10.12`.
+
+✅ **Objective 2:** a ping from `h1` to `h2` comes back clean, with no duplicated replies.
+
+✅ **Objective 3:** on `sw1`, both `eth2` and `eth3` are up, administratively and operationally. The redundancy is really there.
+
+✅ **Objective 4:** of those two ports, exactly **one** is forwarding and the other is not.
+
+✅ **Objective 5:** neither switch has spanning tree disabled any more.
+
+Objectives 3 and 4 are graded as a pair on purpose. Either one alone can be satisfied by the wrong fix.
+
+Then write it up. One symptom set, one root cause, one fix, and the evidence that ties the cause to the symptom. Include the bit that is uncomfortable to write: the change that triggered this was correct, and it exposed a configuration that had been wrong and harmless for however long it had been there.
+
+## If you get stuck
+
+- **Re-read the duplicate reply.** It is the single most specific piece of evidence in the lab. Work out what has to be true about the network for one request to be answered twice, and you have the topology of the fault before you have touched a switch.
+- **Diff the two switches.** Print the same detailed output on both, side by side, and read every line including the ones you did not come looking for.
+- **A port can be up and still not forward.** Those are two different questions with two different commands, and confusing them is the most common way to misread this lab.
+- **If nothing seems to converge, wait longer, then check both ends.** A protocol that only one of two neighbours is running is not running at all.
+- **`docker logs clab-netplus-broken-layer2-loop-<node>`** shows anything that failed at boot.
+- **If the storm ever comes back and you want out:** `docker exec -it $L-sw2 ip link set eth3 down`, or `containerlab destroy -t topology.clab.yml`.
+- **The answer key is `solution/solution.mdx`**, with the fault list and the full walkthrough. Read it once you have found the fault, or once you are genuinely stuck.
+
+## Tear down
+
+Do this when you stop, not tomorrow.
+
+```bash
+containerlab destroy -t topology.clab.yml
+```
+
+## What you learned
+
+- **An Ethernet frame has no TTL.** That single missing field is why a Layer 2 loop is unbounded while a Layer 3 loop merely wastes hops, and it is why the answer at Layer 2 has to be a protocol that prevents the loop rather than a counter that survives it.
+- **A broadcast storm breaks three things at once:** bandwidth, switch CPU, and the MAC address table. The third is the one that makes ordinary unicast traffic go to the wrong place, and the one people forget.
+- **Duplicate ping replies mean more than one path**, not a broken host. No machine answers the same request twice.
+- **A flapping MAC table entry is a loop signature.** When a switch keeps changing its mind about which port a machine is on, ask how the same source address can arrive from two directions.
+- **Redundancy without arbitration is just an outage with a spare cable.** The second link is only redundancy once something is deciding not to use it.
+- **The root bridge election defaults to whichever switch has the lowest MAC address**, which is a decision made by the procurement history of your building. Set the priority deliberately, on install, on two switches.
+- **A Linux bridge gives you 802.1D states; the exam gives you RSTP roles.** `blocking` is a state, `alternate` is a role, and they are not synonyms. Hold both vocabularies and know which one you are reading.
+- **Unplugging the cable is triage, not repair.** It is the correct first move and the wrong last move, and being able to tell those apart under pressure is most of the job.
+
+**Next:** `netplus-troubleshooting-gauntlet` is the path capstone: six nodes, four independent faults across four layers, and nobody telling you how many there are. Work the method, fix in priority order, verify each fix, and document what you found.

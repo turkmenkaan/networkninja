@@ -1,0 +1,95 @@
+# Switching and MAC Learning
+
+A switch does one job, a few hundred million times a second: take a frame in on one port and decide which port it leaves by. What makes it interesting is that nobody tells it anything. You never hand a switch a list of which device is on which port. It works that out from the traffic, by paying attention to who is talking.
+
+## A MAC address is 48 bits and no map
+
+Every Ethernet interface carries a **MAC address**: 48 bits, written as twelve hex digits in six pairs, like `52:54:00:1a:2b:3c`. It is assigned at manufacture and stored on the NIC, hence the name burned-in address. The first 24 bits are the **OUI**, assigned to a vendor by the IEEE; the last 24 are that vendor's own device identifier.
+
+Here is the part that matters most: MAC addressing is **flat**. `10.0.10.0/24` tells you a group of hosts sits together, reachable as one summarized destination. A MAC address tells you nothing of the kind: two addresses one digit apart may be on different continents. With nothing to summarize, MAC addresses are not routable, and a switch learns every address individually.
+
+One address is reserved. `ff:ff:ff:ff:ff:ff`, all 48 bits set to one, is the **broadcast** address: every device on this segment.
+
+## The table builds itself
+
+The MAC address table (the CAM table on Cisco gear, the FDB on Linux) maps a MAC address to the port that reaches it, and the switch fills it in with one rule:
+
+> For every frame that arrives, the switch reads the **source** MAC address and records it against the port the frame arrived on.
+
+Source, not destination. The destination is the question the switch is trying to answer; the source is a fact it can bank for later. Learning is a side effect of ordinary traffic, and the switch never probes. A box-fresh switch knows nothing, and seconds of live traffic later it knows every host that has transmitted even once. A host that only listens stays invisible to it.
+
+## Flood, forward, filter
+
+With a destination MAC in hand, the switch does one of three things.
+
+| Action | When | What happens |
+|---|---|---|
+| **Flood** | Destination is not in the table, or is the broadcast address | Send it out every port except the one it arrived on |
+| **Forward** | Destination is in the table, on a different port | Send it out that one port and nowhere else |
+| **Filter** | Destination is in the table, on the same port it arrived on | Drop it |
+
+Flooding is the fallback that makes the whole design work. The switch tries every direction at once, the frame arrives anyway, and the reply teaches it that host's port. Forwarding is the payoff and the reason a switch beats a hub, since no other host sees the frame.
+
+## Entries age out
+
+Entries are not permanent. Each carries an aging timer, commonly around five minutes, refreshed every time the switch sees that MAC as a source again. Stay quiet longer and your entry is deleted.
+
+This explains behavior that looks like a bug: an idle machine disappears from the table, so the next frame sent to it is flooded out every port. The host answers, the switch relearns it instantly, and the rest is forwarded normally. The table also repairs itself when a laptop moves ports.
+
+## Collision domains and broadcast domains
+
+Two terms the exam loves to put side by side, so get them clean.
+
+A **collision domain** is the set of devices that can interfere with each other on the wire. A hub repeats every incoming bit out of every other port, so one device talks at a time and the whole hub is a single collision domain running half duplex. A switch gives **every port its own collision domain** and runs each full duplex, which is why collisions are now a historical artifact.
+
+A **broadcast domain** is the set of devices a broadcast frame reaches. Every port on a switch is in the same one, and cabling two switches together merges theirs. Switches do not stop broadcasts, that is their job. Only two things break one up: a router, or a VLAN, which draws the boundary in software.
+
+## ARP: layer 3 asking layer 2 a question
+
+Your host wants to reach `10.0.10.13`, an IP address, but to put a frame on the wire it needs a destination MAC. **ARP**, the Address Resolution Protocol, closes that gap.
+
+<PacketExchange
+  eyebrow="Resolving 10.0.10.13, and what the switch picks up"
+  actors={[
+    { id: "h1", label: "h1", sublabel: "10.0.10.11, port 1" },
+    { id: "sw1", label: "sw1", sublabel: "the switch" },
+    { id: "h2", label: "h2", sublabel: "10.0.10.13, port 4" },
+  ]}
+  messages={[
+    { from: "h1", to: "sw1", label: "ARP request", note: "to ff:ff:ff:ff:ff:ff: who has 10.0.10.13?" },
+    { from: "sw1", to: "h2", label: "flooded out every other port", note: "and sw1 records: h1 is on port 1", accent: "muted" },
+    { from: "h2", to: "sw1", label: "ARP reply", note: "unicast: 10.0.10.13 is at 52:54:00:0d:0d:0d", dashed: true },
+    { from: "sw1", to: "h1", label: "forwarded out port 1 only", note: "and sw1 records: h2 is on port 4", dashed: true, accent: "sakura" },
+  ]}
+  caption={<>The request is a broadcast because the sender has no other way to reach an unknown owner. The reply is unicast, because by then the owner knows exactly who asked. The switch learned both hosts without participating in the conversation at all.</>}
+/>
+
+The answer goes into the host's **ARP cache** (`ip neigh` on Linux, `arp -a` on Windows), so the next hundred frames cost nothing. Keep the two tables straight: ARP answers "which MAC owns this IP" and lives on the host, while the MAC table answers "which port reaches this MAC" and lives on the switch. Troubleshooting layer 2 means reading both together.
+
+## A loop has nothing to stop it
+
+An IP packet has a **TTL** field. Every router decrements it, and at zero the packet is discarded, so a routing loop is self-limiting: each packet dies after at most 255 hops.
+
+An Ethernet frame has no TTL. No hop count, no age, no expiry field of any kind. A switch forwards a frame exactly as it received it, with no notion of how many switches already handled it.
+
+So picture two switches cabled together twice for redundancy, with nothing managing it. One host sends a single ARP request, the most ordinary broadcast there is. Switch A floods it out both links; switch B floods each copy out every port, including back toward A. Nothing decrements, nothing expires, and nothing drops a frame it has seen before, because a switch has no memory of frames it has seen before.
+
+<MessageTimeline
+  eyebrow="One broadcast, two links, no spanning tree"
+  phases={[
+    { type: "burst", label: "normal chatter", sublabel: "a few broadcasts a second", bars: [14, 9, 18, 11, 16, 8, 13, 10], accent: "muted" },
+    { type: "pulse", label: "one ARP request", sublabel: "enters the loop", accent: "sakura" },
+    { type: "burst", label: "broadcast storm", sublabel: "copies multiply at every switch", bars: [28, 46, 68, 92, 114, 134, 150, 158], accent: "sakura" },
+  ]}
+  caption={<>Nothing here is a fault. Every switch is doing precisely what the standard says to do with a broadcast, which is the point: the loop weaponizes correct behavior.</>}
+/>
+
+Within seconds the links saturate and switch CPUs pin at 100 percent. A second failure runs alongside it: the **MAC table flaps**. The same source address keeps arriving on different ports, so the switch rewrites that entry thousands of times a second, taking unicast forwarding down with it.
+
+Memorize the symptoms: intermittent or total loss of connectivity, duplicate ping replies, MAC and ARP entries changing port constantly, and switch CPU at maximum. A broadcast storm does not degrade a network gracefully. It stops it.
+
+**Spanning Tree Protocol** exists for this. Switches exchange BPDUs, elect a root bridge, agree on exactly one active path, and put redundant ports into a blocking state where they carry no data frames but stay ready. The cable is still there, so a later failure is healed by unblocking it, while the active topology stays loop-free. Redundant wiring, one logical path.
+
+## What's next
+
+Every port on a switch shares one broadcast domain, and the only ways to split it are a router or a VLAN. `netplus-vlans-and-trunking` takes the second apart: a VLAN as a broadcast domain drawn in software, access versus trunk ports, the anatomy of an 802.1Q tag, and the native VLAN mismatch that catches everyone once.

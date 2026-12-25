@@ -1,0 +1,411 @@
+# Syslog and SNMP Monitoring
+
+A switch in a closet noticed something at 03:14 and wrote it down. Nobody read it. Three weeks later the same thing happened again, took the site offline, and the only person who could have connected the two events was the switch, which had long since overwritten its own note.
+
+That is the problem both halves of this lab solve, and they solve it in opposite directions. **Syslog is the device talking**: something happened, here is a line about it, stamped with how bad it was. **SNMP is you asking**: what is your name, how many bytes has that port moved, is it even up. One is push, one is pull, and a monitoring system that only does one of them is half blind.
+
+You will build both. Three devices, one collector, and by the end of it a critical event raised on one box will be readable on another with its severity intact, and you will be able to ask any of those three boxes a question and know from the answer which one replied.
+
+## Topology
+
+<ASTopology
+  eyebrow="Lab topology"
+  nodes={[
+    { id: "dev1", name: "dev1", shape: "host", sublabel: ["snmpd + syslog sender", "eth1 10.0.71.11"], col: 2, row: 0 },
+    { id: "dev2", name: "dev2", shape: "host", sublabel: ["snmpd + syslog sender", "eth1 10.0.72.11"], col: 2, row: 1 },
+    { id: "dev3", name: "dev3", shape: "host", sublabel: ["snmpd + syslog sender", "eth1 10.0.73.11"], col: 2, row: 2 },
+    { id: "collector", name: "collector", shape: "host", sublabel: ["rsyslog UDP 514", "snmptrapd UDP 162", "eth1 .71.1 eth2 .72.1 eth3 .73.1"], col: 0, row: 1 },
+  ]}
+  links={[
+    { from: "collector", to: "dev1", label: "10.0.71.0/24" },
+    { from: "collector", to: "dev2", label: "10.0.72.0/24" },
+    { from: "collector", to: "dev3", label: "10.0.73.0/24" },
+    { from: "dev1", to: "dev2", label: "10.0.12.0/24 unused", faint: true },
+    { from: "dev1", to: "dev3", label: "10.0.13.0/24 unused", faint: true },
+  ]}
+  legend="One collector, three monitored devices, and two links that carry nothing on purpose."
+  caption={<>Containerlab links are point to point, so there is no shared management LAN to put everybody on. The collector gets one interface per device instead, and each device is directly connected to it. Nothing in this lab is routed: no forwarding, no default routes, no gateways. The consequence to notice is that each device reaches the same collector at a different address (dev1 at 10.0.71.1, dev2 at 10.0.72.1, dev3 at 10.0.73.1), which is an artifact of this shape and not how a real LAN works. The faint links exist so there is an interface you can take down without cutting a device off from the collector watching it.</>}
+/>
+
+The devices boot answering SNMP already, exactly like the agent in `snmp-observe-a-walk`: `snmpd` is running with a read-only community `public` and a per-device `sysName`. What they do not do is tell anyone anything. Their logs go into a buffer on the box and stop there.
+
+The collector boots with the trap receiver ready and the syslog collector **deaf**. Making it listen is the first thing you do.
+
+## Deploy the lab
+
+Download the lab and unzip it (the download includes the topology and every config). From inside the unzipped folder:
+
+```bash
+containerlab deploy -t topology.clab.yml
+```
+
+Each node installs its tools from the Alpine package repositories at boot, so give it half a minute. The node names are long, so set a shortcut you will use for the rest of the lab:
+
+```bash
+export L=clab-netplus-syslog-and-snmp-monitoring
+```
+
+## Step 1: Confirm that nothing is being collected
+
+Start where every monitoring project starts, which is with nothing working. Ask the collector what it has:
+
+```bash
+docker exec -it $L-collector ls -la /var/log/remote/
+```
+
+```
+total 0
+```
+
+An empty directory. Now check whether anyone could even reach it, by looking at what the collector is listening on:
+
+```bash
+docker exec -it $L-collector ss -lun
+```
+
+```
+State    Recv-Q   Send-Q   Local Address:Port   Peer Address:Port
+UNCONN   0        0              0.0.0.0:162         0.0.0.0:*
+```
+
+**Port 162 is open and port 514 is not.** `snmptrapd` is up and ready for traps; `rsyslogd` is running but has no listener at all, because the config it booted with has no input defined. A syslog collector is not a special kind of machine. It is an ordinary syslog daemon with a receiver switched on, and this one has it switched off.
+
+Meanwhile the devices are not silent, they are just private. Write a message on dev1 and read it back there:
+
+```bash
+docker exec -it $L-dev1 logger -t nnlab -p local0.info "nobody is listening"
+docker exec -it $L-dev1 logread | tail -n 3
+```
+
+```
+Jan  1 00:01:12 dev1 nnlab: nobody is listening
+```
+
+`logger` is the command-line way to write into the local syslog daemon, and `logread` reads the shared memory buffer busybox `syslogd` keeps. The device knows what happened. The knowledge is stuck on the device, and when that buffer wraps or the box reboots, it is gone. That is the entire argument for a central collector, and it is worth feeling for ten seconds before you fix it.
+
+## Step 2: Make the collector listen
+
+Open `configs/collector/rsyslog.conf` in your editor. It is bind-mounted into the container at `/etc/rsyslog.conf`, so editing it on your machine edits the collector's config.
+
+Find TODO 1 and add the receiver:
+
+```
+module(load="imudp")
+input(type="imudp" port="514")
+```
+
+Two lines, and they are the entire difference between a log collector and a machine. `imudp` is rsyslog's input module for **syslog over UDP**, and **514 is the port** the exam will ask you for. Load the module, then open the input.
+
+Then find TODO 2 and add the rule that writes down what arrives:
+
+```
+template(name="nnRemote" type="string"
+         string="%timegenerated% %HOSTNAME% %syslogfacility-text%.%syslogseverity-text% %syslogtag%%msg%\n")
+
+*.* action(type="omfile" file="/var/log/remote/all.log" template="nnRemote")
+```
+
+`*.*` is the classic syslog selector, read as **facility dot severity**: every facility, every severity. The template matters more than it looks, and Step 4 is about why: rsyslog's stock output formats print the message and throw the priority away, which would quietly delete the thing this lab is here to show you.
+
+Apply it by restarting the collector:
+
+```bash
+docker restart $L-collector
+```
+
+rsyslogd reads its config once, at startup, and it is PID 1 in that container, so restarting the node is restarting the service. Give it a few seconds to reinstall its packages and come back, then confirm the listener is really there:
+
+```bash
+docker exec -it $L-collector ss -lun
+```
+
+```
+State    Recv-Q   Send-Q   Local Address:Port   Peer Address:Port
+UNCONN   0        0              0.0.0.0:514         0.0.0.0:*
+UNCONN   0        0              0.0.0.0:162         0.0.0.0:*
+```
+
+> **If the restart breaks the lab's links**, which is a real possibility this lab has not been able to test (Docker sometimes rebuilds a container's network sandbox on restart, and containerlab injects the eth1, eth2 and eth3 veths from outside), fall back to a full redeploy after each edit:
+> ```bash
+> containerlab destroy -t topology.clab.yml && containerlab deploy -t topology.clab.yml
+> ```
+
+## Step 3: Point one device at it and watch a message land
+
+The collector is listening. dev1 is still talking to itself. Look at how it is logging right now:
+
+```bash
+docker exec -it $L-dev1 ps | grep syslogd
+```
+
+```
+   45 root      0:00 syslogd -C64
+```
+
+`-C64` means "keep the last 64 KiB in a memory buffer here". There is no destination in that command line, which is the whole fault. Add one, live, without restarting the node:
+
+```bash
+docker exec -it $L-dev1 sh -c 'killall syslogd; syslogd -C64 -R 10.0.71.1:514 -L'
+```
+
+Read the new flags, because they are the lesson:
+
+- **`-R 10.0.71.1:514`** forwards every message to that collector over UDP 514. That address is dev1's collector. dev2 and dev3 use different ones.
+- **`-L`** keeps logging **locally as well**. Without it, busybox `syslogd` forwards instead of keeping a copy, and a device that keeps nothing is one collector outage away from having no logs at all. Real gear does both: a short buffer on the device, the history on the collector.
+
+The same change lives in `configs/dev1/boot.sh` behind a `# TODO:` marker. Editing the file and running `docker restart $L-dev1` is the version that survives a reboot; the live command above is the version you can watch happen.
+
+Now send the message the first objective grades. **Type it exactly**, because the check greps for this text:
+
+```bash
+docker exec -it $L-dev1 logger -t nnlab -p local0.info "hello from dev1"
+```
+
+And read it on the other box:
+
+```bash
+docker exec -it $L-collector tail -n 5 /var/log/remote/all.log
+```
+
+```
+Jan  1 00:04:31 dev1 local0.info nnlab: hello from dev1
+```
+
+A line written on one machine, read on another. That is the whole of syslog, and it took one flag on the sender and two lines on the receiver.
+
+> **UDP does not retry and does not apologize.** Any message a device sent before this moment is gone, not queued. If a message does not show up, send a fresh one rather than waiting for the old one to be redelivered, and remember that a device forwarding to a closed port gets no error back at all. That silence is the number one reason people think syslog is broken when it is merely misaimed.
+
+## Step 4: Read the severity that arrived with it
+
+Look again at the line the collector wrote:
+
+```
+Jan  1 00:04:31 dev1 local0.info nnlab: hello from dev1
+```
+
+`local0.info` is not decoration. It is **facility dot severity**, it was chosen on dev1 by the `-p local0.info` in your `logger` command, and it travelled across the wire. Prove that the severity is really carried and not assumed, by sending the same kind of message at the other end of the scale. **Type this one exactly too:**
+
+```bash
+docker exec -it $L-dev1 logger -t nnlab -p local0.crit "link down on eth2 (simulated)"
+docker exec -it $L-collector grep "link down on eth2" /var/log/remote/all.log
+```
+
+```
+Jan  1 00:05:02 dev1 local0.crit nnlab: link down on eth2 (simulated)
+```
+
+Same sender, same collector, same file, different severity, and the collector wrote down the one you picked. Here is the scale in full, and it is worth knowing cold because the exam tests it directly:
+
+| Value | Severity | Keyword | What it usually means |
+|---|---|---|---|
+| 0 | Emergency | `emerg` | The system is unusable |
+| 1 | Alert | `alert` | Someone must act immediately |
+| 2 | Critical | `crit` | A critical condition, e.g. hardware failing |
+| 3 | Error | `err` | Something failed |
+| 4 | Warning | `warning` | Something is heading for failure |
+| 5 | Notice | `notice` | Normal, but worth noting |
+| 6 | Informational | `info` | Routine chatter |
+| 7 | Debug | `debug` | Only useful when you are debugging |
+
+**Lower is worse.** That inversion is the single most tested fact about syslog, and it is why a filter written as `*.crit` means "critical and everything more urgent", not "critical and below". A collector configured to keep severity 4 and lower numbers keeps the warnings, the errors and the disasters, and drops the routine noise.
+
+The facility is the other half of the pair: it says which subsystem is talking. `kern`, `auth`, `daemon`, `mail`, and `local0` through `local7`, the eight facilities reserved for whatever you want. Network gear conventionally uses the `local` facilities for its own subsystems, which is why this lab sends on `local0`.
+
+> **Both numbers travel in one byte's worth of arithmetic.** A syslog message on the wire begins with a priority value in angle brackets, computed as `facility * 8 + severity`. `local0` is facility 16 and `crit` is severity 2, so that critical message left dev1 with `<130>` on the front of it. The receiving daemon splits it back into `local0.crit` before writing it down. If you ever find yourself reading raw syslog off a capture, that number is the first thing you decode.
+
+## Step 5: Add the other two devices
+
+One device reporting is a demo. Every device reporting is monitoring. Point dev2 and dev3 at the collector, minding the addresses:
+
+```bash
+docker exec -it $L-dev2 sh -c 'killall syslogd; syslogd -C64 -R 10.0.72.1:514 -L'
+docker exec -it $L-dev3 sh -c 'killall syslogd; syslogd -C64 -R 10.0.73.1:514 -L'
+```
+
+**Each device names a different collector address**, because each one meets the collector on its own point-to-point link. On a real LAN all three would name the same address, and that is the normal case; the three addresses here are a consequence of the topology, not a lesson.
+
+Now have all three report in. **Type these exactly**, the third objective greps for them:
+
+```bash
+docker exec -it $L-dev1 logger -t nnlab -p local0.notice "reporting in from dev1"
+docker exec -it $L-dev2 logger -t nnlab -p local0.notice "reporting in from dev2"
+docker exec -it $L-dev3 logger -t nnlab -p local0.notice "reporting in from dev3"
+```
+
+```bash
+docker exec -it $L-collector grep "reporting in from" /var/log/remote/all.log
+```
+
+```
+Jan  1 00:07:44 dev1 local0.notice nnlab: reporting in from dev1
+Jan  1 00:07:45 dev2 local0.notice nnlab: reporting in from dev2
+Jan  1 00:07:46 dev3 local0.notice nnlab: reporting in from dev3
+```
+
+Three devices, three subnets, one file, in time order. That file is the thing an operator greps at 03:20 when the pager goes off, and the reason correlating two events across two boxes is possible at all.
+
+## Step 6 (optional, and not graded): break a link for real
+
+Everything graded in this lab uses messages you generate with `logger`, and that is deliberate. Whether a **real kernel event** such as an interface going down ever reaches a syslog daemon inside a container depends on rsyslog's kernel-log module and on the container being allowed to read kernel messages at all. Neither has been tested here, so no objective depends on it.
+
+Try it anyway, because the answer is interesting either way:
+
+```bash
+docker exec -it $L-dev1 ip link set eth2 down
+docker exec -it $L-collector tail -n 5 /var/log/remote/all.log
+docker exec -it $L-dev1 logread | tail -n 5
+```
+
+eth2 on dev1 carries nothing at all, so taking it down cannot cut dev1 off from the collector. **TO-CONFIRM:** if a link-down line appears, the kernel path works in this environment. If nothing appears, that is the expected result and not a failure of your configuration, and it is a genuinely useful thing to have seen: on real network gear the device's own software generates that message, while in a container the kernel is shared and mostly out of reach. Bring it back up with `ip link set eth2 up`.
+
+## Step 7: Switch to SNMP and ask a device who it is
+
+Syslog is the device talking when it feels like it. SNMP is you asking whenever you want, and the first question is always identity. From the collector:
+
+```bash
+docker exec -it $L-collector snmpget -v2c -c public 10.0.72.11 1.3.6.1.2.1.1.5.0
+```
+
+```
+SNMPv2-MIB::sysName.0 = STRING: netplus-dev2
+```
+
+Read the command like a sentence: `-v2c` is SNMP version 2c, `-c public` is the read-only community (a plaintext password that travels in the clear, which is the whole reason v3 exists), `10.0.72.11` is dev2, and `1.3.6.1.2.1.1.5.0` is `sysName.0`. **This is a poll, and it went to UDP 161.**
+
+The answer names the box. That matters more than it sounds: a reply that merely arrives proves something is alive at that address, while a reply that says `netplus-dev2` proves you are talking to the device you meant to. Ask dev1 and dev3 the same question and you get `netplus-dev1` and `netplus-dev3`, because each one's `snmpd.conf` sets its own name.
+
+## Step 8: Walk the interface table for counters
+
+The system group holds one of each thing. The interesting monitoring data is **tabular**: one row per interface. Walk the `ifDescr` column, which names each interface:
+
+```bash
+docker exec -it $L-collector snmpwalk -v2c -c public 10.0.71.11 1.3.6.1.2.1.2.2.1.2
+```
+
+```
+IF-MIB::ifDescr.1 = STRING: lo
+IF-MIB::ifDescr.2 = STRING: eth0
+IF-MIB::ifDescr.3 = STRING: eth1
+IF-MIB::ifDescr.4 = STRING: eth2
+IF-MIB::ifDescr.5 = STRING: eth3
+```
+
+The trailing number on each OID is the **ifIndex**, the row index. Keep the index, change the column, and you are reading a different fact about the same interface. The columns worth knowing:
+
+| Column OID | Object | What it holds |
+|---|---|---|
+| `1.3.6.1.2.1.2.2.1.2` | ifDescr | the interface name |
+| `1.3.6.1.2.1.2.2.1.8` | ifOperStatus | 1 is up, 2 is down |
+| `1.3.6.1.2.1.2.2.1.10` | ifInOctets | bytes received, a counter |
+| `1.3.6.1.2.1.2.2.1.16` | ifOutOctets | bytes sent, a counter |
+
+So the bytes received on the interface at index 3 is one GET:
+
+```bash
+docker exec -it $L-collector snmpget -v2c -c public 10.0.71.11 1.3.6.1.2.1.2.2.1.10.3
+```
+
+```
+IF-MIB::ifInOctets.3 = Counter32: 8421
+```
+
+**A counter is not a rate.** It only ever climbs, and it wraps back to zero when it runs out of room. Ask twice, subtract, divide by the seconds between the two polls, and you have the throughput graph every monitoring product draws. That subtraction, done every five minutes forever, is essentially what SNMP monitoring IS, and it is also why a counter that goes backwards means a reboot rather than negative traffic.
+
+Poll it twice a few seconds apart and watch it move:
+
+```bash
+docker exec -it $L-collector sh -c 'snmpget -Oqv -v2c -c public 10.0.71.11 1.3.6.1.2.1.2.2.1.10.3; sleep 5; snmpget -Oqv -v2c -c public 10.0.71.11 1.3.6.1.2.1.2.2.1.10.3'
+```
+
+## Step 9: Catch a trap
+
+Everything so far has been the collector asking. Now let the device speak first. From dev1:
+
+```bash
+docker exec -it $L-dev1 snmptrap -v 2c -c public 10.0.71.1 '' 1.3.6.1.6.3.1.1.5.3 1.3.6.1.2.1.2.2.1.1.3 i 3
+```
+
+Piece by piece: `-v 2c -c public` is the same version and community as a poll, `10.0.71.1` is the collector, the empty `''` lets the tool fill in the device's uptime, `1.3.6.1.6.3.1.1.5.3` is the **linkDown** trap OID, and the last three fields are one varbind saying "the interface with ifIndex 3". **This went to UDP 162, not 161**, and nobody asked for it.
+
+Read it on the collector:
+
+```bash
+docker exec -it $L-collector cat /var/log/snmptrapd.log
+```
+
+```
+2026-01-01 00:11:02 dev1 [10.0.71.11] (via UDP: [10.0.71.11]:41234) TRAP2, SNMP v2c, community public
+	SNMPv2-MIB::sysUpTime.0 = Timeticks: (66000) 0:11:00.00
+	SNMPv2-MIB::snmpTrapOID.0 = OID: IF-MIB::linkDown
+	IF-MIB::ifIndex.3 = INTEGER: 3
+```
+
+<PacketExchange
+  eyebrow="Poll and trap, in one picture"
+  actors={[
+    { id: "m", label: "collector", sublabel: "manager" },
+    { id: "a", label: "dev1", sublabel: "agent" },
+  ]}
+  messages={[
+    { from: "m", to: "a", label: "GET sysName.0", note: "manager asks, UDP 161" },
+    { from: "a", to: "m", label: "RESPONSE", note: "netplus-dev1", dashed: true },
+    { from: "m", to: "a", label: "GETNEXT, GETNEXT, ...", note: "a walk of the interface table, still UDP 161" },
+    { from: "a", to: "m", label: "RESPONSE per row", note: "one row per ifIndex", dashed: true },
+    { from: "a", to: "m", label: "TRAP linkDown", note: "agent speaks unasked, UDP 162", accent: "sakura" },
+  ]}
+  caption={<>The first four arrows are polling: the manager drives, the agent answers, and nothing is learned between polls. The last arrow is a trap: the agent drives, and the manager learns about the event within a second instead of within a polling interval. Traps arrive on a different port (162) and are handled by a different daemon precisely because the roles are reversed. UDP means neither direction is acknowledged, which is why the two are used together: polling notices what traps lost, traps notice what polling would have waited five minutes for.</>}
+/>
+
+That is the distinction that costs people marks: **polling is on 161 and is the manager's idea; a trap is on 162 and is the agent's idea.** A polled counter tells you the port is at 400 Mbps every five minutes. A trap tells you the port died four seconds ago. Neither one replaces the other, and both are UDP, so neither one is guaranteed to arrive.
+
+> **TO-CONFIRM, in the honest sense:** the trap receiver's config, its log file and its flags have not been run here. If `/var/log/snmptrapd.log` is empty or missing, work through the hint on objective 6: `snmptrapd` runs in the background on the collector and nothing restarts it if it dies, and a trap carrying a community that `snmptrapd.conf` has not authorized is dropped in complete silence.
+
+## Verify
+
+✅ **Objective 1:** a `logger` message sent on dev1 (`hello from dev1`) appears in `/var/log/remote/all.log` on the collector.
+
+✅ **Objective 2:** the message sent at `local0.crit` is recorded on the collector **as** `crit`, so the severity travelled with it.
+
+✅ **Objective 3:** `reporting in from dev1`, `dev2` and `dev3` are all present in the one collector log.
+
+✅ **Objective 4:** from the collector, `snmpget` of `sysName.0` (`1.3.6.1.2.1.1.5.0`) against `10.0.72.11` answers `netplus-dev2`.
+
+✅ **Objective 5:** from the collector, walking `ifDescr` (`1.3.6.1.2.1.2.2.1.2`) against `10.0.71.11` returns at least one row.
+
+✅ **Objective 6:** the trap sent from dev1 appears in the collector's trap log.
+
+The three ports this lab is built on, and every one of them is examinable: **UDP 514** for syslog, **UDP 161** for SNMP polling, **UDP 162** for SNMP traps.
+
+## Troubleshooting
+
+- **Nothing arrives at the collector at all.** Split it in two. `ss -lun` on the collector must show port 514; if it does not, the `imudp` lines are missing from `rsyslog.conf` or the node has not been restarted since you added them. Then `ps | grep syslogd` on the device must show `-R` with the right address. Both sides fail silently, because UDP never reports anything back to a sender.
+- **The collector is listening and the device is forwarding, and still nothing.** Check the address the device is aiming at against the interface it is on. dev1 sends to 10.0.71.1, dev2 to 10.0.72.1, dev3 to 10.0.73.1. `ping` that address from the device to prove the path before you suspect syslog.
+- **Messages arrive but with no severity on them.** That is a template problem, not a network problem. rsyslog's stock output formats drop the priority. The template in TODO 2 keeps `%syslogfacility-text%` and `%syslogseverity-text%`.
+- **The collector node exited after you edited its config.** rsyslogd is PID 1 there, so a config it refuses to parse takes the node down. `docker logs $L-collector` shows the parse error, usually on the line you just added.
+- **A node exited on boot with `FATAL: ... is not a regular file`.** A bind mount never landed. Docker silently creates a missing bind source as an empty directory, which on macOS happens when the lab sits outside the folders your Docker VM shares, usually only your home directory. Move the lab under your home directory and redeploy.
+- **`apk add` failed on the collector but succeeded on the devices.** The collector is the only node that installs `rsyslog`, which is the least proven package in this lab. If it does not resolve, the zero-package fallback is in `topology.clab.yml`: the devices already use busybox `syslogd`, and the collector can receive with `nc -u -l -p 514 >> /var/log/remote/all.log`, which writes the raw wire format with the numeric priority (`<130>` and friends) intact. That costs you the severity words and, because busybox `nc` latches onto one sender in UDP listen mode, one listener per device.
+- **If busybox `syslogd` on a device has no `-R` support**, you can still send a syslog message by building it by hand, which is also the clearest possible demonstration of what the priority byte is:
+  ```bash
+  docker exec -it $L-dev1 sh -c 'printf "<130>%s dev1 nnlab: link down on eth2 (simulated)\n" "$(date "+%b %e %H:%M:%S")" | nc -u -w1 10.0.71.1 514'
+  ```
+  130 is `local0` (16) times 8, plus `crit` (2).
+- **An SNMP poll times out.** Same two failures every time: unreachable, or `snmpd` not running. `ping 10.0.72.11` from the collector, then `ps | grep snmpd` on the device, then `docker logs $L-dev2` for an install or config error.
+- **The trap never shows up.** `ps | grep snmptrapd` on the collector, because it runs in the background there and nothing restarts it. Then check that the trap carries community `public` and that `snmptrapd.conf` has `authCommunity log public`: an unauthorized trap is discarded without a word, which is indistinguishable from a trap that was never sent.
+
+## Tear down
+
+```bash
+containerlab destroy -t topology.clab.yml
+```
+
+## What you learned
+
+- **A log collector is an ordinary syslog daemon with a receiver switched on.** Two lines of config and UDP 514, and the machine that was just a machine is now the place every device writes to.
+- **Severity travels on the wire.** The `local0.crit` you chose on the sender is the `local0.crit` the collector writes down, because facility and severity are encoded into a priority value (`facility * 8 + severity`) at the front of the message. A collector that shows no severity is throwing it away in its template, not failing to receive it.
+- **Lower is worse.** 0 is emergency and 7 is debug, which is why `*.crit` means "crit and everything more urgent" and why a filter keeping severity 4 and below keeps the warnings and the disasters.
+- **Syslog is push and SNMP polling is pull.** The device decides when to log; you decide when to poll. A monitoring system needs both, and traps are the third thing: the agent pushing, on its own initiative, on a different port.
+- **UDP 514, UDP 161, UDP 162.** Syslog, SNMP polling, SNMP traps. All three are UDP, so all three can be lost without anyone being told, which is exactly why polling and trapping are used together rather than as alternatives.
+- **The MIB's tabular objects are indexed by ifIndex**, and a counter column plus an index is one interface's traffic. Two polls and a subtraction is a rate, and that subtraction repeated forever is what every bandwidth graph you have ever seen actually is.
+- **A poll that answers with the device's name is worth more than a poll that merely answers.** `sysName.0` turns "something is alive at that address" into "I am talking to the box I meant to".
+
+**Next:** you have built monitoring on a network somebody else designed for you. `netplus-operations-capstone` hands you two sites and a specification instead: a site-to-site tunnel, every device logging to one collector, SNMP exposed for polling, and management reachable only through a single jump host. Blank slate, and the proof is that site traffic works while direct access is refused.

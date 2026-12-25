@@ -1,0 +1,215 @@
+# Lab name -> containers are named clab-netplus-acls-and-segmentation-<node>.
+#
+# ============================ TO-CONFIRM ============================
+# This lab has NOT been run through a `containerlab deploy`. NOTHING in
+# this directory has been executed. Confirm all of the following on a
+# Linux + Docker host during verification:
+#
+#   1. NFTABLES INSIDE A CONTAINER IS THE LEAST CERTAIN PART OF THIS
+#      LAB, and everything else depends on it. `nft add table ip filter`
+#      needs the host kernel's nf_tables support present and loadable,
+#      and needs the container to hold CAP_NET_ADMIN in its own network
+#      namespace. If the very first `nft` command answers "Operation not
+#      permitted" or "No such file or directory", every objective here
+#      fails with it, so confirm this before anything else:
+#        docker exec -it clab-netplus-acls-and-segmentation-fw \
+#          sh -c 'nft add table ip filter && nft list ruleset'
+#      If it fails, the fix is host-side (load nf_tables, or give the
+#      node more privilege), not content-side.
+#
+#   2. A **filter** TABLE IS NEW GROUND FOR THIS REPO, and this is a
+#      SEPARATE RISK from item 1. Every existing nftables lab here
+#      (netplus-configure-nat-and-pat) creates only `table ip nat` with
+#      nat hooks. Nothing in this repo has ever created:
+#        type filter hook forward priority filter ; policy drop ;
+#      Confirm THREE things about that line specifically:
+#        a) that the `filter` hook registers at all in this namespace,
+#        b) that the symbolic `priority filter` is accepted. If this
+#           build rejects it, the numeric equivalent is `priority 0`,
+#           and every occurrence in configs/, solution/ and content.mdx
+#           must change together.
+#        c) that `policy drop` on a FORWARD chain actually drops transit
+#           traffic here. The whole lab is built on it.
+#      Note that `nat` working is NOT evidence that `filter` works: they
+#      are different hooks and, on a stripped kernel, different modules.
+#
+#   3. FAMILY CHOICE. This lab uses `table ip filter` (IPv4 only), to
+#      match the `table ip nat` precedent already in the repo and to
+#      keep the rules readable. A production firewall would use the
+#      `inet` family so one ruleset covers IPv4 and IPv6. Called out in
+#      solution/solution.mdx rather than hidden here.
+#
+#   4. THE GRADING PROBE IS `curl`, NOT A PORT SCANNER. Three graded
+#      objectives ask whether a TCP port is reachable, and every probe
+#      target in this lab is a busybox httpd listener, so an HTTP
+#      request answers that question with a tool already installed on
+#      every node. A reachable port answers 200; a dropped probe times
+#      out at the `-m` window and leaves an empty status, which the
+#      wrapper reports as "closed". TO-CONFIRM that a blocked probe
+#      really returns at about that window rather than sitting longer.
+#      `nc` is deliberately NOT used: busybox offers `-z` only when
+#      built with the nc 1.10 compatibility option and Alpine's build is
+#      unconfirmed. `nmap` is deliberately NOT used either: no precedent
+#      anywhere in this repo and an unverified alpine:3.22 package name.
+#      Both appear in prose only and no objective depends on either.
+#
+#   5. ALWAYS PASS A TIMEOUT. A DROPPED packet makes a probe hang until
+#      it times out, while a REJECTED one fails immediately. Every probe
+#      in this lab carries `-w 2` (nc) or `-m 5` (curl) for that reason.
+#      Without one, a correctly working lab looks frozen.
+#
+#   6. h1 RUNS A LISTENER ON PURPOSE, and this is load bearing. Two
+#      NEGATIVE objectives probe TCP 80 on h1 (192.168.10.11). If
+#      nothing were listening there, those probes would fail with
+#      "connection refused" even with the firewall wide open, and both
+#      objectives would pass while grading nothing at all. h1 therefore
+#      runs busybox httpd on 80 as "the internal file server". Do not
+#      remove it. TO-CONFIRM the busybox-extras package and the httpd
+#      applet name, as in netplus-configure-nat-and-pat.
+#
+#   7. net HAS A ROUTE BACK INTO PRIVATE SPACE ON PURPOSE, and this is
+#      the opposite of what netplus-configure-nat-and-pat does. It is
+#      NOT a mistake and it is NOT a copy-paste slip.
+#        In the NAT labs, `net` is given no route toward 192.168.0.0/16
+#        so that reachability can only come from translation.
+#        In THIS lab there is no translation at all and the subject is
+#        FILTERING. If net could not route back into private space, the
+#        two "outside cannot reach the trusted LAN" objectives would
+#        pass with an empty ruleset, and the lab would grade routing
+#        instead of the firewall the learner just wrote.
+#      So configs/net/boot.sh adds:
+#        ip route add 192.168.0.0/16 via 203.0.113.1
+#      Routing is fully working in every direction from the first boot.
+#      The ONLY thing standing between any two zones is fw's ruleset,
+#      which is exactly what makes each probe a test of a rule.
+#
+#   8. MANAGEMENT NETWORK IS A BYPASS, AND LEARNERS WILL FIND IT.
+#      Containerlab attaches eth0 on every node to its own management
+#      network with a default route out of it. Every boot.sh here
+#      deletes that default route. The eth0 INTERFACES still exist and
+#      all four nodes still share that bridge, so a probe aimed at a
+#      node's 172.20.20.x management address travels over the management
+#      bridge and never passes through fw's forward chain at all. Every
+#      probe in content.mdx and tasks.yaml uses lab addresses only.
+#      content.mdx says so explicitly in the troubleshooting section.
+#
+#   9. FORWARDING: fw sets net.ipv4.ip_forward=1, which needs a writable
+#      /proc/sys. Watch net.ipv4.conf.*.rp_filter if return traffic
+#      disappears; nothing here is deliberately asymmetric, but the
+#      setting is host dependent.
+#
+#  10. CONNTRACK. The single most important rule in the lab is
+#      `ct state established,related accept`. That needs the kernel's
+#      connection tracking to be active in this namespace. Registering a
+#      ct-matching rule is expected to load and enable it, but TO-CONFIRM,
+#      because if ct never populates, every permitted flow hangs on its
+#      reply and objectives 1, 2 and 3 all fail together. conntrack-tools
+#      is installed on fw so `conntrack -L` can be used to look.
+#
+#  11. IMAGE: alpine:3.22 is the only tag verified in this repo (see
+#      content/units/snmp-observe-a-walk). The base image ships busybox
+#      only, so every node `apk add`s its tools at boot, which needs CDN
+#      reachability from inside the lab. A pre-baked image is the fix.
+#
+#  12. PACKAGES: iproute2 (busybox `ip` has no `-j` JSON output, and
+#      `ss` comes from iproute2, which objective 7 needs), iputils, jq
+#      and curl everywhere a check runs; nftables and conntrack-tools on
+#      fw; busybox-extras on h1, web and net for the `httpd` applet.
+#      TO-CONFIRM every package name and the boot-time CDN dependency.
+#
+#  13. THE SECOND LISTENER ON web. configs/web/boot.sh starts a second
+#      busybox httpd on TCP 8080 before exec'ing the real one on 80, so
+#      the hardening step has something to close. TO-CONFIRM that a
+#      busybox httpd started WITHOUT `-f` daemonizes and returns, so the
+#      script reaches its final `exec`. If it does not, background it
+#      explicitly with a trailing `&`.
+#
+#  14. INTERFACE NAMING: fw's veths are assumed to appear as eth1, eth2
+#      and eth3 in the order the links are declared below, and h1, web
+#      and net each get eth1. If they come up in another order, the
+#      addressing in configs/ moves with them, and so does every
+#      `iifname` / `oifname` match in the ruleset, which would silently
+#      change the policy rather than error.
+#
+# Every node's `cmd` guards its own bind mount: Docker silently creates
+# the host side of a bind as an empty DIRECTORY when it cannot see the
+# source path, so without this a node boots on defaults, silently.
+# ===================================================================
+
+name: netplus-acls-and-segmentation
+
+topology:
+  nodes:
+    # fw = the filtering gateway, and the only node with work left to do.
+    # eth1 192.168.10.1/24   TRUSTED LAN, faces h1
+    # eth2 192.168.20.1/24   SCREENED SUBNET, faces web
+    # eth3 203.0.113.1/24    UNTRUSTED OUTSIDE, faces net
+    #
+    # Boots with its tools, forwarding on, all three interfaces addressed,
+    # and an EMPTY ruleset. An empty ruleset on a forwarding Linux box is a
+    # firewall that permits everything, which is the starting point the lab
+    # deliberately begins from: the learner proves every zone can reach every
+    # other zone BEFORE writing a single rule.
+    fw:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/fw/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - on macOS this happens when the lab directory sits outside the
+        paths your Docker VM shares (usually only your home directory).
+        Move the lab under your home directory and redeploy.';
+        exit 1; fi; exec sh /boot.sh"
+
+    # h1 = the trusted LAN client, 192.168.10.11/24, default route via fw.
+    # Fully configured. It also runs busybox httpd on TCP 80 as "the internal
+    # file server", which is NOT decoration: two negative objectives probe
+    # that port, and without a real listener they would pass for the wrong
+    # reason. See item 6 in the TO-CONFIRM block above.
+    h1:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/h1/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+    # web = the screened subnet's web server, 192.168.20.20/24. Fully
+    # configured. busybox httpd on TCP 80 is the service the policy exists to
+    # publish. It ALSO listens on TCP 8080, a leftover the host does not need,
+    # which is what the hardening step closes and what objective 7 grades.
+    web:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/web/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+    # net = the untrusted outside, 203.0.113.10/24. Fully configured, runs a
+    # web server of its own so "the trusted LAN may reach the outside" has a
+    # real service to reach. Unlike the NAT labs, net HAS a route back into
+    # 192.168.0.0/16 on purpose: see item 7 in the TO-CONFIRM block above.
+    net:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/net/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+  links:
+    # TRUSTED   fw eth1 192.168.10.1/24 <----> h1  eth1 192.168.10.11/24
+    - endpoints: ["fw:eth1", "h1:eth1"]
+    # SCREENED  fw eth2 192.168.20.1/24 <----> web eth1 192.168.20.20/24
+    - endpoints: ["fw:eth2", "web:eth1"]
+    # OUTSIDE   fw eth3 203.0.113.1/24  <----> net eth1 203.0.113.10/24
+    - endpoints: ["fw:eth3", "net:eth1"]

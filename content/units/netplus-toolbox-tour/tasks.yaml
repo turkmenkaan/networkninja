@@ -1,0 +1,150 @@
+# Objectives + verification for netplus-toolbox-tour.
+#
+# This is a read-only OBSERVATION lab: the network boots already working, so
+# these objectives do not ask the learner to fix anything. They confirm there is
+# a healthy network in front of them to read, and they double as the checklist
+# for the tour itself.
+#
+# Each check is read-only and idempotent: it observes state, never changes it.
+# Tier 1 renders these as a self-verify checklist (display_command is what the
+# learner sees). Tier 2 runs the identical `check` blocks to auto-grade.
+#
+# ============================ TO-CONFIRM ============================
+# NOTHING HERE HAS BEEN RUN. Every assertion below is derived from the
+# documented JSON schemas and tool behaviour, not from a live deploy.
+# Confirm all of it on a Linux + Docker host:
+#
+#   - `ip -4 -j addr show eth1` shape: [{ifname, addr_info:[{local,prefixlen}]}]
+#     and that with -4 the ONLY entries in addr_info are IPv4.
+#   - `ip -j route show default` shape: [{dst:"default", gateway, dev}].
+#   - `ss -ltn` output text containing ":80" for a busybox httpd listener.
+#   - `dig +short` returning a bare address with no trailing dot for an A record
+#     (a PTR lookup WOULD carry a trailing dot, which is why nothing here
+#     asserts on `dig -x` with `equals`).
+#   - jq present on every node that runs a check (installed in every boot.sh).
+#
+# Per the repo honesty rule: a clean static review of this file is PARTIAL,
+# never PASS. tcpdump appears only in the lab prose and never in a check,
+# because it blocks and depends on live traffic.
+# ===================================================================
+
+objectives:
+  - id: sales-host-addressed
+    description: "h1 carries exactly one IPv4 address on eth1: 10.0.10.11/24."
+    display_command: "docker exec -it clab-netplus-toolbox-tour-h1 ip -brief addr show eth1"
+    check:
+      node: h1
+      # -4 restricts the JSON to IPv4 so ordering against the IPv6 link-local
+      # address cannot matter. Joining every entry (rather than reading [0])
+      # means a leftover second address fails the check instead of hiding.
+      command: >-
+        ip -4 -j addr show eth1 | jq '{value: ([.[0].addr_info[] | .local + "/" + (.prefixlen | tostring)] | join(" "))}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "10.0.10.11/24"   # TO-CONFIRM against real `ip -4 -j addr` output.
+    hint: >
+      What to look for: an address AND a prefix length. /24 means the first 24
+      bits are the network, so h1 believes 10.0.10.0 through 10.0.10.255 are its
+      local neighbourhood and everything else has to go via a router.
+
+  - id: lab-default-route
+    description: "h1's default route points at the lab gateway 10.0.10.1 out of eth1, not at the management network."
+    display_command: "docker exec -it clab-netplus-toolbox-tour-h1 ip route show"
+    check:
+      node: h1
+      command: >-
+        ip -j route show default | jq '{value: ([.[] | (.gateway // "none") + " dev " + .dev] | join(" "))}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "10.0.10.1 dev eth1"   # TO-CONFIRM: `ip -j route` field names.
+    hint: >
+      What to look for: exactly one default route, via 10.0.10.1, out of eth1.
+      Containerlab also wires an eth0 management interface with its own default
+      route; every boot.sh in this lab deletes it on purpose, so that traffic
+      which should follow the lab's routing cannot quietly escape through eth0.
+
+  - id: gateway-reachable
+    description: "h1 reaches its default gateway 10.0.10.1 on the Sales segment."
+    display_command: "docker exec -it clab-netplus-toolbox-tour-h1 ping -c 3 10.0.10.1"
+    check:
+      node: h1
+      # ping has no JSON output, so the result is reduced to one word and
+      # wrapped with `jq -R`, the pattern this path uses for every text tool.
+      command: >-
+        sh -c 'ping -c 3 -W 2 10.0.10.1 >/dev/null 2>&1 && echo reachable || echo unreachable' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "reachable"   # TO-CONFIRM on a real deploy.
+    hint: >
+      What to look for: the gateway is the first thing off your own machine that
+      can answer. If this works, layers 1 to 3 on your own segment are healthy,
+      which is the single most useful thing to establish first.
+
+  - id: routed-reachability
+    description: "h1 reaches h2 (10.0.20.11) on a different segment, so r1 is forwarding between subnets."
+    display_command: "docker exec -it clab-netplus-toolbox-tour-h1 ping -c 3 10.0.20.11"
+    check:
+      node: h1
+      command: >-
+        sh -c 'ping -c 3 -W 2 10.0.20.11 >/dev/null 2>&1 && echo reachable || echo unreachable' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "reachable"   # TO-CONFIRM on a real deploy.
+    hint: >
+      What to look for: this ping leaves h1's subnet, so it proves three things
+      at once: h1 has a working default route, r1 is forwarding, and h2 has a
+      route back. A reply means the whole round trip worked, not just the way out.
+
+  - id: web-server-listening
+    description: "h3 has a process listening on TCP 80."
+    display_command: "docker exec -it clab-netplus-toolbox-tour-h3 ss -ltnp"
+    check:
+      node: h3
+      command: >-
+        sh -c 'ss -ltn | grep -q ":80" && echo listening || echo absent' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "listening"   # TO-CONFIRM: `ss -ltn` text for busybox httpd.
+    hint: >
+      What to look for: `ss -ltn` lists listening TCP sockets. A service that is
+      not in this list cannot possibly answer, which makes this the fastest way
+      to tell "the server is broken" apart from "the network is broken".
+
+  - id: name-resolution-works
+    description: "The lab resolver on r1 answers h3.lab.example with 10.0.30.11."
+    display_command: "docker exec -it clab-netplus-toolbox-tour-h1 dig @10.0.10.1 h3.lab.example"
+    check:
+      node: h1
+      # +short prints just the answer; head -n 1 keeps the wrap valid if the
+      # resolver ever returns more than one line.
+      command: >-
+        sh -c 'dig +short @10.0.10.1 h3.lab.example | head -n 1' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "10.0.30.11"   # TO-CONFIRM: dig +short emits a bare A record.
+    hint: >
+      What to look for: a name turning into an address. Asking the server
+      explicitly with @10.0.10.1 separates two failures that feel identical to a
+      user: the resolver being wrong or unreachable, and the record not existing.
+
+  - id: http-request-succeeds
+    description: "h1 gets HTTP 200 from h3's web server across the router."
+    display_command: "docker exec -it clab-netplus-toolbox-tour-h1 curl -v http://10.0.30.11/"
+    check:
+      node: h1
+      command: >-
+        sh -c 'curl -s -o /dev/null -w "%{http_code}" http://10.0.30.11/' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "200"   # TO-CONFIRM on a real deploy.
+    hint: >
+      What to look for: the top of the stack working end to end. A 200 means
+      every layer below it did its job, which is why "can you load the page"
+      is both the least specific test and the only one the user cares about.

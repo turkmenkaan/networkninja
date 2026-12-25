@@ -1,0 +1,147 @@
+# Objectives + verification for netplus-broken-name-resolution (BROKEN mode).
+#
+# These objectives describe the FIXED END STATE. None of them names a fault,
+# points at a file, or says which device is misconfigured, so any correct fix
+# passes and reading this file gives nothing away. Hints nudge toward a METHOD
+# only, and in a broken lab they stay collapsed in the UI.
+#
+# The service plan being graded:
+#   192.168.51.0/24  design floor      h1, DHCP
+#   192.168.52.0/24  warehouse office  h2, DHCP
+#   192.168.53.0/24  server segment    srv 192.168.53.20, static
+#   192.168.54.0/24  NOC segment       mon 192.168.54.30, static
+#   svc holds .1 on all four and runs DHCP + DNS for lab.example.
+#   srv.lab.example resolves to 192.168.53.20 forwards AND backwards.
+#
+# Objective 2 is the unusual one: it PASSES at deploy time, before anything has
+# been fixed, and it must still pass at the end. It is there to prove that the
+# "the internet is down" ticket was never a connectivity fault, and to catch a
+# "fix" that restored name resolution by breaking or rerouting the data path.
+#
+# Objective 5 is NEGATIVE.
+#
+# ============================ TO-CONFIRM ============================
+# NOTHING HERE HAS BEEN RUN. Every assertion is derived from documented tool
+# behaviour and schemas, not from a live deploy. Confirm:
+#   - `dig +short` on the bind-tools build in alpine:3.22 prints an A record as
+#     a bare dotted quad with no trailing whitespace, and prints a PTR target as
+#     a fully qualified name WITH a trailing dot ("srv.lab.example."). Objective
+#     4 asserts that trailing dot. If the build prints it without, the assertion
+#     changes, not the lab.
+#   - that a failed lookup makes `dig +short` print NOTHING on stdout. The
+#     wrappers below substitute the literal string "none" for empty output so
+#     that jq always receives exactly one line and a failure reads as a wrong
+#     value rather than as a broken check.
+#   - `ip -4 -j addr show eth1` shape: [{addr_info:[{local,prefixlen}]}], and
+#     that -4 leaves ONLY IPv4 entries in addr_info.
+#   - `ping` exit status is a reliable reachability signal for the wrapper below
+#     (iputils ping is installed on every node).
+#   - jq present on every node running a check (installed in each boot.sh).
+#   - objective 5 samples ONE node. See the comment on it.
+# Verification must prove BOTH halves of a broken lab: that it boots with the
+# symptoms content.mdx describes, and that applying solution/ makes every
+# objective here pass. It must also fix the three faults one at a time and
+# confirm each fix alone moves exactly the objectives solution/solution.mdx
+# says it moves. A clean static review is PARTIAL, never PASS.
+# ===================================================================
+
+objectives:
+  - id: h1-resolves-names
+    description: "From h1, the name srv.lab.example resolves to 192.168.53.20."
+    display_command: "docker exec -it clab-netplus-broken-name-resolution-h1 dig +short srv.lab.example"
+    check:
+      node: h1
+      command: >-
+        sh -c 'a=$(dig +short +time=3 +tries=1 srv.lab.example 2>/dev/null | head -n 1); echo "${a:-none}"' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "192.168.53.20"   # TO-CONFIRM against real `dig +short` output.
+    hint: >
+      A client asks whichever resolver it was told to ask, and a DHCP client was
+      told by the server. `cat /etc/resolv.conf` is the first place to look, and
+      the second is whether anything actually answers at the address you find
+      there. Aim a lookup at a resolver of your own choosing with
+      `dig @<address> <name>` to test a server directly instead of testing the
+      client's opinion of which server to use.
+
+  - id: h1-had-connectivity-all-along
+    description: "From h1, 192.168.53.20 is reachable by address. This passes at deploy time and must STILL pass at the end: the reported outage was never a connectivity fault."
+    display_command: "docker exec -it clab-netplus-broken-name-resolution-h1 ping -c 3 192.168.53.20"
+    check:
+      node: h1
+      command: >-
+        sh -c 'ping -c 3 -W 2 192.168.53.20 >/dev/null 2>&1 && echo reachable || echo unreachable' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "reachable"   # TO-CONFIRM on a real deploy.
+    hint: >
+      This one is green before you touch anything, and that is the useful part.
+      Ping the address, then ping the name: if the address answers and the name
+      does not, the packets are fine and the lookup is not, and you can stop
+      thinking about cables, routes and gateways entirely. Keep re-running it
+      while you work, because a change that makes names resolve by moving the
+      data path is a new outage wearing the old one's clothes.
+
+  - id: h2-got-a-real-lease
+    description: "h2 holds an address inside 192.168.52.0/24 and is NOT sitting on a 169.254 link-local address."
+    display_command: "docker exec -it clab-netplus-broken-name-resolution-h2 ip -brief addr show eth1"
+    check:
+      node: h2
+      # Three outcomes, not two: a link-local address, a real lease, or no
+      # address at all. Only the middle one passes, and the other two are
+      # distinguishable in the result, which is worth more than a bare boolean.
+      command: >-
+        ip -4 -j addr show eth1 | jq -c '[(.[0].addr_info // [])[].local] as $a | {value: (if ($a | map(select(startswith("169.254."))) | length) > 0 then "link-local" elif ($a | map(select(startswith("192.168.52."))) | length) > 0 then "leased" else "no-address" end)}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "leased"   # TO-CONFIRM against real `ip -4 -j addr` output.
+    hint: >
+      A client on a link-local address is telling you it asked and got no
+      answer. That is a statement about the server, not about the client, so the
+      evidence you want is the server's account of the exchange: watch
+      `docker logs` on the services host while the client asks again. A scope
+      has a size, and everything inside it that is spoken for, reserved or
+      leased, is an address that is no longer available to hand out.
+
+  - id: reverse-lookup-works
+    description: "From mon, a reverse lookup of 192.168.53.20 returns the name srv.lab.example."
+    display_command: "docker exec -it clab-netplus-broken-name-resolution-mon dig +short -x 192.168.53.20"
+    check:
+      node: mon
+      command: >-
+        sh -c 'a=$(dig +short +time=3 +tries=1 -x 192.168.53.20 2>/dev/null | head -n 1); echo "${a:-none}"' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "srv.lab.example."   # TO-CONFIRM: the trailing dot. See the header.
+    hint: >
+      Forwards and backwards are two separate pieces of data, and one of them
+      working proves nothing at all about the other. Compare the address that
+      fails with an address on this network whose reverse lookup does work, then
+      go and look at what the server was told about each of them. Not every way
+      of publishing a name publishes both directions.
+
+  - id: no-management-leak
+    description: "NEGATIVE: no lab node routes through containerlab's management interface. Checked automatically on h1, whose default route is handed to it by DHCP and is therefore the one most likely to come back."
+    # The check block runs on ONE node; the display_command sweeps all five so a
+    # human sees the whole picture. TO-CONFIRM: if the Tier-2 runner ever grows
+    # multi-node checks, split this into five.
+    display_command: "for n in svc h1 h2 srv mon; do echo \"== $n\"; docker exec clab-netplus-broken-name-resolution-$n ip route show default; done"
+    check:
+      node: h1
+      command: >-
+        sh -c 'if ip route show default 2>/dev/null | grep -q "dev eth0"; then echo mgmt-default-present; else echo mgmt-default-absent; fi' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "mgmt-default-absent"   # TO-CONFIRM: route output prints the dev name.
+    hint: >
+      Containerlab gives every node an eth0 on its own management network with a
+      default route out of it, and every boot script in this lab deletes it on
+      purpose. Leave one in place and a client can reach something through a
+      path this lab does not model, which makes a symptom stop being a symptom
+      and a fix stop being a fix. Worth re-checking after anything that hands a
+      client a fresh lease.

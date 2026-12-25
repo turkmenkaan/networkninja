@@ -1,0 +1,185 @@
+# Routing Capstone
+
+Seven nodes boot with addresses on every interface, forwarding switched on, and nothing else. No routes. No translation rules. No TODO markers anywhere in `configs/`. You get a spec and a reachability matrix, and everything between that and a network that satisfies both is yours to design, type, and prove.
+
+This is the module's exam question. Three sites that have to reach each other, one internet edge they all share, and a single host on the outside that has to be able to reach exactly one thing inside and nothing else. Routing and translation both live on the same router here, which is the point: they are separate jobs that fail in ways that look identical from the wrong end.
+
+## The brief
+
+> **From:** the network lead
+>
+> Three sites, all private, all `192.168.x.0/24`. They are joined by point to point links through Site B, which is also where our single internet connection lands. Every site needs to reach every other site, and everybody needs to get out. Our ISP gave us one usable public address on that edge. Site A runs the web server that our field techs hit from outside, so open a port for it. Nothing else is to be reachable from the internet, and I do not want to find out later that any of this was quietly going out through the lab management network.
+
+## Topology
+
+<ASTopology
+  eyebrow="Lab topology"
+  nodes={[
+    { id: "h1", name: "h1", shape: "host", sublabel: ["192.168.10.11", "web server on :80"], col: 0, row: 0 },
+    { id: "r1", name: "r1", shape: "router", sublabel: ["eth1 192.168.10.1", "eth2 10.0.12.1"], col: 1, row: 0 },
+    { id: "r2", name: "r2", shape: "router", sublabel: ["eth1 192.168.20.1, eth2 10.0.12.2", "eth3 10.0.23.2, eth4 203.0.113.1"], col: 2, row: 1 },
+    { id: "h2", name: "h2", shape: "host", sublabel: ["192.168.20.11"], col: 2, row: 2 },
+    { id: "r3", name: "r3", shape: "router", sublabel: ["eth1 192.168.30.1", "eth2 10.0.23.3"], col: 1, row: 2 },
+    { id: "h3", name: "h3", shape: "host", sublabel: ["192.168.30.11"], col: 0, row: 2 },
+    { id: "net", name: "net", shape: "host", muted: true, sublabel: ["203.0.113.10", "no route into private space"], col: 3, row: 1 },
+  ]}
+  links={[
+    { from: "h1", to: "r1", label: "192.168.10.0/24" },
+    { from: "r1", to: "r2", label: "10.0.12.0/24" },
+    { from: "h3", to: "r3", label: "192.168.30.0/24" },
+    { from: "r3", to: "r2", label: "10.0.23.0/24" },
+    { from: "r2", to: "h2", label: "192.168.20.0/24" },
+    { from: "r2", to: "net", label: "203.0.113.0/24" },
+  ]}
+  groups={[
+    { nodes: ["h1", "r1"], label: "Site A" },
+    { nodes: ["r2", "h2"], label: "Site B (hub and internet edge)" },
+    { nodes: ["h3", "r3"], label: "Site C" },
+  ]}
+  legend="Three private sites, one shared edge, one public address"
+  caption={<>Every interface is addressed and every router already forwards, so this lab is purely a question of routes and translation. Containerlab's management default route is deleted on all seven nodes, so the only path between anything is the one you build. <strong>net</strong> holds exactly one route, for its own connected segment, and cannot reach private space at all.</>}
+/>
+
+Addressing, in full, so nothing below is guesswork:
+
+| Node | Interface | Address | Notes |
+|---|---|---|---|
+| h1 | eth1 | 192.168.10.11/24 | Site A host, serves a page on TCP 80 |
+| h2 | eth1 | 192.168.20.11/24 | Site B host |
+| h3 | eth1 | 192.168.30.11/24 | Site C host |
+| r1 | eth1, eth2 | 192.168.10.1/24, 10.0.12.1/24 | Site A router |
+| r2 | eth1, eth2 | 192.168.20.1/24, 10.0.12.2/24 | Site B router, hub |
+| r2 | eth3, eth4 | 10.0.23.2/24, 203.0.113.1/24 | hub to Site C, internet edge |
+| r3 | eth1, eth2 | 192.168.30.1/24, 10.0.23.3/24 | Site C router |
+| net | eth1 | 203.0.113.10/24 | the outside world |
+
+Each host already has a default route pointing at its own site gateway. The routers have none.
+
+## Deploy the lab
+
+Download the lab and unzip it. From inside the unzipped folder:
+
+```bash
+containerlab deploy -t topology.clab.yml
+```
+
+Seven nodes install tools at boot, so give it the better part of a minute. Then confirm how empty it really is:
+
+```bash
+docker exec -it clab-netplus-routing-capstone-r2 ip -brief addr show
+docker exec -it clab-netplus-routing-capstone-r2 ip route show
+docker exec -it clab-netplus-routing-capstone-r2 nft list ruleset
+```
+
+Four addressed interfaces, four connected routes, and an empty ruleset. That is the starting line.
+
+## The spec
+
+Four requirements. They are not in the order you should build them.
+
+**1. Every site LAN reaches every other site LAN.** A to B, B to C, and A to C. The third one is not implied by the first two: a packet from Site A to Site C is handled by three routers, and all three have to agree about where that prefix lives, in both directions.
+
+**2. All three sites reach `net` at 203.0.113.10, and `net` sees them all as 203.0.113.1.** One public address for three private LANs. `net` has no route into private space, so a packet that arrives still wearing a `192.168` source address is a packet whose reply has nowhere to go.
+
+**3. `net` cannot start a conversation with anything inside, with exactly one exception:** `http://203.0.113.1:8080/` must reach h1's web server on 192.168.10.11:80. One port, one destination. Everything else from outside stays out.
+
+**4. No traffic leaves through containerlab's management interface.** `eth0` on every node belongs to containerlab, not to your design. Every `boot.sh` already deletes the management default route; do not put one back, and do not let a router acquire one.
+
+The matrix the spec adds up to, with rows as the source:
+
+| From | Site A LAN | Site B LAN | Site C LAN | net (203.0.113.10) | h1:80 via 203.0.113.1:8080 |
+|---|---|---|---|---|---|
+| **h1** (Site A) | local | reaches | reaches | reaches, as 203.0.113.1 | not applicable |
+| **h2** (Site B) | reaches | local | reaches | reaches, as 203.0.113.1 | not applicable |
+| **h3** (Site C) | reaches | reaches | local | reaches, as 203.0.113.1 | not applicable |
+| **net** (outside) | blocked | blocked | blocked | local | reaches |
+
+Two devices in this lab need no changes at all, and working out which two is part of the exercise.
+
+## How to check your own work
+
+Build it in the order the packets travel, and test after each piece rather than at the end. A network with routing and translation both missing gives you one symptom for two faults.
+
+Reachability, per pair, both directions:
+
+```bash
+docker exec -it clab-netplus-routing-capstone-h1 ping -c 3 192.168.20.11
+docker exec -it clab-netplus-routing-capstone-h2 ping -c 3 192.168.30.11
+docker exec -it clab-netplus-routing-capstone-h1 ping -c 3 192.168.30.11
+docker exec -it clab-netplus-routing-capstone-h3 ping -c 3 203.0.113.10
+```
+
+The decision a router actually makes, which is a different thing from the table you meant to build:
+
+```bash
+docker exec -it clab-netplus-routing-capstone-r1 ip route get 192.168.30.11
+docker exec -it clab-netplus-routing-capstone-r2 ip route show
+```
+
+What the outside world sees, asked from the outside, which is the only place that can answer it honestly. `net` serves a one line CGI script that reports the source address of whoever called it:
+
+```bash
+docker exec -it clab-netplus-routing-capstone-h3 curl -s http://203.0.113.10/cgi-bin/whoami
+```
+
+If that prints `203.0.113.1`, three sites are sharing one identity. If it prints a `192.168` address, nothing is being translated. If it prints nothing, the request never got there, or got there untranslated and could not be answered.
+
+The translation table on the edge router, while an entry is still live (ICMP entries expire in about thirty seconds):
+
+```bash
+docker exec -it clab-netplus-routing-capstone-r2 conntrack -L -p icmp
+```
+
+And the port forward, from outside:
+
+```bash
+docker exec -it clab-netplus-routing-capstone-net curl -v http://203.0.113.1:8080/
+```
+
+## Verify
+
+✅ **Objective 1:** h1 reaches h2 at `192.168.20.11`.
+
+✅ **Objective 2:** h2 reaches h3 at `192.168.30.11`.
+
+✅ **Objective 3:** h1 reaches h3 at `192.168.30.11`, across two WAN links and three routers.
+
+✅ **Objective 4:** h3 reaches `net` at `203.0.113.10`.
+
+✅ **Objective 5:** `net` reports the source address of that traffic as `203.0.113.1`, not as the private address that sent it.
+
+✅ **Objective 6:** from `net`, `curl http://203.0.113.1:8080/` returns h1's page.
+
+✅ **Objective 7 (negative):** from `net`, `192.168.20.11` stays unreachable.
+
+✅ **Objective 8 (negative):** r2 keeps no default route out of `eth0`.
+
+Objectives 7 and 8 exist so that solving the problem asked is the only way through. Anything permissive enough to make objective 6 easy will cost you objective 7, and a network that works because containerlab's management bridge is carrying it fails objective 8 no matter what the pings say.
+
+> An honest warning: objectives 5, 6 and 7 all depend on `nft` being usable inside a container, which needs privileges and kernel modules on the host rather than anything in your config. If `nft` reports "Operation not supported", stop debugging your rules. See the TO-CONFIRM block in `topology.clab.yml`.
+
+## If you get stuck
+
+- **Separate the two jobs.** Get every site reaching every other site with no translation rules loaded at all. Only then point something at the outside. Debugging routing and NAT at the same time is how an hour disappears.
+- **`ip route get <target>` on each router in the path**, starting from the source. The first router whose answer surprises you is the one with the problem.
+- **A reply that never comes back looks exactly like a request that never arrived.** When the port forward does something rather than nothing, ask what path h1's answer takes and which router has to know about `203.0.113.0/24` for it to survive.
+- **If translation seems to work but the sites stop reaching each other**, your source NAT rule is matching traffic that never touches the edge. Look at which interface it is scoped to.
+- **A node exited instead of running.** Read `docker logs clab-netplus-routing-capstone-<node>`. A `FATAL: ... is not a regular file` message means a bind mount never landed: Docker silently creates a missing bind source as an empty directory, which on macOS happens when the lab sits outside the folders your Docker VM shares, usually only your home directory.
+- **Your work disappeared.** Live `ip` and `nft` commands do not survive `containerlab destroy`. Put the answer into `configs/<node>/boot.sh` to keep it.
+
+## Tear down
+
+```bash
+containerlab destroy -t topology.clab.yml
+```
+
+## What you learned
+
+- **Routing and translation are separate jobs that share a box.** A packet that routes correctly can still be dropped for want of a translation, and a packet that is translated correctly can still be dropped for want of a route back. Both failures present as silence, which is why they get confused.
+- **How many routes a router needs is a property of how many directions it has.** A spoke with one exit needs one default. The hub cannot use a default at all, because it has to tell two remote LANs apart.
+- **Transitive reachability is its own test.** A to B and B to C both working says nothing about A to C. Three routers have to agree, in both directions, and two out of three is the normal condition of a network that half works.
+- **Source NAT is scoped by interface for a reason.** Translate on the edge only, or inter-site traffic starts getting rewritten and the fault reads as a routing problem for as long as you let it.
+- **A port forward is three things, not one:** a destination rewrite on the way in, a route home for the reply, and connection tracking to undo the rewrite on the way out. Two out of three gets you a timeout.
+- **Outside-in is not the reverse of inside-out.** Every inside host got out with no rule naming it individually. Exactly one inside service got in, and it needed a rule that named it precisely.
+
+**Next:** the routing is done and the addresses were handed to you. Module 5 takes the services that hand them out and that turn names into addresses, starting with `netplus-dhcp-and-dora`.

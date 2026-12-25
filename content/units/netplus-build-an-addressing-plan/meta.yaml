@@ -1,0 +1,21 @@
+id: netplus-build-an-addressing-plan
+type: lab
+title: "Build an Addressing Plan"
+summary: "Carve a 10.0.0.0/24 with VLSM against a requirements sheet, address four segments and their gateways, prove every segment reaches every other, then add an IPv6 /64 and watch a host autoconfigure."
+path: network-plus-labs
+module: addressing
+difficulty: beginner
+estimated_minutes: 30
+prerequisites: [netplus-ipv4-addressing-and-subnetting, lab-environment-setup]
+tags: [network-plus, lab, subnetting, vlsm, ipv6, slaac]
+mode: guided
+
+# Ignored in Tier 1; consumed by the Tier 2 runner for scheduling/sizing.
+runtime:
+  nodes: 5
+  est_ram_mb: 640
+  images: [alpine]
+  est_boot_seconds: 30
+
+status: published
+version: 1

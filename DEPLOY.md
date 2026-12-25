@@ -93,11 +93,29 @@ Optional but live: GitHub OAuth with cross-device progress sync (see `docs/plans
 
 Verify: sign in with GitHub (avatar appears in the header), mark a unit complete → a row appears in `progress` (only your rows, via RLS); sign in on another browser → progress follows you. The secret key must stay absent from the client bundle: `grep -r sb_secret_ web/.next/static` returns nothing.
 
+## Admin panel: publish and verify on the deployed site
+`/admin` runs in production so you can release units without editing files. Status (publish, unpublish, hide, verify) is a row in Supabase (`public.unit_status`); the build bakes it into the static site, so a change goes live on the next deploy, which the panel starts through a Vercel deploy hook. MDX editing stays local (`npm run dev`). Behaviour and the reasoning are in `docs/admin-panel.md`.
+
+One-time setup, in this order:
+
+1. **Supabase** → SQL Editor → run `supabase/migrations/0005_admin_users.sql` if it has not been applied yet, then add yourself:
+   `insert into public.admin_users (user_id, note) select id, 'owner' from auth.users where email = 'you@example.com';`
+   (sign in with GitHub on the site once first so your `auth.users` row exists).
+2. **Supabase** → SQL Editor → run `supabase/migrations/0006_unit_status.sql` (creates `unit_status` and `unit_status_events`, RLS on with no policies). Check: `select count(*) from public.unit_status;` returns 0.
+3. **Vercel** → Project → Settings → Git → **Deploy Hooks** → create a hook named e.g. `admin-status` for branch `main`. Copy the URL. Treat it as a secret: anyone holding it can start production builds.
+4. **Vercel** → Settings → Environment Variables → add `VERCEL_DEPLOY_HOOK_URL` = that URL, **Production only**, not `NEXT_PUBLIC_`. Leave it unset in Preview and Development, and locally.
+5. Confirm `NEXT_PUBLIC_SUPABASE_URL`, `SUPABASE_SECRET_KEY` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` are set for **Production**. The secret key is used at build time too: `web/scripts/generate-content-index.mjs` reads `unit_status` before `next build`. Without it the build keeps the committed snapshot and the panel says so.
+6. Redeploy once so the env var is picked up.
+
+Verify: sign in, open `https://networkninjas.app/admin`. There should be no red banner about reading unit statuses, and the MDX editor is replaced by a "local only" note. Click **Publish** on a planned unit: the row moves to **Awaiting deploy**, the message says a rebuild has started, and Vercel → Deployments shows a new build triggered by the hook. When it finishes, the unit's page is live and the row shows `published · live`. The build log should include `[generate-content-index] 1 status override(s) from Supabase`.
+
+If a hook call fails or was skipped, the status is still saved: use **Trigger rebuild** in `/admin`, push to `main`, or redeploy in Vercel.
+
 ## After it's live
 - **Auto-deploys:** every push to `main` redeploys; PRs get preview URLs. Re-pushing content changes re-runs the build (content is read at build, so new lessons need a redeploy to appear).
 - **Rollback:** Vercel → Deployments → pick a previous one → "Promote to Production."
 
 ## Known considerations
 - **Supabase free-tier pausing:** free projects pause after ~1 week of no activity; the first request after a pause is slow until it wakes. Low-traffic risk only — mitigate with a keep-alive ping or upgrade to Pro ($25/mo) when there's steady traffic.
-- **Content updates require a redeploy** (it's baked at build time) — this is intended; the curriculum is versioned in git.
+- **Content updates require a redeploy** (it's baked at build time) — this is intended; the curriculum is versioned in git. Unit *status* is the exception: it lives in Supabase and the admin panel triggers the redeploy for you (see above).
 - **Phase 2 (auth/progress)** will add `@supabase/ssr` + middleware; it doesn't change this deploy model (pages stay static with the offline-first plan).

@@ -1,0 +1,266 @@
+# A Guided Tour of the Toolbox
+
+You have the model, the port numbers, and the method. What you do not have yet is fluency with the seven or eight commands that answer almost every networking question you will ever be asked.
+
+So this lab breaks nothing. A small network boots **already working**: three hosts, one router, three segments, a web server, and a DNS zone. Your job is to read it. Learn what healthy looks like on every rung of the ladder, because the entire skill of troubleshooting is noticing a rung that looks wrong.
+
+## Topology
+
+<ASTopology
+  nodeShape="router"
+  eyebrow="Lab topology"
+  nodes={[
+    { id: "h1", name: "h1", sublabel: ["Sales", "eth1 10.0.10.11/24"], col: 0, row: 0 },
+    { id: "r1", name: "r1", sublabel: ["router + DNS", "eth1 .1 / eth2 .1 / eth3 .1"], col: 1, row: 0 },
+    { id: "h2", name: "h2", sublabel: ["Engineering", "eth1 10.0.20.11/24"], col: 2, row: 0 },
+    { id: "h3", name: "h3", sublabel: ["Ops, httpd :80", "eth1 10.0.30.11/24"], col: 1, row: 1 },
+  ]}
+  links={[
+    { from: "h1", to: "r1" },
+    { from: "r1", to: "h2" },
+    { from: "r1", to: "h3" },
+  ]}
+  legend="Three segments: Sales 10.0.10.0/24, Engineering 10.0.20.0/24, Ops 10.0.30.0/24, gateway .1 on each"
+  caption={<>Three hosts, each on its own subnet, joined by <strong>r1</strong>. r1 forwards between all three segments and also answers DNS for the zone <code>lab.example</code>. <strong>h3</strong> runs a web server on TCP 80, so there is a real service to find and a real request to capture.</>}
+/>
+
+Everything boots configured: addresses, routes, forwarding on r1, the web server on h3, and the DNS records. Nothing here is yours to change.
+
+## Deploy the lab
+
+Download the lab and unzip it (the download includes the topology, the boot scripts, the DNS zone, and the web page). From inside the unzipped folder, run:
+
+```bash
+containerlab deploy -t topology.clab.yml
+```
+
+Each node installs its tools from the Alpine package repositories on first boot, so give it half a minute before you start poking. Then drop into a shell on `h1`, where most of the tour happens:
+
+```bash
+docker exec -it clab-netplus-toolbox-tour-h1 sh
+```
+
+Every command below is a read. You will not configure anything.
+
+## Step 1: What am I? Addressing with `ip addr`
+
+Start where every investigation starts: who do you think you are?
+
+```bash
+ip -brief addr show
+```
+
+The `-brief` form is the one to build a habit around, because it fits on a screen:
+
+```
+lo               UNKNOWN        127.0.0.1/8 ::1/128
+eth0             UP             172.20.20.3/24
+eth1             UP             10.0.10.11/24
+```
+
+Three things to read, in this order. **The interface state** (`UP`) is layer 1 and 2: the link exists and is carrying. **The address** is layer 3. **The prefix length** (`/24`) is the part people skip and the part that causes the most confusing outages, because it defines which addresses this host thinks it can reach directly.
+
+There is also an `eth0` with an address from a different range. That is containerlab's management interface, present on every node in every lab in this path. It is how the lab is wired up, not part of the network you are studying. Remember it exists; it will matter in one minute.
+
+For the full detail, including the MAC address (layer 2) and the broadcast address, drop the `-brief`:
+
+```bash
+ip addr show eth1
+```
+
+## Step 2: Where can I go? The routing table
+
+```bash
+ip route show
+```
+
+```
+default via 10.0.10.1 dev eth1
+10.0.10.0/24 dev eth1 proto kernel scope link src 10.0.10.11
+```
+
+Two entries, and the difference between them is the whole idea of routing.
+
+The **connected route** (`10.0.10.0/24 dev eth1`) was created automatically when the address was configured. It says: anything in this range is on my own segment, so send it straight out eth1 and do not involve a router. The **default route** says: everything else goes to 10.0.10.1 and becomes r1's problem.
+
+A host picks between routes by **longest prefix match**, the most specific route wins, so `10.0.10.50` matches the /24 and goes direct, while `10.0.30.11` matches only the default and goes to r1.
+
+Notice what is *not* here: a default route out of eth0. Containerlab installs one, and this lab's boot scripts deliberately delete it. If it were left in place, traffic that should follow the lab's routing would quietly leak out of the management interface instead, and every gateway fault you are about to learn to diagnose would be invisible. Worth knowing, because it is a trap in every containerized lab you will ever build.
+
+You can also ask the kernel to just tell you what it would do:
+
+```bash
+ip route get 10.0.30.11
+```
+
+That one command answers "which route wins, which interface, which next hop" without you having to read a table and do the prefix math yourself. It is the fastest routing question there is.
+
+## Step 3: Can I get there? `ping`
+
+```bash
+ping -c 3 10.0.10.1
+ping -c 3 10.0.20.11
+```
+
+The first is the gateway, on your own segment. The second is `h2`, two hops away through r1.
+
+`ping` sends ICMP echo requests and waits for replies, so a reply proves the **round trip** worked: your packet got there and its answer got back. That is more than it sounds, because a working outbound path with no return path looks identical to total failure from where you are sitting.
+
+Read the numbers too. The `time=` values are your latency, and a sudden jump in them (or wild variation between them, which is jitter) is a performance complaint in the making. Lost packets are counted in the summary line.
+
+One caution for later: plenty of production hosts and firewalls drop ICMP on purpose, so a failed ping is not proof that a host is down. It is evidence, not a verdict.
+
+## Step 4: Who is my neighbour? `ip neigh`
+
+You just pinged the gateway, which means your host had to learn the gateway's MAC address to build the frame. Look at what it learned:
+
+```bash
+ip neigh show
+```
+
+```
+10.0.10.1 dev eth1 lladdr aa:c1:ab:11:22:33 REACHABLE
+```
+
+This is the ARP cache (`ip neigh` is the modern name, and it covers IPv6 neighbour discovery too). It is the layer 3 to layer 2 glue: a mapping from an IP address you wanted to the MAC address you actually put in the frame.
+
+Two things make this table diagnostically valuable. First, an entry that is `FAILED` or missing for an address on your own subnet is a layer 2 or layer 1 story, not a routing story. Second, notice that `10.0.20.11` is **not** in this table even though you just pinged it successfully. It is not on your segment, so you never needed its MAC address; you needed the gateway's. That is the clearest possible demonstration that layer 2 addressing stops at the segment boundary while layer 3 addressing keeps going.
+
+## Step 5: Which way did it go? `traceroute`
+
+```bash
+traceroute 10.0.30.11
+```
+
+```
+ 1  10.0.10.1  0.3 ms
+ 2  10.0.30.11  0.5 ms
+```
+
+Two hops: the router, then the destination. `traceroute` works by sending packets with a deliberately small TTL and collecting the "time exceeded" errors that routers send back when the TTL hits zero, one hop further each round.
+
+What makes it valuable is not the list of hops, it is **where the list stops**. A traceroute that dies after hop 1 tells you the first router received your packet and could not or would not forward it, which is a very different investigation from a traceroute that never gets a single reply.
+
+## Step 6: Is anyone listening? `ss`
+
+Move to the server for this one. Open a second terminal:
+
+```bash
+docker exec -it clab-netplus-toolbox-tour-h3 ss -ltnp
+```
+
+The flags are worth memorizing as a word: **l**istening, **t**cp, **n**umeric, **p**rocess.
+
+```
+State    Recv-Q  Send-Q  Local Address:Port  Peer Address:Port  Process
+LISTEN   0       9             0.0.0.0:80          0.0.0.0:*    users:(("httpd",pid=...))
+```
+
+`0.0.0.0:80` means "port 80, on every address this host has". A service bound to `127.0.0.1:80` instead would work perfectly from the server itself and be unreachable from the entire network, which is a genuinely common and genuinely maddening fault.
+
+This is the command that separates "the network is broken" from "the service is not running". If the port is not in this list, no amount of routing will help.
+
+## Step 7: What is that called? `dig`
+
+Back on `h1`. Names are the top rung of the ladder, and the one users actually interact with.
+
+```bash
+dig @10.0.10.1 h3.lab.example
+```
+
+Read the answer section:
+
+```
+;; ANSWER SECTION:
+h3.lab.example.   0   IN   A   10.0.30.11
+```
+
+The `@10.0.10.1` is doing real work: it asks that specific server rather than whatever the host's configured resolver happens to be. That distinction separates two failures that feel identical to a user, "my resolver is wrong or unreachable" and "the record does not exist". Always ask a server you trust when you are testing.
+
+For just the answer, `dig +short h3.lab.example @10.0.10.1`. And to go the other way, from address back to name:
+
+```bash
+dig -x 10.0.30.11 @10.0.10.1
+```
+
+That is a reverse lookup, served out of a PTR record. Note that the answer comes back with a **trailing dot** (`h3.lab.example.`), which is the fully qualified form. It trips up scripts constantly.
+
+## Step 8: Show me the actual packets. `tcpdump`
+
+Now the payoff. You are going to watch one HTTP request and name every header on it.
+
+On `h3`, start a capture and leave it running:
+
+```bash
+docker exec -it clab-netplus-toolbox-tour-h3 tcpdump -n -i eth1 -e tcp port 80
+```
+
+The flags: `-n` skips name resolution so the output does not lie to you or hang, `-i eth1` picks the interface, `-e` prints the **Ethernet header** (the part most people never look at), and `tcp port 80` is a filter so you see your traffic and nothing else.
+
+Now, from `h1`, make one request:
+
+```bash
+docker exec -it clab-netplus-toolbox-tour-h1 curl http://10.0.30.11/
+```
+
+Go back and read the capture. In a single line you can see every layer from the encapsulation lesson:
+
+```
+aa:c1:ab:.. > aa:c1:ab:.., ethertype IPv4 (0x0800), length 74:
+  10.0.10.11.49152 > 10.0.30.11.80: Flags [S], seq 12345, win 64240, length 0
+```
+
+Walk it left to right, which is bottom of the stack to top:
+
+- **Two MAC addresses**, then `ethertype IPv4`. That is the layer 2 frame header, and the ethertype is the pointer that says "parse what follows as IPv4". Here is the detail worth pausing on: the source MAC is **r1's**, not h1's. h1's frame died at r1, and r1 built a brand new frame for the Ops segment. Layer 2 addressing is per hop.
+- **Two IP addresses**, `10.0.10.11` and `10.0.30.11`. That is the layer 3 header, and unlike the MACs it is unchanged end to end. This is the pair that survived the trip.
+- **Two port numbers**, an ephemeral port on h1 and `80` on h3. Layer 4, and the reason h3 knows which process gets this.
+- **`Flags [S]`**, the SYN that opens the connection, followed in the next lines by `[S.]` (SYN-ACK) and `[.]` (ACK). That is the three-way handshake from the ports lesson, on your screen.
+- Then a packet with a real `length`, carrying the actual `GET /` at layer 7.
+
+Stop the capture with Ctrl-C. You have just watched encapsulation happen to a real request.
+
+## Verify
+
+Nothing here needs fixing; these objectives confirm you have a healthy network in front of you to read, and they double as a checklist for the tour.
+
+✅ **Objective 1:** `h1` carries exactly one IPv4 address on eth1, `10.0.10.11/24`.
+
+✅ **Objective 2:** `h1`'s default route is via `10.0.10.1` out of eth1, not out of the management interface.
+
+✅ **Objective 3:** `h1` reaches its gateway `10.0.10.1`.
+
+✅ **Objective 4:** `h1` reaches `h2` at `10.0.20.11` on a different segment, so r1 is forwarding.
+
+✅ **Objective 5:** `h3` has a process listening on TCP 80.
+
+✅ **Objective 6:** the resolver on r1 answers `h3.lab.example` with `10.0.30.11`.
+
+✅ **Objective 7:** `h1` gets HTTP 200 from `h3` across the router.
+
+## Troubleshooting
+
+This lab boots working, so a failure here is a lab problem, not a puzzle:
+
+- **Give it time.** Every node installs its tools from the Alpine repositories at boot. If `ip -j`, `ss`, `dig`, or `tcpdump` is missing, the install has not finished or could not reach the package CDN. Check with `docker logs clab-netplus-toolbox-tour-h1`.
+- **A node exited instead of running.** Read its logs. A `FATAL: ... is not a regular file` message means a bind mount never landed: Docker silently creates the host side of a bind as an empty directory when it cannot see the path, which on macOS happens whenever the lab sits outside the directories your Docker VM shares, usually only your home directory. Move the lab under your home directory and redeploy.
+- **`ping 10.0.20.11` fails but `ping 10.0.10.1` works.** r1 is not forwarding. Confirm with `docker exec -it clab-netplus-toolbox-tour-r1 sysctl net.ipv4.ip_forward`, which must be `1`.
+- **`dig` times out.** dnsmasq on r1 did not start. `docker logs clab-netplus-toolbox-tour-r1` will say why, usually a config or bind-mount problem.
+
+## Tear down
+
+```bash
+containerlab destroy -t topology.clab.yml
+```
+
+## What you learned
+
+- **`ip addr`** answers "who am I", and the prefix length matters as much as the address, because it defines what the host thinks is local.
+- **`ip route`** answers "where can I go". Connected routes come free with an address, the default route catches everything else, and longest prefix match picks the winner. `ip route get` skips the arithmetic.
+- **`ping`** proves a round trip, not a one-way path. **`traceroute`** shows where a path stops, which is more useful than where it goes.
+- **`ip neigh`** is the layer 3 to layer 2 glue, and the fact that off-subnet hosts never appear in it is the clearest proof that MAC addresses stop at the segment boundary.
+- **`ss -ltnp`** separates "the service is not running" from "the network is broken", and exposes the bound-to-loopback-only mistake.
+- **`dig`** turns names into addresses, and asking a server explicitly with `@` separates a resolver problem from a missing record.
+- **`tcpdump -e`** shows all of it at once: MACs that change every hop, IPs that do not, ports, and the TCP handshake, exactly as the encapsulation lesson described.
+
+**Next:** the same network, but one host is broken and nobody will tell you why. `netplus-layer-by-layer-triage` gives you symptoms and a ladder to climb.

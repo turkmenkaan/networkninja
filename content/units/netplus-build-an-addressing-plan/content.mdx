@@ -1,0 +1,234 @@
+# Build an Addressing Plan
+
+You have done the arithmetic on paper. Paper never tells you that you got it wrong.
+
+This lab does. A router and four hosts boot with their interfaces up and **no addresses at all**. You get a requirements sheet from a fictional office, you carve one `10.0.0.0/24` into four right-sized subnets, you type those addresses into real interfaces, and then you find out whether your plan works by trying to send packets across it. A wrong mask here does not get marked in red pen. It just quietly fails to reach anything, exactly like it would at work.
+
+## The requirements sheet
+
+> **From:** Facilities, new branch office
+>
+> We have been given a single `10.0.0.0/24` for the new branch. Four departments, each on its own network segment behind the branch router. Please use the smallest subnet that fits each department, keep the leftover space in as few contiguous pieces as possible for next year, and leave the rest free.
+
+| Segment | Department | Devices needed | Plus a gateway? | Node |
+|---|---|---|---|---|
+| eth1 | Sales | 60 | yes | h1 |
+| eth2 | Engineering | 28 | yes | h2 |
+| eth3 | Ops | 12 | yes | h3 |
+| eth4 | Guest wifi | 5 | yes | h4 |
+
+Two conventions for this lab, so that your plan and the grader agree:
+
+- **The gateway takes the first usable address** of its subnet.
+- **The department's one lab host takes the last usable address** of its subnet.
+
+That second one is deliberate. It means every host address is something you have to *calculate*, not something you are handed.
+
+## Topology
+
+<ASTopology
+  nodeShape="router"
+  eyebrow="Lab topology"
+  nodes={[
+    { id: "h1", name: "h1", sublabel: ["Sales, 60 devices", "eth1, no address yet"], col: 0, row: 0 },
+    { id: "r1", name: "r1", sublabel: ["branch router", "eth1-eth4, no addresses yet"], col: 1, row: 0 },
+    { id: "h2", name: "h2", sublabel: ["Engineering, 28", "eth1, no address yet"], col: 2, row: 0 },
+    { id: "h3", name: "h3", sublabel: ["Ops, 12", "eth1, no address yet"], col: 0, row: 1 },
+    { id: "h4", name: "h4", sublabel: ["Guest, 5", "eth1, no address yet"], col: 2, row: 1 },
+  ]}
+  links={[
+    { from: "h1", to: "r1" },
+    { from: "r1", to: "h2" },
+    { from: "h3", to: "r1" },
+    { from: "r1", to: "h4" },
+  ]}
+  legend="One 10.0.0.0/24 to carve into four segments. The Sales segment is also dual stack."
+  caption={<>Four segments, one router, and a single /24 to divide between them. The interfaces are up and forwarding is on; the addressing is the entire exercise. The Sales segment carries IPv6 as well, which you will meet at the end.</>}
+/>
+
+## Deploy the lab
+
+Download the lab and unzip it. From inside the unzipped folder:
+
+```bash
+containerlab deploy -t topology.clab.yml
+```
+
+Each node installs its tools from the Alpine package repositories at boot, so give it half a minute. Then confirm the starting state, which is deliberately bare:
+
+```bash
+docker exec -it clab-netplus-build-an-addressing-plan-h1 ip -brief addr show eth1
+```
+
+```
+eth1             UP
+```
+
+Up, and nameless. That is your canvas.
+
+## Step 1: Sort by size, then pick prefix lengths
+
+VLSM has one rule that keeps you out of trouble: **allocate largest first**. Sort the departments by how much space they need, descending, then hand out blocks from the start of the range. Do it in any other order and you will strand gaps too small to use.
+
+Sales is the largest, so work it through completely as the worked example.
+
+Sales needs 60 devices **plus a gateway**, so 61 usable addresses. Walk the table up until something fits:
+
+- `/27` gives 30 usable. Not enough.
+- `/26` gives 62 usable. Fits, with 1 to spare.
+
+So Sales gets a **/26**. That "plus a gateway" is the trap the exam sets over and over: the router's interface consumes a usable address just like a laptop does, so a 30-device segment does not fit in a /27.
+
+Now do the same for the other three yourself. For each one: devices plus one, then find the smallest prefix whose usable count covers it.
+
+## Step 2: Lay the blocks out without overlapping
+
+A subnet can only begin on a multiple of its own block size. That single fact prevents every overlap mistake.
+
+Sales is a /26, block size 64, so it starts at the beginning of your range:
+
+- **Sales: `10.0.0.0/26`**, addresses .0 to .63.
+- Network address `10.0.0.0`, broadcast `10.0.0.63`, usable `.1` to `.62`.
+- Gateway (first usable) `10.0.0.1`. Host h1 (last usable) **`10.0.0.62`**.
+
+The next block starts where this one ended, at `10.0.0.64`. Continue from there with your second-largest department, and keep going. Write the whole plan down before you type anything: network address, mask, broadcast, first usable, last usable, for all four segments. Then check that no two ranges touch and that every subnet starts on a legal boundary for its size.
+
+> Sanity check as you go: `10.0.0.64/27` is legal because 64 is a multiple of 32. `10.0.0.100/28` would not be, because 100 is not a multiple of 16. If a subnet does not start on a multiple of its block size, it is not a subnet.
+
+## Step 3: Address the router
+
+The gateway for each segment lives on the matching interface of `r1`. Four commands, one per segment, each taking the **first usable address** of that subnet with that subnet's prefix length:
+
+```bash
+docker exec -it clab-netplus-build-an-addressing-plan-r1 ip addr add 10.0.0.1/26 dev eth1
+```
+
+That is Sales, done. Now do eth2, eth3, and eth4 from your plan.
+
+Get the prefix length right, not just the address. `10.0.0.1/24` would look fine in a screenshot and would break routing for the whole branch, because r1 would believe all 254 addresses in the /24 live on the Sales segment and would never forward to the other three.
+
+Check your work:
+
+```bash
+docker exec -it clab-netplus-build-an-addressing-plan-r1 ip -brief addr show
+```
+
+You should see four different subnets, on four different interfaces, with four different prefix lengths.
+
+## Step 4: Address the hosts and give them a way out
+
+Each host needs two things: its address with the correct prefix, and a default route pointing at its gateway.
+
+```bash
+docker exec -it clab-netplus-build-an-addressing-plan-h1 ip addr add 10.0.0.62/26 dev eth1
+docker exec -it clab-netplus-build-an-addressing-plan-h1 ip route add default via 10.0.0.1
+```
+
+Then the same pattern for h2, h3, and h4 with their own numbers.
+
+Watch what the first command already did for you:
+
+```bash
+docker exec -it clab-netplus-build-an-addressing-plan-h1 ip route show
+```
+
+```
+default via 10.0.0.1 dev eth1
+10.0.0.0/26 dev eth1 proto kernel scope link src 10.0.0.62
+```
+
+The connected route appeared by itself, straight out of the address and mask. **That connected route is the mask, made visible.** It is the host's belief about who its neighbours are, and if the mask is wrong this is the line that will be wrong, which is why `ip route show` is often faster at finding a mask error than `ip addr show`.
+
+> If a `ip route add default` fails with `Nexthop has invalid gateway`, the gateway you named is not inside the subnet your address and mask describe. That is the kernel catching a plan error for you, for free. Re-check both.
+
+## Step 5: Prove it
+
+Addressing that has not moved a packet is a hypothesis. Test the extremes first, largest segment to smallest:
+
+```bash
+docker exec -it clab-netplus-build-an-addressing-plan-h1 ping -c 3 10.0.0.1     # own gateway
+docker exec -it clab-netplus-build-an-addressing-plan-h1 ping -c 3 10.0.0.118   # h4, across r1
+docker exec -it clab-netplus-build-an-addressing-plan-h4 ping -c 3 10.0.0.94    # h2, the other way
+```
+
+Work outward: gateway first, then across the router. If the gateway answers and the far host does not, the problem is above your own segment. If the gateway does not answer, it is your address, your mask, or the gateway's address, and nothing else.
+
+Then ask the kernel to show its reasoning:
+
+```bash
+docker exec -it clab-netplus-build-an-addressing-plan-h1 ip route get 10.0.0.94
+```
+
+```
+10.0.0.94 via 10.0.0.1 dev eth1 src 10.0.0.62
+```
+
+**`via 10.0.0.1` is the whole point of this lab.** h1 decided that `10.0.0.94` is *not* on its own segment and handed it to the router. Give h1 a /24 by mistake and this same command would say the destination is on-link, h1 would shout into its own segment for a host that is not there, and the ping would fail with the mask looking perfectly reasonable in `ip addr`. That is the single most common addressing fault in the world, and you just learned to see it in one command.
+
+## Step 6: The other protocol, for contrast
+
+The Sales segment is also running IPv6, and r1 is already advertising the prefix `2001:db8:0:10::/64` on it. Nobody configured an address on h1. Look anyway:
+
+```bash
+docker exec -it clab-netplus-build-an-addressing-plan-h1 ip -6 addr show eth1
+```
+
+```
+inet6 2001:db8:0:10:xxxx:xxxx:xxxx:xxxx/64 scope global dynamic
+inet6 fe80::xxxx:xxxx:xxxx:xxxx/64 scope link
+```
+
+h1 built that global address itself. The router advertised a prefix, h1 invented its own interface identifier, checked nobody else was using it, and configured itself. That is **SLAAC**, and the `dynamic` flag is the giveaway that no human typed it. The `fe80::` address is the link-local one every IPv6 interface always has.
+
+Now compare the two halves of this lab. IPv4 took a requirements sheet, four rounds of host-count arithmetic, four prefix lengths, four boundary calculations, and a mask you could get wrong four ways. IPv6 took one `/64` and a router that offered it. That is the trade: addresses long enough to read awkwardly, in exchange for never doing this arithmetic again.
+
+```bash
+docker exec -it clab-netplus-build-an-addressing-plan-h1 ping6 -c 3 2001:db8:0:10::1
+```
+
+## Verify
+
+✅ **Objective 1:** `h1` has `10.0.0.62/26`, the last usable address of the Sales /26.
+
+✅ **Objective 2:** `h2` has `10.0.0.94/27`.
+
+✅ **Objective 3:** `h3` has `10.0.0.110/28`.
+
+✅ **Objective 4:** `h4` has `10.0.0.118/29`, the tightest fit in the plan.
+
+✅ **Objective 5:** `h1` reaches `h4` at `10.0.0.118` across the router.
+
+✅ **Objective 6:** `h4` reaches `h2` at `10.0.0.94`.
+
+✅ **Objective 7:** `h1` has a global IPv6 address inside `2001:db8:0:10::/64`.
+
+✅ **Objective 8:** `h1`'s only default route is the lab gateway, not the management interface.
+
+If your subnet boundaries came out differently from the objectives, compare your plan against the table in `solution/solution.mdx`. The most common cause is forgetting that the gateway consumes a usable address.
+
+## Troubleshooting
+
+- **`ip addr add` says "File exists".** There is already an address there from an earlier attempt. Remove it with `ip addr del <address>/<prefix> dev eth1`, or flush with `ip addr flush dev eth1` and start that interface again.
+- **`ip route add default` says "Nexthop has invalid gateway".** The gateway is outside the subnet your address and mask describe. One of the three is wrong.
+- **The gateway pings but nothing beyond it does.** Either r1 is not forwarding (`docker exec -it clab-netplus-build-an-addressing-plan-r1 sysctl net.ipv4.ip_forward` must be `1`), or the far host has no default route back, or your mask is wider than it should be. Try `ip route get` toward the far host and read which decision your host made.
+- **Everything on one segment works and another segment is dark.** Check that r1 actually has an address on that interface, with the right prefix: `ip -brief addr show` on r1.
+- **No global IPv6 address on h1.** This is the least certain part of the lab and it is flagged as such. Router advertisements in containers depend on IPv6 not being disabled in the container, on `accept_ra` on h1, and on dnsmasq's RA support. Check `docker logs clab-netplus-build-an-addressing-plan-r1` for dnsmasq complaints. The IPv4 half of the lab is unaffected, and you can satisfy the IPv6 objective statically with `ip -6 addr add 2001:db8:0:10::20/64 dev eth1` if RAs will not work on your host.
+- **A node exited instead of running.** Read its logs. A `FATAL: ... is not a regular file` message means a bind mount never landed: Docker silently creates a missing bind source as an empty directory, which on macOS happens when the lab sits outside the folders your Docker VM shares, usually only your home directory.
+- **Your changes vanished.** Live `ip` commands do not survive `containerlab destroy`. To make the plan permanent, put it into the `# TODO:` sections of `configs/<node>/boot.sh` and redeploy. That is the version worth keeping.
+
+## Tear down
+
+```bash
+containerlab destroy -t topology.clab.yml
+```
+
+## What you learned
+
+- **Allocate largest first.** Sorting requirements descending and handing out blocks from the start of the range is what keeps a VLSM plan free of unusable gaps.
+- **The gateway is a host too.** 60 devices need 61 usable addresses. This is the single most common subnetting mistake, and it is worth one extra second every time.
+- **A subnet starts on a multiple of its block size.** That one fact makes overlapping subnets impossible to write by accident.
+- **The mask is visible in the routing table.** The connected route that appears when you add an address *is* your mask, expressed as the host's belief about its own neighbourhood. `ip route get <target>` then shows you the consequence of that belief.
+- **Reachability is the only proof.** A plan that looks right on paper and cannot move a packet is wrong, and the ping is what tells you which.
+- **IPv6 trades address length for arithmetic.** One /64 per segment, a router advertisement, and the host addresses itself.
+
+**Next:** the same shape of network, but somebody else already addressed it, and they made three mistakes. `netplus-broken-addressing` gives you the symptoms of a wrong mask, a wrong gateway, and a duplicate address, and asks you to tell them apart.

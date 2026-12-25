@@ -1,0 +1,256 @@
+# Build VLANs and a Trunk
+
+A VLAN is a broadcast domain you drew in software instead of buying a second switch for. That sentence is easy to nod along to and hard to believe until you have watched one wire carry two networks that genuinely cannot hear each other.
+
+So here is the wire. Two switches, four hosts, one cable between the switches, and no router anywhere. Two of those hosts belong to VLAN 10 and two belong to VLAN 20, and they are wired so that each VLAN has one host on each switch. Nothing can talk to anything when you start, because the switches forward nothing until you tell them which port belongs where.
+
+By the end you will have made two things true at once, which is the part people find surprising: **h1 can reach h3 across the trunk, and h1 still cannot reach h2 sitting on the very same switch.**
+
+## The brief
+
+| Host | VLAN | Address | Plugged into | Switch port role |
+|---|---|---|---|---|
+| h1 | 10 | `10.0.10.11/24` | sw1 eth1 | access |
+| h2 | 20 | `10.0.20.12/24` | sw1 eth2 | access |
+| h3 | 10 | `10.0.10.13/24` | sw2 eth1 | access |
+| h4 | 20 | `10.0.20.14/24` | sw2 eth2 | access |
+
+And one link left over: `sw1 eth3` to `sw2 eth3`. That is the only path between the two halves of the lab, and both VLANs have to share it.
+
+The hosts are done for you. They boot with their addresses on, their interfaces up, and no default route, which means every host can only ever talk inside its own `/24` and only ever at layer 2. **The switches are the whole exercise.**
+
+## Topology
+
+<ASTopology
+  eyebrow="Lab topology"
+  nodes={[
+    { id: "h1", name: "h1", shape: "host", sublabel: ["VLAN 10", "10.0.10.11/24"], col: 0, row: 0 },
+    { id: "h3", name: "h3", shape: "host", sublabel: ["VLAN 10", "10.0.10.13/24"], col: 3, row: 0 },
+    { id: "sw1", name: "sw1", shape: "switch", sublabel: ["eth1 h1, eth2 h2", "eth3 trunk"], col: 1, row: 1 },
+    { id: "sw2", name: "sw2", shape: "switch", sublabel: ["eth1 h3, eth2 h4", "eth3 trunk"], col: 2, row: 1 },
+    { id: "h2", name: "h2", shape: "host", sublabel: ["VLAN 20", "10.0.20.12/24"], col: 0, row: 2 },
+    { id: "h4", name: "h4", shape: "host", sublabel: ["VLAN 20", "10.0.20.14/24"], col: 3, row: 2 },
+  ]}
+  links={[
+    { from: "h1", to: "sw1", style: "access" },
+    { from: "h2", to: "sw1", style: "access" },
+    { from: "sw1", to: "sw2", style: "trunk", label: "802.1Q trunk" },
+    { from: "sw2", to: "h3", style: "access" },
+    { from: "sw2", to: "h4", style: "access" },
+  ]}
+  groups={[
+    { nodes: ["h1", "h3"], label: "VLAN 10, 10.0.10.0/24" },
+    { nodes: ["h2", "h4"], label: "VLAN 20, 10.0.20.0/24" },
+  ]}
+  legend="Four access ports, one trunk, two broadcast domains, and deliberately no router."
+  caption={<>The two boxes are the broadcast domains. Notice that each one spans both switches while touching only two of the eight access-port ends, and that the single link in the middle belongs to both boxes at once. That link is the trunk, and the 802.1Q tag is how it keeps the two boxes from leaking into each other.</>}
+/>
+
+Each switch here is an ordinary Linux container running a **VLAN-filtering bridge inside itself**. That is a real 802.1Q implementation in the kernel, not a simulation, and the commands you will use (`bridge vlan add`, `bridge vlan show`) map one to one onto what a managed switch does with `switchport access vlan 10` and `switchport mode trunk`.
+
+## Deploy the lab
+
+Download the lab and unzip it. From inside the unzipped folder:
+
+```bash
+containerlab deploy -t topology.clab.yml
+```
+
+Each node installs its tools from the Alpine package repositories at boot, so give it half a minute.
+
+## Step 1: Look at the switch you were given
+
+```bash
+docker exec -it clab-netplus-build-vlans-and-a-trunk-sw1 bridge vlan show
+```
+
+```
+port              vlan-id
+br0               1 PVID Egress Untagged
+eth1
+eth2
+eth3
+```
+
+Three ports, no VLANs. On a Linux bridge, **a port with no VLAN membership forwards nothing at all**, so this switch is currently an expensive way to terminate three cables. Prove it:
+
+```bash
+docker exec -it clab-netplus-build-vlans-and-a-trunk-h1 ping -c 2 10.0.10.13
+```
+
+That fails, and it should. h1 and h3 are in the same subnet with the same mask, they are cabled correctly, and nothing is broken. They cannot reach each other because **no switch port between them has been told which broadcast domain it belongs to.**
+
+> **Why the ports start empty.** A real switch does not arrive this way, and neither does a Linux bridge: the kernel gives a new bridge a default PVID of 1, so every port you enslave lands in VLAN 1 untagged, and the switch happily floods everything everywhere. That is what "VLAN 1 hygiene" is about. The boot script for each switch removes that VLAN 1 membership with `bridge vlan del dev eth1 vid 1` before you touch anything, so you are starting from a switch that forwards nothing rather than one that forwards everything. Open `configs/sw1/boot.sh` and read that block; the three lines that do it are commented and you can remove them and redeploy if you want to watch the flat version behave.
+
+## Step 2: Build the access ports on sw1
+
+An **access port** carries exactly one VLAN and lies to the host about it. Frames arriving untagged get stamped with the port's VLAN on the way in, frames leaving have the tag stripped on the way out, and h1 goes its whole life without ever seeing an 802.1Q header. That is why you can plug a printer into an access port.
+
+Two words do all of it:
+
+- `pvid` is the ingress half. "Anything untagged that arrives here belongs to this VLAN."
+- `untagged` is the egress half. "Anything leaving here for this VLAN loses its tag."
+
+h1 lives in VLAN 10, so:
+
+```bash
+docker exec -it clab-netplus-build-vlans-and-a-trunk-sw1 \
+  bridge vlan add dev eth1 vid 10 pvid untagged
+```
+
+h2 lives in VLAN 20, on the same switch:
+
+```bash
+docker exec -it clab-netplus-build-vlans-and-a-trunk-sw1 \
+  bridge vlan add dev eth2 vid 20 pvid untagged
+```
+
+Those two commands just created two broadcast domains on one switch. Nothing joins them, and nothing will, because there is no router in this lab.
+
+## Step 3: Build the trunk on sw1
+
+A **trunk port** is the opposite deal. It carries several VLANs and tells the truth about all of them, because the device on the other end is a switch that needs to know which broadcast domain each frame came from. Leave the tag on:
+
+```bash
+docker exec -it clab-netplus-build-vlans-and-a-trunk-sw1 bridge vlan add dev eth3 vid 10
+docker exec -it clab-netplus-build-vlans-and-a-trunk-sw1 bridge vlan add dev eth3 vid 20
+```
+
+Tagged egress is the default for `bridge vlan add`, so the thing that makes this a trunk is what you did **not** type. No `pvid`, no `untagged`, two VIDs instead of one.
+
+Look at the result:
+
+```bash
+docker exec -it clab-netplus-build-vlans-and-a-trunk-sw1 bridge vlan show
+```
+
+```
+port              vlan-id
+br0               1 PVID Egress Untagged
+eth1              10 PVID Egress Untagged
+eth2              20 PVID Egress Untagged
+eth3              10
+                  20
+```
+
+**Read that output like a switch configuration, because it is one.** eth1 and eth2 each show one VID with `PVID Egress Untagged` beside it, which is the signature of an access port. eth3 shows two VIDs with no flags at all, which is the signature of a trunk. When you are handed a switch in a broken state, this single command tells you what every port believes it is, and most VLAN faults are visible in it before you test a thing.
+
+One consequence worth naming: eth3 has no PVID, so an untagged frame arriving on the trunk has no VLAN to be assigned to and is dropped. In exam language, **this trunk has no native VLAN**, which is a perfectly valid design and removes the native-VLAN-mismatch fault from the board entirely.
+
+## Step 4: Now do sw2
+
+Same three ports, same two VLANs, and the far ends of the same cables. `sw2 eth1` faces h3 in VLAN 10, `sw2 eth2` faces h4 in VLAN 20, and `sw2 eth3` is the other end of the trunk.
+
+Work it out and type it. Then check it with `bridge vlan show` on sw2 and compare the two outputs side by side. They should be twins.
+
+> A trunk is not a property of a cable. It is a configuration on each of the two ports, and both ends have to agree about which VLANs cross. If you add VLAN 10 to both ends and VLAN 20 to only one, VLAN 10 works perfectly and VLAN 20 fails in a way that feels like a broken cable and is not.
+
+## Step 5: Prove both VLANs cross the trunk
+
+```bash
+docker exec -it clab-netplus-build-vlans-and-a-trunk-h1 ping -c 3 10.0.10.13
+docker exec -it clab-netplus-build-vlans-and-a-trunk-h2 ping -c 3 10.0.20.14
+```
+
+Both should answer now. Sit with what just happened: two conversations, in two different broadcast domains, in two different subnets, sharing one physical link, and neither one can see the other's frames. That sharing is the entire economic argument for VLANs.
+
+While the ping is running you can watch the switch learn where things are:
+
+```bash
+docker exec -it clab-netplus-build-vlans-and-a-trunk-sw1 bridge fdb show br br0
+```
+
+The MAC table now has h3's and h4's addresses pointing at eth3, the trunk, because from sw1's point of view everything on the far side of the trunk is simply "out that port".
+
+## Step 6: See the tag on the wire
+
+Everything so far has been the switch's word for it. Now look at the actual frames. Leave this capture running on the **receiving** end of the trunk:
+
+```bash
+docker exec -it clab-netplus-build-vlans-and-a-trunk-sw2 tcpdump -e -n -i eth3 -c 10
+```
+
+In another terminal, make some traffic in VLAN 20:
+
+```bash
+docker exec -it clab-netplus-build-vlans-and-a-trunk-h2 ping -c 3 10.0.20.14
+```
+
+```
+aa:bb:cc:00:02:00 > aa:bb:cc:00:04:00, ethertype 802.1Q (0x8100), length 102: vlan 20, p 0, ethertype IPv4, 10.0.20.12 > 10.0.20.14: ICMP echo request
+```
+
+`ethertype 802.1Q (0x8100)` and `vlan 20` are the whole lesson made visible. The `-e` flag is what prints the Ethernet header, and without it tcpdump shows you the IP conversation and hides the very field you came to see. Run the same capture while pinging from h1 to h3 and the same field reads `vlan 10`.
+
+Now capture on an **access** port instead:
+
+```bash
+docker exec -it clab-netplus-build-vlans-and-a-trunk-sw1 tcpdump -e -n -i eth2 -c 10
+```
+
+No `802.1Q`, no `vlan 20`, just a plain Ethernet frame. Same conversation, one hop earlier, with the tag not yet applied. **The tag exists only between the switches.** Access ports strip it, hosts never see it, and that is why you cannot tell which VLAN a laptop is in by looking at the laptop.
+
+> `tcpdump` is here to teach and never to grade. It blocks, it needs live traffic, and where a capture sits relative to the kernel's tagging can change whether the tag appears in the bytes it prints. If your capture shows the conversation without a visible tag, treat it as a property of the capture point, not a broken trunk, and go back to `bridge vlan show` for the authoritative answer.
+
+## Step 7: Prove the VLANs cannot see each other
+
+h1 cannot ping h2. But h1 also has no default route and h2 is in a different subnet, so that failure proves less than it looks like it does: the packet never even reached the switch. To test the **switch**, remove layer 3 from the argument entirely by giving h2 an address in VLAN 10's subnet:
+
+```bash
+docker exec -it clab-netplus-build-vlans-and-a-trunk-h2 ip addr add 10.0.10.99/24 dev eth1
+docker exec -it clab-netplus-build-vlans-and-a-trunk-h1 ping -c 3 10.0.10.99
+```
+
+Now h1 believes `10.0.10.99` is a neighbour on its own segment. It broadcasts an ARP request for it, the way it would for any host in its own subnet, and h2 is sitting one metre away on the same switch with exactly that address configured.
+
+It still fails. h1's ARP broadcast is confined to VLAN 10, h2's port is in VLAN 20, and the switch will not carry a frame between them at any price. **That is a broadcast domain, demonstrated rather than asserted.** No firewall rule, no access list, no routing decision: the frame simply has nowhere to go.
+
+Put h2 back:
+
+```bash
+docker exec -it clab-netplus-build-vlans-and-a-trunk-h2 ip addr del 10.0.10.99/24 dev eth1
+```
+
+Two VLANs that need to talk need something that operates at layer 3 between them, which is the next lab.
+
+## Verify
+
+✅ **Objective 1:** `h1` reaches `h3` at `10.0.10.13`, so VLAN 10 crosses the trunk.
+
+✅ **Objective 2:** `h2` reaches `h4` at `10.0.20.14`, so VLAN 20 crosses the same trunk.
+
+✅ **Objective 3:** `h1` cannot reach `h2` at `10.0.20.12`. This is the one objective where a successful ping is the failure.
+
+✅ **Objective 4:** `sw1`'s trunk port `eth3` is a member of both VLAN 10 and VLAN 20.
+
+The reference configuration is in `solution/sw1/boot.sh` and `solution/sw2/boot.sh`.
+
+## Troubleshooting
+
+- **Everything fails and `bridge vlan show` is empty.** You have not configured that switch yet, or you configured the other one. Both switches need all three ports done.
+- **One VLAN works and the other does not.** Almost always the trunk. Run `bridge vlan show dev eth3` on both switches and compare: a VID present on one end and missing on the other produces exactly this symptom. Access ports are innocent here, because the working VLAN proves the trunk itself is up.
+- **A host reaches its partner on the same switch but not across the trunk.** The access ports are right and the trunk is missing that VID. Same command, same fix.
+- **A host reaches nothing at all, and its partner does.** Look at that one access port. A VID typo (`vid 100` for `vid 10`) creates a VLAN nobody else is in, and the port is perfectly configured for a network of one.
+- **h1 can reach h2.** Something is joining your broadcast domains. Check that no port carries both VLANs by accident, and that VLAN 1 is not back on the access ports: `bridge vlan show` lists every VID a port holds, not just the interesting one.
+- **`bridge: command not found`.** The `iproute2` package did not install, which usually means the node could not reach the Alpine CDN at boot. Check `docker logs clab-netplus-build-vlans-and-a-trunk-sw1` for the FATAL line.
+- **`RTNETLINK answers: Operation not supported` when the bridge is created.** VLAN filtering is not available to the container on your host. This is the one dependency the whole lab rests on and it is flagged as unconfirmed in `topology.clab.yml`. Nothing else in the lab will work until it does.
+- **A node exited instead of running.** Read its logs. A `FATAL: ... is not a regular file` message means a bind mount never landed: Docker silently creates a missing bind source as an empty directory, which on macOS happens when the lab sits outside the folders your Docker VM shares, usually only your home directory.
+- **Your changes vanished.** Live `bridge` commands do not survive `containerlab destroy`. To keep the configuration, put it in the `# TODO:` section of `configs/sw1/boot.sh` and `configs/sw2/boot.sh` and redeploy.
+
+## Tear down
+
+```bash
+containerlab destroy -t topology.clab.yml
+```
+
+## What you learned
+
+- **An access port carries one VLAN and hides it.** `pvid` tags on the way in, `untagged` strips on the way out, and the host never learns that 802.1Q exists.
+- **A trunk port carries several VLANs and advertises all of them.** The tag stays on precisely because the device at the other end is a switch that needs it to keep the domains apart.
+- **The tag lives only between switches.** You saw it appear on the trunk with `tcpdump -e` and you saw it absent one hop earlier on the access port.
+- **A trunk is a configuration on two ports, not a property of a cable.** Both ends must allow a VLAN or that VLAN dies halfway across, and the symptom looks like hardware.
+- **`bridge vlan show` is the switch telling you what it believes.** One VID with `PVID Egress Untagged` is an access port, several bare VIDs is a trunk, and most VLAN faults are legible in that output before you send a single packet.
+- **VLAN 1 is a default, not a decision.** Every port lands there on its own, which is why a switch with no VLAN configuration is one flat broadcast domain, and why cleaning it up is a real task and not pedantry.
+- **Two VLANs cannot talk, and that is a feature.** The ARP for a host in the wrong VLAN goes nowhere at all, which is separation at a level no host-side configuration can argue with.
+
+**Next:** you now have two broadcast domains that work perfectly and cannot say a word to each other, which is only useful until somebody in VLAN 10 needs a file from VLAN 20. `netplus-router-on-a-stick` sends that one trunk to a router instead of a switch, gives it a subinterface and a gateway address per VLAN, and makes the frames gain and lose their tag on the way through.

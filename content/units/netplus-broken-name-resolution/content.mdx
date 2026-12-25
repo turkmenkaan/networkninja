@@ -1,0 +1,187 @@
+# Broken Name Resolution
+
+It is 08:40 and there are already three tickets open. They came from three different people who do not know each other, in three different parts of the building, and every one of them is written as though the whole network has fallen over.
+
+**There are three independent faults.** No two tickets share a cause. Nothing in `configs/` is marked, flagged, or commented to point at itself, and there is no walkthrough below. What you get is the service plan, the symptoms, and the tools.
+
+## The tickets
+
+> **Ticket 1, design floor (h1).** "The internet is down. I can't get to anything, nothing loads, everything just spins and then gives up. It was fine when I left last night. Can someone come and look at it, I have a deadline."
+
+> **Ticket 2, warehouse office (h2).** "My laptop says it can't connect to the network at all. There's a little warning triangle on the network icon. I've restarted it twice and I've unplugged the cable and plugged it back in and it's still doing it. The machine next to me is fine."
+
+> **Ticket 3, NOC (mon).** "The dashboard is full of numbers. Every alert used to tell you which machine it came from and now they're all just addresses and I have to go and look each one up by hand. Nothing is actually broken, it's just unreadable and it's slowing everything down."
+
+Three users, three vocabularies, zero network terms between them. Treat them as three separate problems until you have evidence that two of them share a cause.
+
+## Topology
+
+<ASTopology
+  eyebrow="Lab topology"
+  nodes={[
+    { id: "h1", name: "h1", shape: "host", sublabel: ["design floor", "DHCP client"], col: 0, row: 0 },
+    { id: "h2", name: "h2", shape: "host", sublabel: ["warehouse office", "DHCP client"], col: 0, row: 2 },
+    { id: "svc", name: "svc", shape: "router", sublabel: ["router + DHCP + DNS", "eth1 .51.1, eth2 .52.1", "eth3 .53.1, eth4 .54.1"], col: 1, row: 1 },
+    { id: "srv", name: "srv", shape: "host", sublabel: ["srv.lab.example", "192.168.53.20 static"], col: 2, row: 0 },
+    { id: "mon", name: "mon", shape: "host", sublabel: ["mon.lab.example", "192.168.54.30 static"], col: 2, row: 2 },
+  ]}
+  links={[
+    { from: "h1", to: "svc", label: "192.168.51.0/24" },
+    { from: "h2", to: "svc", label: "192.168.52.0/24" },
+    { from: "svc", to: "srv", label: "192.168.53.0/24" },
+    { from: "svc", to: "mon", label: "192.168.54.0/24" },
+  ]}
+  legend="One services host, four segments. svc is the router for all of them and the only DHCP and DNS server in the lab."
+  caption={<>Every segment is directly connected to svc, so the data path between any two nodes is one hop through one router that has forwarding turned on. Keep that in mind while you read the tickets: the thing users call "the network" and the thing that turns names into addresses are two different systems, and this topology gives the first one very little room to be at fault.</>}
+/>
+
+## What is supposed to be true
+
+This is the service plan. It has not changed.
+
+| Segment | Network | Client | How it is addressed |
+|---|---|---|---|
+| Design floor | `192.168.51.0/24` | h1 | DHCP, from svc |
+| Warehouse office | `192.168.52.0/24` | h2 | DHCP, from svc |
+| Server segment | `192.168.53.0/24` | srv | static, `192.168.53.20` |
+| NOC | `192.168.54.0/24` | mon | static, `192.168.54.30` |
+
+- **svc holds `.1` on all four segments**, routes between them, and is the only DHCP and DNS server in the lab.
+- **The DNS domain is `lab.example`.** `srv.lab.example` is supposed to resolve to `192.168.53.20`, and `192.168.53.20` is supposed to resolve back to `srv.lab.example`. Both directions are part of the plan.
+- **There is no upstream resolver.** dnsmasq on svc runs with no forwarder at all, so every answer in this lab is generated inside this lab. When a user says "the internet", they mean the names in this table.
+
+## Deploy the lab
+
+Download the lab and unzip it. From inside the unzipped folder:
+
+```bash
+containerlab deploy -t topology.clab.yml
+```
+
+Each node installs its tools at boot, and the two DHCP clients retry for a while before they settle, so give it about a minute before you judge anything. You have a shell on every node, svc included:
+
+```bash
+docker exec -it clab-netplus-broken-name-resolution-h1 sh
+docker exec -it clab-netplus-broken-name-resolution-svc sh
+```
+
+## The symptoms, in your own hands
+
+Run these. They are the tickets, translated into commands, and nothing more: none of them is a diagnosis.
+
+**Ticket 1.** The design floor machine says it cannot reach anything.
+
+```bash
+docker exec -it clab-netplus-broken-name-resolution-h1 ip -brief addr show eth1
+docker exec -it clab-netplus-broken-name-resolution-h1 ip route show
+docker exec -it clab-netplus-broken-name-resolution-h1 ping -c 3 192.168.53.20
+docker exec -it clab-netplus-broken-name-resolution-h1 dig +short +time=3 +tries=1 srv.lab.example
+```
+
+h1 has an address in the right subnet, it has a default route, and the ping to `192.168.53.20` gets replies. The last command produces nothing, slowly. Sit with how strange that pairing is before you go looking for a cause.
+
+**Ticket 2.** The warehouse laptop says it cannot connect at all.
+
+```bash
+docker exec -it clab-netplus-broken-name-resolution-h2 ip -brief addr show eth1
+docker exec -it clab-netplus-broken-name-resolution-h2 ip route show
+```
+
+h2 is sitting on a `169.254.x.x/16` address with no default route, which is the shape every Network+ candidate is taught to recognise on sight.
+
+> **Staged, and said out loud: Linux does not do this by itself.** A Windows client that gets no DHCP reply self-assigns a `169.254.x.x/16` address (APIPA, the RFC 3927 link-local range), and that is the symptom the exam expects you to read. Linux does not. busybox `udhcpc` gives up and leaves the interface with no address at all, which is the same outage with a far less legible symptom. So `configs/h2/boot.sh` assigns the link-local address deliberately when the lease request fails, purely to reproduce the symptom you would meet in the field. That fallback is staging, it says so in the file, and changing it fixes nothing. The reason h2 has no lease is somewhere else.
+
+**Ticket 3.** The NOC dashboard is logging addresses instead of names.
+
+```bash
+docker exec -it clab-netplus-broken-name-resolution-mon dig +short srv.lab.example
+docker exec -it clab-netplus-broken-name-resolution-mon dig +short -x 192.168.53.20
+docker exec -it clab-netplus-broken-name-resolution-mon dig +short -x 192.168.54.30
+```
+
+From the NOC, the name resolves perfectly well. One of the two reverse lookups comes back with a name and the other comes back with nothing. That pair is the whole ticket.
+
+## How to approach this
+
+**Work one ticket at a time, and finish it.** Three faults investigated at once produce a pile of symptoms that supports almost any theory. Pick one, gather evidence until you can name a cause, fix it, confirm the fix, then start the next one. Re-checking the other two after each fix is cheap and occasionally surprising.
+
+**Separate name resolution from connectivity by testing both.** This is the single most useful habit in this lab and the reason it exists. Ping the address. Then ping the name.
+
+- Address works, name fails: the packets are fine. Stop looking at cables, links, routes and gateways. The fault is in the lookup.
+- Address fails too: now it is a connectivity question, and the name is a distraction.
+
+A user reporting "the internet is down" has given you no information about which of those two it is, because from where they sit the two failures look identical.
+
+**A client asks whoever it was told to ask.** `cat /etc/resolv.conf` is the client's opinion about where DNS lives. `dig @<address> <name>` ignores that opinion and asks a server you choose. Running both, and comparing them, separates "this client is asking the wrong thing" from "this server is answering wrongly", which are two very different tickets.
+
+**Anything a client learned from DHCP, it learned once.** Address, mask, gateway, resolver, domain: they all arrive at lease time and a client that already holds a lease will not notice a server-side change until it renews. If you change something on the server and the client seems unmoved, make it ask again.
+
+**Forwards and backwards are two separate records.** A name resolving to an address says nothing whatsoever about that address resolving back to the name. They are stored separately, they can be published separately, and they can be wrong separately.
+
+The commands worth knowing here, none of which change anything:
+
+```bash
+ip -brief addr show eth1          # address and prefix, or the absence of one
+ip route show                     # default route, and which interface it leaves by
+cat /etc/resolv.conf              # which resolver this client was told to use
+ping -c 3 <address>               # the data path, with no names involved
+dig +short <name>                 # forward lookup, using the client's own resolver
+dig @<address> <name>             # forward lookup, against a server you pick
+dig +short -x <address>           # reverse lookup, address back to name
+docker logs clab-netplus-broken-name-resolution-svc   # every DHCP exchange and DNS query
+```
+
+That last one is the server's own account of itself, live. dnsmasq on svc logs every query it is asked and every DHCP exchange it takes part in, including the ones it declines. Leave it running in a second terminal while you make a client ask for something, and you get both halves of the conversation instead of one.
+
+## Your job
+
+Make the site match the service plan:
+
+- The design floor machine resolves `srv.lab.example` to `192.168.53.20`, and still reaches that address by ping.
+- The warehouse laptop holds a real lease inside `192.168.52.0/24`, not a link-local address.
+- From the NOC, `192.168.53.20` resolves back to `srv.lab.example`.
+- Nothing routes out through containerlab's management interface.
+
+Fix live with `docker exec`, or durably by editing the files under `configs/` and redeploying. The durable version is what you would actually ship, and a redeploy is how you prove your fix survives the next reboot.
+
+## Verify
+
+✅ **Objective 1:** from h1, `dig +short srv.lab.example` returns `192.168.53.20`.
+
+✅ **Objective 2:** from h1, `192.168.53.20` is reachable by address. This one is green before you start and must still be green at the end. It is the proof that ticket 1 was never a connectivity fault.
+
+✅ **Objective 3:** h2 holds an address inside `192.168.52.0/24`, and not a `169.254` address.
+
+✅ **Objective 4:** from mon, `dig +short -x 192.168.53.20` returns `srv.lab.example`.
+
+✅ **Objective 5 (negative):** no node still has a default route out of `eth0`.
+
+Then write the incident up: three symptoms, three root causes, three fixes, and for each one the piece of evidence that tied that cause to that symptom. Three tickets means three write-ups. Arriving on the same morning is the only thing they have in common.
+
+## If you get stuck
+
+- **Ping the address, then ping the name.** If you only do one thing in this lab, do this one, on every ticket, before forming any theory.
+- **Ask the server directly.** `dig @192.168.51.1 srv.lab.example` from h1 takes the client's `/etc/resolv.conf` out of the picture entirely. If that works and the plain lookup does not, you have halved the problem in one command.
+- **Watch the server while the client asks.** Run `docker logs -f clab-netplus-broken-name-resolution-svc` in one terminal and make a client ask for something in another. A request that never arrives and a request that arrives and is refused look identical from the client and nothing alike from the server.
+- **Make a client ask again after you change the server.** On h1 or h2, `udhcpc -i eth1 -s /udhcpc.script -n -q` requests a fresh lease without redeploying the lab.
+- **Compare something that fails with something that works.** There are two static hosts with names, and one of them behaves correctly. A working example of the same thing is the fastest way to see what is missing from the broken one.
+- **`docker logs clab-netplus-broken-name-resolution-<node>`** shows anything that failed at boot on any node.
+- **The answer key is `solution/solution.mdx`**, with all three faults and a full walkthrough. Read it once you have found them, or once you are truly stuck.
+
+## Tear down
+
+```bash
+containerlab destroy -t topology.clab.yml
+```
+
+## What you learned
+
+- **"The internet is down" is a symptom, not a diagnosis.** A user cannot tell a name-resolution failure from a connectivity failure, because from a browser they produce the same nothing. Pinging the address and then the name splits them apart in two commands and should be the first thing you do on every ticket of this shape.
+- **A DHCP client inherits its resolver from the server**, along with its address, mask and gateway. All of them can be perfectly correct while one of them is perfectly wrong, and the client has no way of telling: it was told, so it believes it.
+- **A link-local `169.254` address is a client telling you it asked and got no answer.** On Windows that is automatic. On Linux it is not, which is worth knowing before you go looking for it on the wrong operating system.
+- **A reservation is an address that comes out of the pool.** Reserved, excluded and leased addresses are all unavailable, and a scope's size is what is left after all three. Pool exhaustion is arithmetic, and it is usually arithmetic somebody did months earlier.
+- **Forward and reverse are two separate records, and publishing one does not publish the other.** Reverse DNS is what turns logs, alerts and audit trails from addresses into names, which is why its absence gets reported as a usability complaint rather than an outage.
+- **The server's log is the other half of the conversation.** A client can only tell you what it did not receive. The server can tell you whether the request arrived, and what it decided to do about it.
+- **Separate multiple reports before you start.** Three tickets on one morning is not one cause, and a theory built to fit all three at once will fit none of them.
+
+**Next:** `netplus-services-capstone` hands you a blank slate: two subnets, one services host, one router, and nothing configured. You build DHCP for both subnets (so a relay across the router), a server reservation, forward and reverse DNS, and NTP, and prove that a freshly booted client comes up with an address, a gateway, a working resolver, and the correct time.

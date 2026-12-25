@@ -1,0 +1,21 @@
+id: netplus-static-routing-and-default-route
+type: lab
+title: "Static Routes and a Floating Backup"
+summary: "Three routers and no routing protocol. Add static routes hop by hop until traffic crosses the whole network, then build a backup route that stays out of the way until the primary path dies."
+path: network-plus-labs
+module: routing-and-nat
+difficulty: beginner
+estimated_minutes: 30
+prerequisites: [netplus-routing-and-route-selection, lab-environment-setup]
+tags: [network-plus, lab, routing, static-routing, floating-static]
+mode: guided
+
+# Ignored in Tier 1; consumed by the Tier 2 runner for scheduling/sizing.
+runtime:
+  nodes: 5
+  est_ram_mb: 640
+  images: [alpine]
+  est_boot_seconds: 30
+
+status: published
+version: 1

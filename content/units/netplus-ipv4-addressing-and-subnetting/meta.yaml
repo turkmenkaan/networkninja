@@ -1,0 +1,12 @@
+id: netplus-ipv4-addressing-and-subnetting
+type: lesson
+title: "IPv4 Addressing and Subnetting"
+summary: "Binary, the network and host boundary, masks and CIDR, the special-use ranges, the network/broadcast/first/last drill, and VLSM done the fast way."
+path: network-plus-labs
+module: addressing
+difficulty: beginner
+estimated_minutes: 18
+prerequisites: [netplus-osi-and-encapsulation]
+tags: [network-plus, addressing, subnetting, ipv4, vlsm]
+status: published
+version: 1

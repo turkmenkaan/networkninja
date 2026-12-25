@@ -1,0 +1,210 @@
+# Lab name -> containers are named clab-netplus-operations-capstone-<node>.
+#
+# Six nodes. Two sites, an untrusted middle between them, and one untrusted
+# vantage point hanging off Site A's edge to prove that management access is
+# refused from somewhere it should be refused from.
+#
+#   SITE A
+#     r1:eth1 192.168.10.1/24   <--> h1:eth1        192.168.10.11/24
+#   SITE A TO SITE B, across an untrusted middle
+#     r1:eth2 203.0.113.1/24    <--> r2:eth1        203.0.113.2/24
+#   SITE B
+#     r2:eth2 192.168.20.1/24   <--> collector:eth1 192.168.20.10/24
+#     r2:eth3 192.168.21.1/24   <--> jump:eth1      192.168.21.10/24
+#   UNTRUSTED VANTAGE POINT
+#     r1:eth3 198.51.100.1/24   <--> outside:eth1   198.51.100.10/24
+#
+# r1 and r2 forward and carry net-snmp and openssh. They are directly
+# connected over 203.0.113.0/24 and therefore already have a route to each
+# other. NOTHING ELSE is routed between the sites, which is what the tunnel
+# is for.
+#
+# ============================ TO-CONFIRM ============================
+# NOTHING IN THIS LAB HAS BEEN RUN. There has been no `containerlab deploy`,
+# no `docker run`, and no command below observed against live output. The one
+# exception is net-snmp, and even there only partly: see item 5.
+#
+# This unit has a larger unverified surface than anything else in the path,
+# so the list is RANKED BY HOW MUCH DEPENDS ON IT. Work down it in order.
+# Item 1 can take the whole lab with it; item 9 costs a redeploy.
+#
+#   1. GRE INSIDE A CONTAINER. THE BIGGEST RISK IN THIS LAB BY A DISTANCE.
+#      The learner's answer builds an iproute2 GRE tunnel:
+#        ip link add gre1 type gre local 203.0.113.1 remote 203.0.113.2 ttl 255
+#      This needs NO package (iproute2 already carries it) but it DOES need
+#      the HOST kernel's `ip_gre` module, and a container cannot load a
+#      kernel module for itself. If `ip link add ... type gre` answers
+#      "Operation not supported", "Unknown device type" or "RTNETLINK
+#      answers: Not supported", the fix is on the host, not in the config:
+#        - on the Docker host, `modprobe ip_gre` (and `ip_tunnel`, `gre`),
+#        - confirm with `lsmod | grep gre` before deploying,
+#        - on Docker Desktop for macOS or Windows the "host" is the Linux VM
+#          Docker runs, not your laptop, and reaching it to modprobe is
+#          awkward. Expect this lab to want a real Linux host.
+#      Objectives 1 and 2 are entirely downstream of this. So is objective 4
+#      for r1 (the poll crosses the tunnel) and the h1 half of objective 3.
+#      If GRE cannot be made to work at all, VXLAN has the same overlay shape
+#      and the same lesson, and the same class of problem: it needs the
+#      host's `vxlan` module instead. There is no zero-kernel-module way to
+#      build an overlay, which is itself worth knowing.
+#   2. OPENSSH ON alpine:3.22. NO PRECEDENT ANYWHERE IN THIS REPO. The
+#      package name (`openssh`), the server path (`/usr/sbin/sshd`), the
+#      config path (`/etc/ssh/sshd_config`), the foreground flag (`-D`), the
+#      host-key generator (`ssh-keygen -A`) and the packaged defaults for
+#      PermitRootLogin are ALL unverified. Objectives 5 and 6 depend on it.
+#      DOCUMENTED FALLBACK if `openssh` is unavailable or sshd will not run:
+#      substitute a busybox `httpd -f -p 2222 -h /www` listener on the same
+#      management addresses and probe it with
+#        curl -s -o /dev/null -m 5 -w "%{http_code}" http://<addr>:2222/
+#      which is the idiom already proven in this repo's firewall labs. The
+#      lesson (a management service that answers on the inside interfaces and
+#      not on the untrusted one) survives the substitution intact; only the
+#      protocol changes. Note that `nc -z` is NOT the fallback: busybox
+#      builds it inconsistently and it has no precedent here. Neither is
+#      `nmap`: no precedent, and an unverified package name.
+#   3. RSYSLOG ON alpine:3.22. NO PRECEDENT ANYWHERE IN THIS REPO. The
+#      package name (`rsyslog`), the config path (`/etc/rsyslog.conf`), the
+#      foreground flag (`rsyslogd -n`) and the RainerScript module syntax
+#      used in solution/collector/rsyslog.conf are all unverified. Objective
+#      3 depends on it. Confirm too that rsyslogd stays up on the near-empty
+#      config shipped in configs/collector/rsyslog.conf; if it exits with
+#      "no rules"-style complaints, that is why the shipped collector starts
+#      nothing at all and idles instead.
+#   4. BUSYBOX syslogd AND logger. The zero-package half of the logging
+#      story: `syslogd -R 192.168.20.10:514` on the sending devices and
+#      `logger` to generate a message. Both are busybox applets on Alpine, so
+#      no `apk add` should be needed, but the applet set is a compile-time
+#      choice: confirm `/sbin/syslogd` and `logger` exist and that `-R` is
+#      built in. If busybox syslogd lacks `-R`, the senders need `rsyslog`
+#      too, which multiplies item 3's risk across four more nodes.
+#   5. NET-SNMP. The most solid thing here, and still not fully proven. What
+#      IS confirmed (in content/units/snmp-observe-a-walk, against a live
+#      net-snmp 5.9.4 agent under PLAIN DOCKER, not containerlab): `net-snmp`
+#      5.9.4-r1, `net-snmp-tools` and `jq` 1.8.1 resolve on alpine:3.22;
+#      `snmpd -f -Lo -c /etc/snmp/snmpd.conf` starts, listens on UDP 161 and
+#      serves the rocommunity and sysName from that file; and `snmpget -Oqv`
+#      piped through `jq -R` produces the JSON the checks assert on. What is
+#      NOT confirmed: any of it under containerlab, snmpd binding an address
+#      that arrives late (see item 9), and polling ACROSS the tunnel.
+#   6. PACKAGE NAMES AND THE CDN. Every node `apk add`s its tools at boot,
+#      so every node needs to reach the Alpine CDN at deploy time. Names to
+#      confirm on alpine:3.22: iproute2, iputils, net-snmp, net-snmp-tools,
+#      openssh, rsyslog, curl, jq. A pre-baked image is the durable fix and
+#      is already recommended in docs/curriculum/network-plus-labs.md.
+#   7. MANAGEMENT DEFAULT ROUTE AND INTERFACE NAMING. Containerlab attaches
+#      eth0 to its own management network with a default route out of it;
+#      every boot.sh deletes it, and objective 7 grades that it stays gone.
+#      Confirm also that veths appear with exactly the names declared in the
+#      links below: r1 and r2 carry three interfaces each and the roles are
+#      not interchangeable.
+#   8. `ip -j` OUTPUT SHAPES. Objective 2 reads `ip -j route get <addr>` and
+#      selects `.[0].dev`; objective 7 reads `ip -j route show default` and
+#      selects on `.dev`. Both shapes are documented rather than observed.
+#      Confirm that `ip -j route get` emits `dev` for a tunnel next hop.
+#   9. MTU AND rp_filter. GRE costs 24 bytes of overhead, so gre1 comes up at
+#      1476 where the underlay is 1500. Ping and syslog and SNMP are all
+#      small enough not to care, which is exactly why MTU faults survive
+#      testing. Reverse-path filtering is the other classic: paths here are
+#      symmetric, so it should not bite. There is also an ordering trap worth
+#      confirming: an sshd told to bind a tunnel address cannot start until
+#      that tunnel exists, so the tunnel must be built before sshd starts.
+#
+# CHALLENGE MODE: configs/r1 and configs/r2 carry addressing, forwarding and
+# installed-but-unconfigured packages, and nothing else. No tunnel, no routes
+# to the far site, no snmpd.conf, no sshd, no TODO markers, no hints.
+# configs/collector carries addressing, a default route and an empty
+# rsyslog.conf. configs/h1, configs/jump and configs/outside boot complete,
+# because they are the fixed points the spec is written against.
+#
+# Every node's `cmd` guards its own bind mount: Docker silently creates the
+# host side of a bind as an empty DIRECTORY when it cannot see the source
+# path, so without this a node boots on defaults, silently.
+# ===================================================================
+
+name: netplus-operations-capstone
+
+topology:
+  nodes:
+    r1:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/r1/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - on macOS this happens when the lab directory sits outside the
+        paths your Docker VM shares (usually only your home directory).
+        Move the lab under your home directory and redeploy.';
+        exit 1; fi; exec sh /boot.sh"
+
+    r2:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/r2/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+    h1:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/h1/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+    # collector = the management plane. rsyslog collects, net-snmp-tools
+    # polls. /etc/rsyslog.conf is bound from configs/ so that the learner's
+    # answer survives a redeploy in a file rather than in a shell history.
+    collector:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/collector/boot.sh:/boot.sh
+        - configs/collector/rsyslog.conf:/etc/rsyslog.conf
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+    # jump = the one way in. Generates its own SSH keypair at boot and prints
+    # the public half to its log; installing that key on the managed devices
+    # is part of the exercise.
+    jump:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/jump/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+    # outside = the untrusted vantage point. It exists to be told no. It has
+    # exactly one route, for its own connected segment.
+    outside:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/outside/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+  links:
+    # SITE A LAN        192.168.10.0/24: r1 eth1 .1  <----> h1 eth1 .11
+    - endpoints: ["r1:eth1", "h1:eth1"]
+    # UNTRUSTED MIDDLE  203.0.113.0/24:  r1 eth2 .1  <----> r2 eth1 .2
+    - endpoints: ["r1:eth2", "r2:eth1"]
+    # SITE B MGMT LAN   192.168.20.0/24: r2 eth2 .1  <----> collector eth1 .10
+    - endpoints: ["r2:eth2", "collector:eth1"]
+    # SITE B JUMP LAN   192.168.21.0/24: r2 eth3 .1  <----> jump eth1 .10
+    - endpoints: ["r2:eth3", "jump:eth1"]
+    # UNTRUSTED VANTAGE 198.51.100.0/24: r1 eth3 .1  <----> outside eth1 .10
+    - endpoints: ["r1:eth3", "outside:eth1"]

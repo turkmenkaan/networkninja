@@ -1,0 +1,226 @@
+# Broken Firewall Policy
+
+Two tickets, filed four days apart, by two people who have never met and would not agree that they are talking about the same device.
+
+**There are three independent faults, all of them in the firewall policy.** Every host is addressed correctly, every default route points at the firewall, and the firewall forwards. Nothing in `configs/` is marked, flagged, or commented to point at itself, and there is no walkthrough below. What you get is the policy, the symptoms, and the tools.
+
+## The tickets
+
+> **Ticket 1, from the application owner.** "The site is up. You can load the front page, it looks fine, and then everything past it is broken. Our application server cannot see the database at all, it just sits there and times out. The front end cannot even talk to the application server, which I assume is the same problem. This exact build has been running in staging for three weeks. Nothing changed on our side. Please tell me what the network did."
+
+> **Ticket 2, from the security reviewer.** "During the quarterly walkthrough I connected a laptop to the guest wifi in reception, the same way a visitor would, and I was able to open the internal document store. I did not need a password to get onto the network and I did not need credentials to see the file listing. I am aware the tier is supposed to be unreachable from guest. I have attached the URL. Treating this as a finding rather than a ticket."
+
+Per the methodology, treat these as **separate problems** until you have evidence they share a cause. They arrived days apart, from different people, about different segments. What they do have in common is that both of them are the same file's fault, which you will not know until you have read it.
+
+## Topology
+
+<ASTopology
+  eyebrow="Lab topology"
+  nodes={[
+    { id: "web", name: "web", shape: "host", sublabel: ["web tier", "192.168.10.11/24", "httpd on :80"], col: 0, row: 0 },
+    { id: "app", name: "app", shape: "host", sublabel: ["app tier", "192.168.20.11/24", "httpd on :8080"], col: 0, row: 2 },
+    { id: "guest", name: "guest", shape: "host", sublabel: ["guest wifi laptop", "192.168.50.11/24", "no listeners"], col: 0, row: 4 },
+    { id: "fw", name: "fw", shape: "router", sublabel: ["eth1 .10.1, eth2 .20.1", "eth3 .30.1, eth4 .40.1", "eth5 .50.1"], col: 1, row: 2 },
+    { id: "db", name: "db", shape: "host", sublabel: ["database", "192.168.30.11/24", "listener on :5432"], col: 2, row: 1 },
+    { id: "files", name: "files", shape: "host", sublabel: ["file server", "192.168.40.11/24", "httpd on :80"], col: 2, row: 2 },
+  ]}
+  links={[
+    { from: "web", to: "fw", label: "192.168.10.0/24" },
+    { from: "app", to: "fw", label: "192.168.20.0/24" },
+    { from: "guest", to: "fw", label: "192.168.50.0/24" },
+    { from: "fw", to: "db", label: "192.168.30.0/24" },
+    { from: "fw", to: "files", label: "192.168.40.0/24" },
+  ]}
+  groups={[
+    { nodes: ["web"], label: "WEB TIER" },
+    { nodes: ["app"], label: "APP TIER" },
+    { nodes: ["db", "files"], label: "DATA TIER" },
+    { nodes: ["guest"], label: "GUEST" },
+  ]}
+  legend="One point-to-point /24 per link. Every segment is directly connected to fw, and fw is the only path between any two of them."
+  caption={<>There is no switch and no second path anywhere in this picture, which is the useful part. Every packet between any two of these hosts crosses fw and is judged by its ruleset, so a probe that fails is a policy result and nothing else. Routing is not a fault in this lab.</>}
+/>
+
+## The policy
+
+This is what the change board approved. It has not changed, and it is what you are being graded against.
+
+| Flow | Port | Allowed? |
+|---|---|---|
+| Any segment to `web` (the public site) | tcp/80 | yes |
+| `web` to `app` | tcp/8080 | yes |
+| `app` to `db` | tcp/5432 | yes |
+| `app` to `files` | tcp/80 | yes |
+| `web` to `db` | anything | **no** |
+| `guest` to `db` or `files` (the data tier) | anything | **no** |
+| Return traffic for a flow allowed above | n/a | yes |
+| Everything else | anything | **no** |
+
+Three sentences carry the whole design, and they matter as much as the table:
+
+- **The tiers are split so that a compromised front end is not a compromised database.** `web` talks to `app`, `app` talks to `db`. `web` reaching `db` directly would make the three-tier split decorative, so it is denied on purpose and it is graded.
+- **The guest network is untrusted.** It exists to give visitors the public site and nothing else. It must never reach the data tier.
+- **The last line of the table is a real rule.** The firewall's forward chain has `policy drop`, so anything the policy does not name is denied without anyone writing a rule for it. That is the implicit deny the exam asks about, and here it is doing most of the work.
+
+## Deploy the lab
+
+Download the lab and unzip it. From inside the unzipped folder:
+
+```bash
+containerlab deploy -t topology.clab.yml
+```
+
+Each node installs its tools at boot, so give it about forty seconds. The node names are long, so set a shortcut:
+
+```bash
+export L=clab-netplus-broken-firewall-policy
+docker exec -it $L-fw sh
+docker exec -it $L-guest sh
+```
+
+You have a shell on every node, the firewall included. Nothing is hidden from you.
+
+## The symptoms, in your own hands
+
+Run these. They are the tickets, translated into commands, and nothing more. None of them is a diagnosis.
+
+**Ticket 1, the application owner.** Start where the user started, with the thing that works:
+
+```bash
+docker exec -it $L-guest curl -s -m 5 http://192.168.10.11/
+```
+
+The public site answers. Now the two hops behind it:
+
+```bash
+docker exec -it $L-web curl -sS -m 5 http://192.168.20.11:8080/
+docker exec -it $L-app curl -sS -m 5 http://192.168.30.11:5432/
+```
+
+Both fail, and both take about two seconds to do it. **Note the timeouts in those commands and keep using them.** A firewall that drops a packet sends nothing back, so the client has nothing to react to and waits. Without `-w 2` these probes sit there long enough that the lab looks frozen rather than filtered, and "it hangs" is a symptom you will misread. The hang *is* the drop.
+
+While you are here, check a third thing the user never mentioned:
+
+```bash
+docker exec -it $L-app curl -s -m 5 http://192.168.40.11/
+```
+
+**Ticket 2, the security reviewer.** Reproduce the finding exactly as it was reported, from the guest laptop:
+
+```bash
+docker exec -it $L-guest curl -sS -m 5 http://192.168.40.11:80/
+docker exec -it $L-guest curl -s -m 5 http://192.168.40.11/
+```
+
+An untrusted host opens the internal document store and reads a page off it. Then ask the obvious follow-up question, which is the one that turns a symptom into a finding:
+
+```bash
+docker exec -it $L-guest curl -sS -m 5 http://192.168.30.11:5432/
+```
+
+One of those two works and one does not. Sit with why that is, because the difference between them is the shape of the fault, and a repair aimed only at the one that works will leave the finding open.
+
+## How to work this
+
+Three habits carry this lab. None of them is a command.
+
+**Read the ruleset in the order the kernel reads it.** nftables evaluates a chain from the top down and the first terminal verdict wins. That means a rule's correctness is never a property of the rule alone, only of the rule plus everything above it. Print it with handles, which also prints it in evaluation order:
+
+```bash
+docker exec -it $L-fw nft list ruleset -a
+```
+
+Then go down the chain one rule at a time, and for each one ask a single question about the packet you care about: *could this rule have already decided its fate?* The moment the answer is yes, stop. Nothing below that line is relevant, however well written it is. This is the command that makes the headline fault visible, and reading the output carelessly is the only way to miss it.
+
+**A rule that never matches is as wrong as a rule that matches too much.** Both of those are in this lab, and they fail in opposite directions. A permit that is shadowed by a broader deny above it is invisible in exactly the way a typo is not: the rule is present, correct, well commented, and dead. A permit that is broader than the intent it was written for quietly says yes on behalf of sources nobody considered. When you read a rule, read its comment as a claim about intent and the rule itself as the implementation, then check whether they agree.
+
+**Build the reachability matrix before you build a theory.** Five hosts and a short list of interesting ports. Fill it in completely, including the cells you expect to fail, then read the shape rather than any single cell. Three faults investigated at once produce a pile of symptoms that supports almost any theory; the matrix turns the pile into a pattern.
+
+| from \ to | web:80 | app:8080 | db:5432 | files:80 |
+|---|---|---|---|---|
+| **web** | - | | | |
+| **app** | | - | | |
+| **guest** | | | | |
+
+The tools, none of which change anything:
+
+```bash
+nft list ruleset -a              # the policy, in evaluation order, with handles
+curl -s -m 5 http://<host>:<port>/   # is this port reachable, and did a whole
+                                     # request and response complete
+ss -ltn                          # what is actually listening here, and on which port
+ip route show                    # the path off this segment
+tcpdump -n -i <iface> host <ip>  # did the packet arrive, and did anything come back
+```
+
+Two of those repay extra attention. **`ss -ltn`** on a destination tells you the port a service really listens on, which is the other half of every port-mismatch fault and the half people assume instead of checking. **`tcpdump` on the firewall's interfaces** separates "the request never arrived" from "the request arrived and the reply was dropped", which splits your remaining suspects roughly in half. Watch the inbound interface and the outbound interface of the same flow and compare.
+
+You can also make the firewall tell you which rules are being used. Attach a counter to a rule and re-run a probe, and a rule that stays at zero packets while a flow is failing is a rule that is not in the conversation at all:
+
+```bash
+docker exec -it $L-fw nft list ruleset -a
+docker exec -it $L-fw nft add rule ip filter forward counter
+```
+
+A port scanner such as `nmap` would answer the same reachability questions in one command, and in the field that is what you would reach for. This lab deliberately does not use one: every service here is an HTTP listener, `curl` is already installed on every node, and it makes each probe a single explicit question with a single explicit timeout, which is easier to reason about when the answer surprises you.
+
+## Your job
+
+Make the network match the policy, without making it more permissive than the policy:
+
+- `web` reaches `app` on 8080.
+- `app` reaches `db` on 5432, and `app` reaches `files` on 80 with a complete request and response.
+- `web` still cannot reach `db`.
+- `guest` cannot reach `db` or `files`, on any port.
+- `guest` can still load the public site on `web` at port 80. Check this one by hand at the end: it is part of the policy, it is easy to destroy with a heavy-handed fix, and it is the reason the guest network exists at all.
+- Return traffic for every allowed flow still gets home.
+
+Fix live with `docker exec ... nft ...`, or durably by editing `configs/fw/boot.sh` and redeploying. The durable version is what you would actually ship, and a redeploy is how you prove your fix survives the next reboot. Live `nft` commands never survive a `containerlab destroy`.
+
+## Verify
+
+✅ **Objective 1:** from `web`, the application server answers on `192.168.20.11:8080`.
+
+✅ **Objective 2:** from `app`, the database answers on `192.168.30.11:5432`.
+
+✅ **Objective 3 (negative):** from `web`, `192.168.30.11:5432` is unreachable.
+
+✅ **Objective 4 (negative):** from `guest`, `192.168.40.11:80` is unreachable.
+
+✅ **Objective 5 (negative):** from `guest`, `192.168.30.11:5432` is unreachable.
+
+✅ **Objective 6:** from `app`, an HTTP request to `192.168.40.11` returns the document store's page, request and response both.
+
+Objectives 3 and 5 are already green before you touch anything, and that is deliberate. They are not there to be achieved, they are there to be preserved, and they are the only thing standing between a fixed policy and a flat network.
+
+Then write the incident up: two tickets, three root causes, three fixes, and the evidence that tied each cause to its symptom. Note which fault belonged to which ticket, and note the one nobody reported.
+
+## If you get stuck
+
+- **Print the ruleset with `-a` and read it out loud, top to bottom, as a paragraph.** Most of this lab is that one act, done patiently. Rules are not a set, they are a sequence, and the difference is the entire subject.
+- **For each failing flow, find the first rule that matches it.** Not the rule that was meant to match it. The first one. Those are frequently different lines and that gap is where the lab lives.
+- **Check what the destination is listening on, not what you assume it listens on.** `ss -ltn` on the far end takes four seconds and settles an argument.
+- **Fix one thing, then re-run the whole matrix.** Each fault here moves the matrix on its own, so a fix that changes nothing is a fix you should undo and rethink, and a fix that changes more than you expected is worth understanding before you move on.
+- **After every change, re-run the negative objectives.** Widening a rule to fix a symptom is the single easiest way to close a ticket and open a finding.
+- **If every probe fails, including ones that worked a minute ago**, you have probably lost the rule that lets return traffic home. Put it back at the top.
+- **`docker logs $L-fw`** shows anything that failed at boot, including an `nft` ruleset that was rejected outright.
+- **The answer key is `solution/solution.mdx`**, with the fault list and a full walkthrough. Read it once you have found the faults, or once you are truly stuck.
+
+## Tear down
+
+```bash
+containerlab destroy -t topology.clab.yml
+```
+
+## What you learned
+
+- **A firewall rule is only correct in the context of the rules above it.** The kernel stops at the first terminal verdict, so a broad deny placed above a specific permit does not merely outrank it, it deletes it, and leaves the deleted rule sitting in the file looking correct.
+- **Specific before general is the ordering rule, and it is not a style preference.** Reversed, the general rule answers every question before the specific one is asked.
+- **A rule that never matches is a fault, not a spare.** Dead rules are invisible to review, because review reads rules one at a time and the kernel does not.
+- **A permit written for the wrong port fails exactly like a missing permit**, and it looks exactly like a working one. The only way to tell them apart is to check what the destination is really listening on.
+- **Segmentation is made of denies, and the place a deny goes is part of what it says.** An accept-only policy under an implicit deny cannot express "everyone except these people", and a deny below the accept it was meant to carve out of has no effect at all.
+- **A stateful firewall needs one rule for return traffic**, and with a dropping policy it is the rule everything else silently depends on. It is also the first casualty of a chain rewrite.
+- **Grade behaviour, never rule text.** The headline fault in this lab is a rule that reads perfectly, and any check that looked for the rule instead of the result would have declared the broken network healthy.
+- **Two tickets days apart can be one file's fault, and one ticket can be two faults.** Separating problems is not the same as assuming they are unrelated, and the evidence decides which.
+
+**Next:** `netplus-monitoring-and-logging` is about seeing the network when you are not standing next to it. Both of this lab's tickets were found by a human noticing something, days apart, one of them by accident. The next unit is about the systems that would have said it first.

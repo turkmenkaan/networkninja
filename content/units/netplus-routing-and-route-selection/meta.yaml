@@ -1,0 +1,12 @@
+id: netplus-routing-and-route-selection
+type: lesson
+title: "Routing and Route Selection"
+summary: "How a router picks one route out of several: longest prefix first, then administrative distance between sources, then metric within one."
+path: network-plus-labs
+module: routing-and-nat
+difficulty: beginner
+estimated_minutes: 16
+prerequisites: [netplus-ipv4-addressing-and-subnetting]
+tags: [network-plus, routing, static-routing, administrative-distance, metric]
+status: published
+version: 1

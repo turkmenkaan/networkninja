@@ -1,0 +1,116 @@
+# Solution: Syslog and SNMP Monitoring
+
+Everything the learner writes lives in two places: the collector's `rsyslog.conf`, and one flag on each device's `syslogd` line. The SNMP half of the lab is read-only by design, exactly as in `snmp-observe-a-walk`: the agents boot answering, and the exercise is asking them well.
+
+- `solution/collector/rsyslog.conf` is the completed collector config.
+- `solution/dev1/boot.sh` is the completed device config. dev2 and dev3 are the same file with one address changed, so they are not duplicated.
+
+## The collector: a listener and a rule
+
+```
+global(workDirectory="/var/spool/rsyslog")
+
+module(load="imudp")
+input(type="imudp" port="514")
+
+template(name="nnRemote" type="string"
+         string="%timegenerated% %HOSTNAME% %syslogfacility-text%.%syslogseverity-text% %syslogtag%%msg%\n")
+
+*.* action(type="omfile" file="/var/log/remote/all.log" template="nnRemote")
+```
+
+Apply it with `docker restart clab-netplus-syslog-and-snmp-monitoring-collector`. rsyslogd reads its config at startup and is PID 1 in that container.
+
+Two ideas, and that is the whole file.
+
+**The listener.** `imudp` plus an input on port 514. There is nothing else that makes a machine a log collector, and it is worth saying plainly because "we need to stand up a syslog server" sounds like a project and is actually two lines. Until both are present, messages sent by the devices arrive at a closed UDP port and are discarded without a word to anyone, because UDP has no mechanism for saying no.
+
+**The rule.** `*.*` is the classic selector, facility dot severity, meaning everything. The template is the part that earns its place: rsyslog's stock output formats print the message and drop the priority, so a collector built without a deliberate template receives the severity and then throws it away before writing the line. Objective 2 exists to catch precisely that.
+
+## The devices: one flag
+
+```
+dev1   syslogd -C64 -R 10.0.71.1:514 -L
+dev2   syslogd -C64 -R 10.0.72.1:514 -L
+dev3   syslogd -C64 -R 10.0.73.1:514 -L
+```
+
+- **`-R HOST:514`** forwards every message to the collector over UDP.
+- **`-L`** keeps logging locally as well. Without it busybox `syslogd` forwards **instead of** keeping a copy, and a device that keeps nothing is one collector outage away from having no logs at all. Local plus remote is the normal posture on real gear: a short buffer on the device, the history on the collector.
+- **`-C64`** is the local buffer, 64 KiB of shared memory, readable with `logread`. That is all the devices have before the learner touches anything, which is the point of Step 1.
+
+### Why three different collector addresses
+
+This is the one thing in the lab that is an artifact rather than a lesson, and it should be named as such. Containerlab links are point to point, so the collector has one interface per device and each device meets it on a different /24. On a real LAN every device would forward to one address. The compensation is that the mistake it invites, copying dev1's line onto dev2 and forwarding into a subnet the device is not on, fails in exactly the way real syslog misconfiguration fails: completely silently, because UDP reports nothing back.
+
+### Why this is a flag and not a config file
+
+busybox `syslogd` has no config file. Its entire configuration is its command line, which is why the TODO in `configs/dev*/boot.sh` is a comment next to a command rather than a block of directives. Real network gear reads more like `logging host 10.0.71.1` plus `logging trap informational` in a config, but the two pieces are the same two pieces: where to send, and how much to send.
+
+## Why the graded objectives use `logger` and not a real link-down event
+
+The obvious design for this lab is to take an interface down and grade the link-down message that follows. It was rejected on purpose, and the reasoning is worth having.
+
+Whether a **kernel** event reaches a syslog daemon inside a container depends on rsyslog's `imklog` module and on the container being able to read kernel messages at all. Neither is true by default, and neither has been tested here. A learner whose configuration was perfect could fail an objective for a reason that has nothing whatever to do with syslog.
+
+busybox `logger` is in the base image, it works the same way on every node, and it makes you **choose the facility and the severity explicitly**. That is not a consolation prize. Typing `-p local0.crit` and then reading `local0.crit` back off another machine is a more direct demonstration of "the severity is carried on the wire" than any kernel event would have been, because you picked the value yourself and can immediately pick a different one.
+
+The real `ip link set eth2 down` step is still in the lab, in Step 6, clearly labelled as a TO-CONFIRM exploration that nothing depends on. Each device has a deliberately unused second interface so that step cannot cut the device off from the collector watching it.
+
+## The SNMP half, and what was lifted
+
+Objectives 4 and 5 are lifted from `content/units/snmp-observe-a-walk`, which is this repository's SNMP source of truth and whose `tasks.yaml` carries a VERIFIED block.
+
+**What was verified there:** against a live net-snmp 5.9.4 agent using the same `snmpd.conf` shape these devices use, `snmpget -Oqv -v2c -c public <agent> 1.3.6.1.2.1.1.5.0 | jq -R '{value: .}'` returned the configured sysName as `{"value": "..."}`, and `snmpwalk -Oqv -v2c -c public <agent> 1.3.6.1.2.1.2.2.1.2 | grep -c . | jq -R '{count: (. | tonumber)}'` returned `{"count": 2}`. The command shapes, the `-Oqv` value-only output and the jq wraps are therefore confirmed.
+
+**What was not:** any of it under containerlab. That run was on plain Docker, so the addressing, the interface naming, the node names in `display_command` and the per-device `sysName` values in this lab are all unconfirmed.
+
+`sysName` is per device (`netplus-dev1`, `netplus-dev2`, `netplus-dev3`) so that objective 4 grades **which** box answered. A reply that merely arrives proves something is alive at an address; a reply that names the device proves you polled the one you meant to.
+
+## The trap
+
+```bash
+docker exec -it clab-netplus-syslog-and-snmp-monitoring-dev1 \
+  snmptrap -v 2c -c public 10.0.71.1 '' 1.3.6.1.6.3.1.1.5.3 1.3.6.1.2.1.2.2.1.1.3 i 3
+```
+
+`1.3.6.1.6.3.1.1.5.3` is linkDown. The empty `''` lets the tool fill in sysUpTime. The last three fields are one varbind naming the interface index the trap is about.
+
+The device's `snmpd.conf` carries a commented-out `trap2sink 10.0.71.1 public`, which is how a real device fires its own traps with no client tool involved. It is left off so the destination, the community, the trap OID and the varbind are four things the learner chooses one at a time, and because an agent that emits a coldStart trap at boot could make objective 6 pass before anything was sent.
+
+## The objectives
+
+1. `collector-receives-remote-logs`: `hello from dev1` is in `/var/log/remote/all.log` on the collector.
+2. `severity-is-preserved`: the `link down on eth2` line in that file also contains `crit`.
+3. `all-three-devices-report`: all three of `reporting in from dev1`, `dev2`, `dev3` are present.
+4. `snmp-poll-identifies-the-device`: `snmpget -Oqv` of `sysName.0` against 10.0.72.11 contains `netplus-dev2`.
+5. `interface-counters-readable`: walking `ifDescr` against 10.0.71.11 and counting rows is greater than 0.
+6. `trap-received`: the collector's trap log mentions `linkDown` or `1.3.6.1.6.3.1.1.5.3`.
+
+**They must be run in order.** Nothing in 1 to 3 can pass before the collector is listening, and 3 needs all three devices forwarding.
+
+Objectives 1, 2 and 3 grade the **message text**, not the HOSTNAME field, which is why `content.mdx` tells the learner to type those messages exactly. What fills the HOSTNAME field is the sending daemon, and busybox `syslogd`'s forwarded hostname has not been observed on a live run here. Grading text the learner typed is the one part of that line nothing else can get wrong.
+
+## Honesty note
+
+**This lab has not been deployed, under containerlab or under plain Docker.** Every output shown in `content.mdx` is illustrative, derived from documented behaviour, and flagged TO-CONFIRM. The exceptions are the two SNMP command shapes described above, which were verified in `snmp-observe-a-walk` under plain Docker and whose containerlab-specific surroundings remain unverified.
+
+**rsyslog is the least certain assumption in the lab, and nothing in this repository has ever installed or run it.** Three separate unknowns, any one of which breaks the first three objectives:
+
+- **The package.** `apk add rsyslog` is assumed to resolve on `alpine:3.22`. Not checked against the Alpine package index. `alpine:3.22` is the only image tag verified anywhere in this repository.
+- **The config path.** `/etc/rsyslog.conf` is assumed to be the file the daemon reads, and the lab bind-mounts there.
+- **The foreground flag.** `rsyslogd -n` is assumed. It is PID 1 on the collector, so if that flag is wrong the node exits immediately after boot.
+
+**The zero-package fallback, written out because it should not have to be invented under pressure:** busybox ships both `syslogd` and `logger` in the base image. The devices already rely on that (`syslogd -R <collector>:514 -L` to forward, `-C` for the local buffer), so only the collector depends on rsyslog. busybox `syslogd` cannot receive remote messages, so the fallback receiver is `nc -u -l -p 514 >> /var/log/remote/all.log`, which writes the raw wire format with the numeric priority intact. That costs the severity words (objective 2 would then grep `<130>` instead of `crit`) and, because busybox `nc` in UDP listen mode latches onto the first sender, it needs one listener per device to survive objective 3. The durable fix for all of this is a pre-baked image, which is what the path's conventions document already recommends.
+
+The rest of the list, in the order it would be confirmed:
+
+- **busybox `syslogd -R`.** That this build was compiled with remote-log support, that `-C` takes an optional size in KiB, and above all that the facility and severity chosen with `logger -p` survive the forward rather than being rewritten by the sender. Objective 2 is the one that fails if they do not, which is why it is a separate objective from objective 1.
+- **The severity word.** `%syslogseverity-text%` is expected to render severity 2 as `crit`. The check greps for `crit`, so `critical` would also match, but a numeric-only template would not.
+- **The log path** `/var/log/remote/all.log`, named in the TODO, in the solution, and in three checks. If rsyslog on Alpine insists on another location, change all of them together.
+- **snmptrapd.** `-Lf /var/log/snmptrapd.log` (the proven shape in this repo is `-Lo`, which here would send traps to the container log where a check cannot grep them), and the `authCommunity log public` directive. net-snmp refuses unauthorized traps **silently**, which is indistinguishable from a trap that never arrived. The `traphandle` fallback is written into `configs/collector/snmptrapd.conf`.
+- **Two daemons, one PID 1.** The collector backgrounds `snmptrapd` and `exec`s `rsyslogd`. Nothing supervises the backgrounded daemon: if it dies the node stays up and objective 6 silently never passes.
+- **Restarting a node to apply a config change.** Confirm a containerlab node keeps its injected veths across a `docker restart`; Docker can rebuild a container's network sandbox. `content.mdx` carries the destroy-and-deploy fallback, and teaches the live `killall syslogd` route on the devices so the syslog half needs no restart at all.
+- **Containerlab's management default route**, deleted in every `boot.sh` after `apk add`, and the assumption that each node's veths appear under the exact interface names in `topology.clab.yml`.
+
+Per the repository's honesty rule, a clean static review of this lab is **PARTIAL**, never **PASS**.

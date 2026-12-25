@@ -1,0 +1,96 @@
+# Lab name -> containers are named clab-netplus-toolbox-tour-<node>.
+#
+# ============================ TO-CONFIRM ============================
+# This lab has NOT been run through a `containerlab deploy`. Everything
+# below that touches the runtime is schema- and docs-derived and must be
+# confirmed on a Linux + Docker host during the verification pass:
+#
+#   1. IMAGE: alpine:3.22 is the only tag verified in this repo (see
+#      content/units/snmp-observe-a-walk). The base image ships busybox
+#      only, so every node `apk add`s its tools at boot. That needs CDN
+#      reachability from inside the lab and is the single biggest
+#      fragility here; a pre-baked image is the durable fix.
+#   2. PACKAGES: iproute2 (for `ip -j` JSON and `ss`, which busybox
+#      cannot do), iputils, bind-tools (dig), tcpdump, traceroute, curl,
+#      jq, and dnsmasq on r1. Names are TO-CONFIRM on alpine:3.22.
+#   3. PRIVILEGES: r1 runs `sysctl -w net.ipv4.ip_forward=1`, which needs
+#      a writable /proc/sys. Confirm containerlab gives `kind: linux`
+#      nodes enough privilege, or move it to a node-level sysctls key.
+#   4. MANAGEMENT DEFAULT ROUTE: containerlab attaches eth0 to its own
+#      management network and installs a default route out of it. Every
+#      boot.sh deletes it before installing the lab's default via eth1.
+#      Confirm the delete succeeds and that nothing then leaks via eth0.
+#   5. INTERFACE NAMING: veths are assumed to appear as eth1..eth3 in the
+#      order the links are declared. Confirm on deploy.
+#   6. FOREGROUND PID 1: r1 ends in `dnsmasq -k`, h3 in busybox
+#      `httpd -f`, h1/h2 in `tail -f /dev/null`. The dnsmasq and httpd
+#      flags are TO-CONFIRM.
+#
+# The `cmd` on every node guards its own bind mount: Docker silently
+# creates the host side of a bind as an empty DIRECTORY when it cannot
+# see the source path, so without this the node boots on defaults with
+# nothing in the logs.
+# ===================================================================
+
+name: netplus-toolbox-tour
+
+topology:
+  nodes:
+    # r1 = the router. Three segments hang off it, and it also serves the
+    # lab's DNS zone so there is something for `dig` to ask.
+    r1:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/r1/boot.sh:/boot.sh
+        - configs/r1/dnsmasq.conf:/etc/dnsmasq.conf
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - on macOS this happens when the lab directory sits outside the
+        paths your Docker VM shares (usually only your home directory).
+        Move the lab under your home directory and redeploy.';
+        exit 1; fi; exec sh /boot.sh"
+
+    # h1 = Sales segment host, 10.0.10.0/24. The tour is driven from here.
+    h1:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/h1/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+    # h2 = Engineering segment host, 10.0.20.0/24. The far end of a routed ping.
+    h2:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/h2/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+    # h3 = Ops segment host, 10.0.30.0/24. Runs busybox httpd on TCP 80 so the
+    # tour has a real listening socket to find and a real request to capture.
+    h3:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/h3/boot.sh:/boot.sh
+        - configs/h3/www/index.html:/www/index.html
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+  links:
+    # Sales        10.0.10.0/24: r1 eth1 .1  <----> h1 eth1 .11
+    - endpoints: ["r1:eth1", "h1:eth1"]
+    # Engineering  10.0.20.0/24: r1 eth2 .1  <----> h2 eth1 .11
+    - endpoints: ["r1:eth2", "h2:eth1"]
+    # Ops          10.0.30.0/24: r1 eth3 .1  <----> h3 eth1 .11
+    - endpoints: ["r1:eth3", "h3:eth1"]

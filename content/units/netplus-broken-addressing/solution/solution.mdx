@@ -1,0 +1,226 @@
+# Solution: Broken Addressing
+
+> Work the problem first. The value here is in the symptom-to-cause mapping, not in the three lines of fix.
+
+## The faults
+
+Three independent faults, in three different files, on three different devices.
+
+| # | Node | File | What was wrong | Symptom it caused |
+|---|---|---|---|---|
+| 1 | h1 | `configs/h1/boot.sh` | Address configured as `10.0.0.62/24` instead of `10.0.0.62/26`. The address is right, the prefix is four times too wide. | h1 reaches its own segment and its gateway, but nothing in any other department. |
+| 2 | h3 | `configs/h3/boot.sh` | Default route via `10.0.0.98` instead of `10.0.0.97`. A transposed digit, and .98 is a real address inside Ops, so the route installs without complaint. | h3 can ping its gateway but nothing past it. |
+| 3 | r1 | `configs/r1/boot.sh` | A second address, `10.0.0.118/29`, was added to eth4 alongside the correct `10.0.0.113/29`. That is h4's address, so the router and the guest laptop both claim it. | h4 cannot reach anything off-segment, while pings to h4's address from elsewhere get answered, by r1. |
+
+Corrected files: `solution/h1/boot.sh`, `solution/h3/boot.sh`, `solution/r1/boot.sh`. Each is a one-line change.
+
+The three are **independently discoverable**: none of the evidence for one depends on another being fixed first, and fixing them in any order works.
+
+---
+
+## Fault 1: the wrong mask (h1, Sales)
+
+### Symptom
+
+h1 reaches its gateway and its own segment. Everything in Engineering and Ops fails. Note the shape: not "nothing works", but "the local world works and the rest of the branch does not". That pattern has a very short list of causes, and the mask is at the top of it.
+
+### Evidence
+
+```bash
+docker exec -it clab-netplus-broken-addressing-h1 ip -brief addr show eth1
+```
+
+```
+eth1             UP             10.0.0.62/24
+```
+
+The address matches the plan. The prefix does not: the plan says `/26`. This is why reading the prefix as carefully as the address is a habit worth building, because `10.0.0.62` is correct and the line as a whole is not.
+
+The consequence is easier to see in the routing table:
+
+```bash
+docker exec -it clab-netplus-broken-addressing-h1 ip route show
+```
+
+```
+default via 10.0.0.1 dev eth1
+10.0.0.0/24 dev eth1 proto kernel scope link src 10.0.0.62
+```
+
+That connected route should read `10.0.0.0/26`. As written, h1 believes all 254 addresses in `10.0.0.0/24` are on its own segment, which includes every other department. And the kernel will confirm it:
+
+```bash
+docker exec -it clab-netplus-broken-addressing-h1 ip route get 10.0.0.94
+```
+
+```
+10.0.0.94 dev eth1 src 10.0.0.62
+```
+
+**No `via`.** h1 has decided h2 is a neighbour it can reach directly, so it ARPs for `10.0.0.94` on the Sales segment, where nothing answers, and the default route is never consulted. Longest prefix match did its job faithfully with bad information: the connected /24 is more specific than the default route.
+
+### Root cause
+
+The prefix length in `ip addr add 10.0.0.62/24 dev eth1` is wrong. The plan allocates Sales a /26.
+
+### Fix
+
+```bash
+docker exec -it clab-netplus-broken-addressing-h1 ip addr del 10.0.0.62/24 dev eth1
+docker exec -it clab-netplus-broken-addressing-h1 ip addr add 10.0.0.62/26 dev eth1
+docker exec -it clab-netplus-broken-addressing-h1 ip route add default via 10.0.0.1
+```
+
+Delete before you add: adding the correct address while the wrong one is still there leaves two addresses on the interface and the wrong connected route still in place. Re-adding the default route may be needed because removing the address removes the connected route the gateway depended on.
+
+Durably, change the prefix in `configs/h1/boot.sh` to match `solution/h1/boot.sh` and redeploy.
+
+### Verify
+
+`ip route get 10.0.0.94` now reports `via 10.0.0.1`, and the ping works.
+
+---
+
+## Fault 2: the wrong default gateway (h3, Ops)
+
+### Symptom
+
+"The router answers when I ping it, but nothing past it." Worth pulling apart, because the user is telling you two things: layers 1 through 3 on their own segment are fine, and something about leaving the segment is not.
+
+### Evidence
+
+```bash
+docker exec -it clab-netplus-broken-addressing-h3 ip route show
+```
+
+```
+default via 10.0.0.98 dev eth1
+10.0.0.96/28 dev eth1 proto kernel scope link src 10.0.0.110
+```
+
+The connected route is correct, so the address and mask are right. The default route points at `10.0.0.98`, and the plan says the Ops gateway is `10.0.0.97`.
+
+This fault is sneaky precisely because `.98` is *plausible*: it sits inside `10.0.0.96/28`, so the kernel accepted the route without complaint. A gateway outside the subnet would have been rejected at boot with `Nexthop has invalid gateway`, which would have been a gift. Instead the route installed and quietly pointed at nobody.
+
+The confirmation:
+
+```bash
+docker exec -it clab-netplus-broken-addressing-h3 ping -c 3 10.0.0.97   # works
+docker exec -it clab-netplus-broken-addressing-h3 ping -c 3 10.0.0.98   # fails
+docker exec -it clab-netplus-broken-addressing-h3 ip neigh show
+```
+
+```
+10.0.0.98 dev eth1  INCOMPLETE
+```
+
+`INCOMPLETE` means h3 asked who has `10.0.0.98` and nobody ever answered. That is the whole diagnosis in one word: the configured gateway does not exist. Compare with the entry for `10.0.0.97`, which resolves to r1's MAC address and is `REACHABLE`.
+
+### Root cause
+
+A transposed digit in the default route: `via 10.0.0.98` instead of `via 10.0.0.97`.
+
+### Fix
+
+```bash
+docker exec -it clab-netplus-broken-addressing-h3 ip route del default
+docker exec -it clab-netplus-broken-addressing-h3 ip route add default via 10.0.0.97
+```
+
+Durably: correct the address in `configs/h3/boot.sh`, matching `solution/h3/boot.sh`, and redeploy.
+
+---
+
+## Fault 3: the duplicate address (r1, Guest segment)
+
+### Symptom
+
+The most interesting one, and the reason the ticket is worth reading twice. h4's address, mask and gateway are all exactly as documented. h4 cannot reach anything off its segment. Yet when someone elsewhere pings h4's address, **they get replies**.
+
+Somebody is answering for h4. It is not h4.
+
+### Evidence
+
+Start by believing the user that h4 is configured correctly, and confirm it:
+
+```bash
+docker exec -it clab-netplus-broken-addressing-h4 ip -brief addr show eth1
+docker exec -it clab-netplus-broken-addressing-h4 ip route show
+```
+
+Both match the plan. So stop looking at h4. The other end of that wire is r1's eth4:
+
+```bash
+docker exec -it clab-netplus-broken-addressing-r1 ip -brief addr show
+```
+
+```
+eth1             UP             10.0.0.1/26
+eth2             UP             10.0.0.65/27
+eth3             UP             10.0.0.97/28
+eth4             UP             10.0.0.113/29 10.0.0.118/29
+```
+
+There it is, and notice how easy it is to skim past: **eth4 carries two addresses**, and the second one is h4's. `ip -brief addr show` prints them on one line, which is exactly why counting addresses is a step and not an afterthought.
+
+Now the behaviour makes sense. `10.0.0.118` is a local address on r1, so when a packet for `10.0.0.118` arrives from Sales, r1 does not forward it to the Guest segment. It answers it. From Sales, h4 looks alive and well. And h4's own outbound traffic goes to the gateway fine, gets forwarded, and the replies come back to `10.0.0.118`, which r1 consumes on its way past. h4 is talking into a void.
+
+Two more confirmations:
+
+```bash
+docker exec -it clab-netplus-broken-addressing-h1 ip neigh show
+```
+
+The MAC address associated with reaching `10.0.0.118` is r1's, not h4's. And on h4, a capture during a ping from h1 shows nothing arriving at all.
+
+### Root cause
+
+`configs/r1/boot.sh` adds a second address to the Guest interface:
+
+```sh
+ip addr add 10.0.0.113/29 dev eth4
+ip addr add 10.0.0.118/29 dev eth4
+```
+
+The second line is not in the plan. An interface holding a secondary address is perfectly legal, which is what makes this look like config rather than a mistake, and `10.0.0.118` is the Guest segment's host address.
+
+### Fix
+
+```bash
+docker exec -it clab-netplus-broken-addressing-r1 ip addr del 10.0.0.118/29 dev eth4
+```
+
+Durably: delete that line from `configs/r1/boot.sh`, matching `solution/r1/boot.sh`, and redeploy.
+
+### Verify
+
+```bash
+docker exec -it clab-netplus-broken-addressing-h4 ping -c 3 10.0.0.94    # h4 can get out
+docker exec -it clab-netplus-broken-addressing-h1 ping -c 3 10.0.0.118   # and it is h4 answering now
+```
+
+Confirm the second one properly: ping from h1 while watching h4, and check that the traffic actually arrives at h4 this time. "It replies" was true before the fix too.
+
+---
+
+## Why the negative objectives are there
+
+Each of these faults has a tempting wrong fix that makes the symptom go away.
+
+The wrong mask could be "fixed" by giving *everything* a /24 and adding on-link routes, and much of the branch would appear to work while the segmentation the plan describes was gone. The duplicate could be "fixed" by moving h4 to a different address, leaving the collision waiting for the next device. Restoring containerlab's management default route can make some traffic flow without touching any fault at all.
+
+So two objectives guard the shape of the network: `10.0.0.200` (free, unassigned space) must stay unreachable, and no host may have a default route out of `eth0`. A fix that widens the network fails them.
+
+## The write-up
+
+Three tickets, three unrelated causes, three entries. The shared lesson is the one worth recording:
+
+> **Sales:** could reach local segment only. Cause: prefix /24 instead of /26, so off-segment destinations were treated as on-link. Fix: re-addressed 10.0.0.62/26. Verified with `ip route get`, which now returns `via 10.0.0.1`.
+>
+> **Ops:** could reach gateway but nothing beyond. Cause: default route via 10.0.0.98, an address nobody owns (should be .97). Evidence: `ip neigh` showed INCOMPLETE for .98. Fix: default route corrected to .97.
+>
+> **Guest:** host configured correctly, could not reach anything, while others got replies from its address. Cause: r1's eth4 held a stray secondary address 10.0.0.118/29, duplicating the host's address, so the router answered for it. Fix: removed the secondary address. Verified traffic now arrives at the host itself.
+
+## Honesty note
+
+This lab has **not yet been deployed**. Every output above is illustrative, derived from documented iproute2 and kernel behaviour rather than observed on a live run, and is flagged **TO-CONFIRM**. The least certain part is fault 3: it assumes the kernel treats the secondary address as local and answers for it rather than forwarding to h4, and it assumes the `INCOMPLETE` and `REACHABLE` neighbour states print as described. Verification must prove both halves of a broken lab, that it boots with these three symptoms and that applying `solution/` makes every objective in `tasks.yaml` pass, and must confirm the faults are discoverable in any order. See the TO-CONFIRM blocks in `topology.clab.yml` and `tasks.yaml`.

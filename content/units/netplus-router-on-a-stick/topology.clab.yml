@@ -1,0 +1,118 @@
+# Lab name -> containers are named clab-netplus-router-on-a-stick-<node>.
+#
+# ============================ TO-CONFIRM ============================
+# This lab has NOT been run through a `containerlab deploy`. Confirm all
+# of the following on a Linux + Docker host during verification:
+#
+#   1. IMAGE: alpine:3.22 is the only tag verified in this repo (see
+#      content/units/snmp-observe-a-walk). The base image ships busybox
+#      only, so every node `apk add`s its tools at boot, which needs CDN
+#      reachability from inside the lab. A pre-baked image is the fix.
+#   2. PACKAGES: iproute2 (busybox `ip` has no `-j` JSON output and no
+#      `bridge` command at all), iputils, jq everywhere, plus tcpdump on
+#      sw1 for the capture step. TO-CONFIRM.
+#   3. PRIVILEGES: r1 sets net.ipv4.ip_forward, which needs a writable
+#      /proc/sys. sw1 creates a bridge and turns on VLAN filtering, which
+#      needs NET_ADMIN in the node's netns.
+#   4. VLAN FILTERING INSIDE A NODE is the least certain part of this lab.
+#      The curriculum doc lists "whether vlan_filtering works inside a
+#      node" as an open question. It needs CONFIG_BRIDGE_VLAN_FILTERING in
+#      the HOST kernel (containers share it), and the bridge must have
+#      vlan_filtering set before ports are enslaved or the default vid 1
+#      entries are what actually forwards.
+#   5. 8021Q: `ip link add link eth1 name eth1.10 type vlan id 10` needs
+#      the 8021q module. A container cannot modprobe; the module has to be
+#      loaded (or built in) on the host kernel. TO-CONFIRM: on a stock
+#      Docker Desktop VM this is usually present, but it is a real failure
+#      mode on minimal hosts and the lab's troubleshooting says so.
+#   6. MANAGEMENT DEFAULT ROUTE: containerlab attaches eth0 to its own
+#      management network with a default route out of it. Every boot.sh
+#      deletes it. Here it matters twice over: with it in place, h1 can
+#      appear to reach h2 without the trunk or the router being involved
+#      at all, which is exactly the lesson this lab is trying to teach.
+#   7. INTERFACE NAMING: sw1's veths are assumed to appear as eth1, eth2,
+#      eth3 in the order the links are declared below, and r1's trunk as
+#      eth1. Access-port VLAN membership on sw1 depends on that order.
+#   8. BRIDGE PORT DEFAULTS: enslaving a port to a vlan_filtering bridge
+#      is documented to install `vid 1 pvid untagged` on it. sw1's boot.sh
+#      deletes vid 1 on every port so a misconfigured VLAN cannot quietly
+#      fall back to a working untagged path. TO-CONFIRM that the delete
+#      succeeds rather than erroring.
+#
+# WHY NOT FRR: the curriculum doc pencils this unit in as an FRR router.
+# It is plain Alpine instead. Inter-VLAN routing here is connected routes
+# only, one per subinterface, produced by the kernel the moment an address
+# lands. FRR's daemons would add a config file, a second image to pull,
+# and a `vtysh` dialect, and would compute exactly nothing that the kernel
+# has not already worked out. Staying on alpine:3.22 also keeps ONE image
+# across the whole switching module. When a routing protocol is the actual
+# lesson, FRR earns its place; here it does not.
+#
+# Every node's `cmd` guards its own bind mount: Docker silently creates
+# the host side of a bind as an empty DIRECTORY when it cannot see the
+# source path, so without this a node boots on defaults, silently.
+# ===================================================================
+
+name: netplus-router-on-a-stick
+
+topology:
+  nodes:
+    # sw1 = the switch. An ordinary container node running a VLAN-filtering
+    # Linux bridge, NOT containerlab's `bridge` kind, which expects a bridge
+    # that already exists on the host and breaks one-command deploy.
+    # FULLY configured: this lab grades the router, not the switch.
+    sw1:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/sw1/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - on macOS this happens when the lab directory sits outside the
+        paths your Docker VM shares (usually only your home directory).
+        Move the lab under your home directory and redeploy.';
+        exit 1; fi; exec sh /boot.sh"
+
+    # r1 = the router on a stick. ONE physical link to the switch, carrying
+    # both VLANs tagged. Boots with forwarding on and eth1 up; the two
+    # subinterfaces and their gateway addresses are the learner's job.
+    r1:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/r1/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+    # h1 = VLAN 10, 10.0.10.11/24, default route via 10.0.10.1.
+    h1:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/h1/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+    # h2 = VLAN 20, 10.0.20.12/24, default route via 10.0.20.1.
+    h2:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/h2/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+  links:
+    # ACCESS, VLAN 10    h1 eth1 <----> sw1 eth1   (untagged, pvid 10)
+    - endpoints: ["sw1:eth1", "h1:eth1"]
+    # ACCESS, VLAN 20    h2 eth1 <----> sw1 eth2   (untagged, pvid 20)
+    - endpoints: ["sw1:eth2", "h2:eth1"]
+    # TRUNK, VLANs 10+20 sw1 eth3 <---> r1 eth1    (both VLANs tagged)
+    - endpoints: ["sw1:eth3", "r1:eth1"]

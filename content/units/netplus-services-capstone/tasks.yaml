@@ -1,0 +1,251 @@
+# Objectives + verification for netplus-services-capstone (CHALLENGE mode).
+#
+# Blank slate: configs/ carries addressing and nothing else, and the two
+# service config files on svc are comment headers. Every scope, option, record
+# and relay statement behind the assertions below is something the learner
+# designed from the spec in content.mdx. The grader is identical in shape to
+# the guided labs'; only the starting state differs.
+#
+# The reference answer (see solution/):
+#   svc  dhcp-range for 192.168.61.0/24 and 192.168.70.0/24, plus a
+#        `static` range for 192.168.71.0/24 so the reservation is servable
+#        dhcp-option router (per scope), dns-server, domain-name, ntp-server
+#        host-record for app.lab.example -> 192.168.71.40 (A and PTR both)
+#        dhcp-host pinning app's MAC to 192.168.71.40
+#        chronyd with `allow` and `local stratum 10`
+#   r1   dhcp-relay=192.168.61.1,192.168.60.10
+#        dhcp-relay=192.168.70.1,192.168.60.10
+#        dhcp-relay=192.168.71.1,192.168.60.10
+#        port=0, so the relay never becomes a second DNS server
+#
+# A NOTE ON THE OBJECTIVE NAMES. Containerlab links are point to point, so
+# every link in this lab is its own /24 and BOTH client segments sit across r1
+# from the server. "local-client-got-a-lease" therefore does not mean h1 is on
+# the server's own wire: it is not. h1 and h2 differ by which segment they are
+# on, not by whether a relay is involved. Both need one. The names are kept
+# because they match the curriculum outline; the descriptions are accurate.
+#
+# Objectives grade OUTCOMES, not config text. Nothing below reads a config
+# file or greps dnsmasq.conf, because a learner who reaches the same end state
+# with a different but correct configuration should pass.
+#
+# Each check is read-only in the sense that matters: it observes state and
+# changes no configuration. Objective 6 sends an NTP query, which is
+# unavoidable for a reachability claim.
+#
+# Hints are collapsed in challenge mode, so they are written as a last resort
+# rather than as guidance.
+#
+# ============================ TO-CONFIRM ============================
+# NOTHING HERE HAS BEEN RUN. Every assertion is derived from documented tool
+# behaviour and JSON schemas, not from a live deploy. In rough order of how
+# likely each is to be wrong:
+#
+#   - DHCP RELAY WORKING AT ALL. Objectives 1 through 6 are all downstream of
+#     dnsmasq's relay mode functioning inside containerlab: binding to the
+#     client-facing interfaces, receiving a broadcast DISCOVER, and unicasting
+#     it onward with a giaddr stamp the server can map to a scope. This has
+#     never been observed here. If it cannot be made to work, that is a LAB
+#     BUG and the lab needs redesigning, not debugging.
+#   - udhcpc EXPORTED VARIABLE NAMES. Objectives 3 and 6 read
+#     /var/lib/udhcpc.env, which the event script in configs/h2/boot.sh writes
+#     from busybox udhcpc's environment. `serverid` (option 54) and `ntpsrv`
+#     (option 42) are the two that matter and neither is confirmed.
+#     FALLBACKS for objective 3, in order of preference:
+#       (a) On svc, read the server's own lease file, by default
+#           /var/lib/misc/dnsmasq.leases, and confirm an entry exists for
+#           h2's address. This proves svc issued it, which is the actual
+#           claim, and does not depend on a client variable name at all.
+#           It does depend on the lease file path.
+#       (b) On svc, `docker logs clab-netplus-services-capstone-svc` with
+#           `log-dhcp` set shows the full DORA exchange including the relay
+#           address. Good for teaching, poor for grading: it needs a log
+#           scrape and it is not idempotent across redeploys.
+#       (c) Weakest: drop to asserting only that h2 has an address in its
+#           scope, which objective 2 already does. This loses the whole point
+#           of the objective, which is to rule out a second DHCP server on r1.
+#   - udhcpc WRITING /etc/resolv.conf. Objective 4 queries without naming a
+#     server, so it depends on the client's resolver actually being updated.
+#     Docker bind mounts /etc/resolv.conf, and a rename over a mount point
+#     fails; the lab's event script truncates and appends in place instead.
+#     If objective 4 fails while `dig @192.168.60.10 app.lab.example` from the
+#     same node succeeds, this is the cause and it is a lab bug.
+#   - CHRONY. Objective 6's second half runs `chronyd -Q` as a one-shot query.
+#     Unconfirmed: the chrony package name on alpine:3.22, the `-Q` flag, the
+#     exact output string, and whether a non-root-owned container can run it.
+#     FALLBACKS: `ntpdate -q 192.168.60.10` if the busybox/openntpd variant is
+#     available, or running a chronyd on the client and reading
+#     `chronyc sources`. Both are heavier than a one-shot query.
+#   - `ip -j route show default` shape: [{dst:"default", gateway, dev, ...}],
+#     and that `dev` is present on every entry (objective 7 selects on it).
+#   - `dig +short` emits a bare A record with no trailing dot, and `dig -x`
+#     DOES emit a trailing dot. That asymmetry is why objective 4 uses
+#     `equals` and objective 5 uses `contains`.
+#   - jq is present on every node running a check (installed in each boot.sh).
+#   - busybox `ping` accepts -c and -W on alpine:3.22.
+#
+# WHAT IS DELIBERATELY NOT GRADED: the wall clock. Containers share the host
+# kernel's clock and cannot set it, so no objective here asserts that any node
+# knows the correct time, and none ever should. See objective 6.
+#
+# A clean static review of this file is PARTIAL, never PASS.
+# ===================================================================
+
+objectives:
+  - id: local-client-got-a-lease
+    description: "h1 has leased an address from the 192.168.61.0/24 scope on its segment."
+    display_command: "docker exec -it clab-netplus-services-capstone-h1 ip -brief addr show eth1"
+    check:
+      node: h1
+      # -4 restricts the JSON to IPv4 so ordering against the IPv6 link-local
+      # address cannot matter. Joining every entry rather than reading [0]
+      # means a stray second address shows up in the value instead of hiding.
+      command: >-
+        ip -4 -j addr show eth1 | jq -c '{value: ([.[0].addr_info[]?.local] | join(" "))}'
+      parse: json
+      assert:
+        path: "$.value"
+        contains: "192.168.61."   # TO-CONFIRM on a real deploy.
+    hint: >
+      This host boots with an interface that is up and an address that is
+      absent, and it will keep asking forever. Nothing about the client needs
+      changing. Work backwards from the request instead: it is a broadcast, and
+      it is being sent on a segment with no DHCP server on it.
+
+  - id: relayed-client-got-a-lease
+    description: "h2 has leased an address from the 192.168.70.0/24 scope, on the far client segment."
+    display_command: "docker exec -it clab-netplus-services-capstone-h2 ip -brief addr show eth1"
+    check:
+      node: h2
+      command: >-
+        ip -4 -j addr show eth1 | jq -c '{value: ([.[0].addr_info[]?.local] | join(" "))}'
+      parse: json
+      assert:
+        path: "$.value"
+        contains: "192.168.70."   # TO-CONFIRM on a real deploy.
+    hint: >
+      The same mechanism as the previous objective, on a different wire, which
+      means the same answer has to be stated once per segment rather than once.
+      If h1 has a lease and h2 does not, ask what is configured per-interface
+      and whether this interface got its own line.
+
+  - id: lease-came-from-the-one-server
+    description: "h2's lease was issued by the single DHCP server at 192.168.60.10, not by a second server closer to the client."
+    display_command: "docker exec -it clab-netplus-services-capstone-h2 cat /var/lib/udhcpc.env"
+    check:
+      node: h2
+      # The DHCP server identifier, option 54, is set by the SERVER and not by
+      # the relay, so it names whoever actually issued the lease. The event
+      # script in configs/h2/boot.sh records it at lease time.
+      # MECHANISM IS TO-CONFIRM: see the fallbacks in the header block.
+      command: >-
+        sh -c 'S=$(grep "^serverid=" /var/lib/udhcpc.env 2>/dev/null | cut -d= -f2); echo "${S:-no-serverid}"' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "192.168.60.10"   # TO-CONFIRM on a real deploy.
+    hint: >
+      There is exactly one DHCP server in this design, and it is not on the
+      router. Standing up a second server next to each client would hand out
+      addresses and fail this objective, because the address that answered is
+      recorded in the lease and it is not the address you meant to build
+      towards. One server, reached from everywhere, is the requirement.
+
+  - id: clients-have-a-working-resolver
+    description: "From h2, `dig +short app.lab.example` returns 192.168.71.40, using only the resolver DHCP supplied."
+    display_command: "docker exec -it clab-netplus-services-capstone-h2 dig app.lab.example"
+    check:
+      node: h2
+      # No @server on purpose: this has to work through whatever resolver the
+      # client was handed, which is the thing being graded. +short prints just
+      # the answer; head -n 1 keeps the wrap valid if more than one line comes
+      # back. TO-CONFIRM: dig +short emits a bare A record with no trailing dot.
+      command: >-
+        sh -c 'A=$(dig +short app.lab.example 2>/dev/null | head -n 1); echo "${A:-no-answer}"' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "192.168.71.40"   # TO-CONFIRM on a real deploy.
+    hint: >
+      Two separate things have to be true and they fail identically from here.
+      The client has to have been told where a resolver is, and that resolver
+      has to know the name. Ask the server directly, naming it with @, to find
+      out which half is missing: if that works and this does not, the client
+      was never told.
+
+  - id: reverse-lookup-works
+    description: "From h2, `dig +short -x 192.168.71.40` returns the name app.lab.example, so the reverse zone matches the forward one."
+    display_command: "docker exec -it clab-netplus-services-capstone-h2 dig -x 192.168.71.40"
+    check:
+      node: h2
+      # `contains` rather than `equals`: a PTR answer carries a trailing dot,
+      # which is a fully-qualified name doing exactly what it should. Asserting
+      # on equality here would be asserting on trivia.
+      command: >-
+        sh -c 'P=$(dig +short -x 192.168.71.40 2>/dev/null | head -n 1); echo "${P:-no-answer}"' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        contains: "app.lab.example"   # TO-CONFIRM on a real deploy.
+    hint: >
+      Forward and reverse are two different zones answering two different
+      questions, and nothing keeps them consistent except whoever wrote them.
+      A name that resolves while its address does not resolve back is the most
+      common shape of this fault in the wild. Look for a way to state both
+      halves as one fact rather than two.
+
+  - id: clients-were-handed-an-ntp-server
+    description: "h2 received DHCP option 42 naming 192.168.60.10, AND can reach that address as a time source. The clock itself is deliberately not graded."
+    display_command: "docker exec -it clab-netplus-services-capstone-h2 sh -c 'grep ntpsrv /var/lib/udhcpc.env; chronyd -Q -t 5 \"server 192.168.60.10 iburst\"'"
+    check:
+      node: h2
+      # BOTH halves, folded into one value so the schema's single assert can
+      # carry them. The failure branch reports which half failed rather than a
+      # bare mismatch, because those two faults have nothing to do with each
+      # other: one is a missing DHCP option, the other is a server that is not
+      # answering.
+      #
+      # This asserts CONFIGURATION and REACHABILITY and nothing about the time.
+      # Containers share the host kernel's clock and cannot set it, so a lab
+      # that claimed to demonstrate NTP correcting a wrong clock would be
+      # lying. See the note in the header block.
+      #
+      # MECHANISM IS TO-CONFIRM: chrony's package name, the -Q flag, and the
+      # output string are all unverified. Fallbacks are in the header block.
+      command: >-
+        sh -c 'O=$(grep "^ntpsrv=" /var/lib/udhcpc.env 2>/dev/null | cut -d= -f2); Q=$(chronyd -Q -t 5 "server 192.168.60.10 iburst" 2>&1 | grep -c "System clock"); if [ "$O" = "192.168.60.10" ] && [ "$Q" -ge 1 ]; then echo "option42-and-reachable"; else echo "option42=${O:-none} reachable=${Q:-0}"; fi' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "option42-and-reachable"   # TO-CONFIRM on a real deploy.
+    hint: >
+      Two halves again, and again they fail separately. One is a DHCP option
+      that has to be added to the server's answer. The other is a daemon that
+      has to be running and willing to talk to strangers: a freshly installed
+      NTP server answers nobody until it is told which networks may ask, and it
+      will refuse to serve time at all while it considers its own clock
+      untrustworthy.
+
+  - id: no-management-leak
+    description: "NEGATIVE: h2 keeps no default route out of containerlab's management interface eth0, so its resolver and its gateway are the ones DHCP supplied."
+    display_command: "docker exec -it clab-netplus-services-capstone-h2 ip route show default"
+    check:
+      node: h2
+      # `ip -j route show default` returns [] when there is no default route at
+      # all, which is a legitimate state for a client that has not leased yet,
+      # and it passes this objective. That is correct: this objective asserts
+      # the absence of a leak, not the presence of a lease. Objective 2 asserts
+      # the lease.
+      command: >-
+        ip -j route show default | jq -c '{value: (if ([.[] | select(.dev == "eth0")] | length) == 0 then "mgmt-default-absent" else "mgmt-default-present" end)}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "mgmt-default-absent"   # TO-CONFIRM against real `ip -j route` output.
+    hint: >
+      Containerlab's management network is not part of your design, and unlike
+      most labs it is actively dangerous here: it carries a working DNS
+      resolver. A client that kept its management default route can resolve
+      names perfectly well without any of the work this lab asks for, which
+      would make the DNS objectives pass for reasons that have nothing to do
+      with the server you built. h2 is graded; the same must hold everywhere.

@@ -14,6 +14,9 @@ build/
 # local data captures (never commit collected emails)
 web/.data/
 
+# unsaved drafts from the local admin panel
+web/.admin-drafts/
+
 # misc
 .DS_Store
 *.log

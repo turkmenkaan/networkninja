@@ -1,0 +1,147 @@
+# Lab name -> containers are named clab-netplus-configure-nat-and-pat-<node>.
+#
+# ============================ TO-CONFIRM ============================
+# This lab has NOT been run through a `containerlab deploy`. NOTHING in
+# this directory has been executed. Confirm all of the following on a
+# Linux + Docker host during verification:
+#
+#   1. NFTABLES INSIDE A CONTAINER IS THE LEAST CERTAIN PART OF THIS
+#      LAB, and everything else depends on it. `nft add table ip nat`
+#      needs the host kernel's nf_tables and NAT support present and
+#      loadable, and needs the container to hold CAP_NET_ADMIN in its
+#      own network namespace. If the very first `nft` command answers
+#      "Operation not permitted" or "No such file or directory", every
+#      objective here fails with it, so confirm this before anything
+#      else:
+#        docker exec -it clab-netplus-configure-nat-and-pat-gw \
+#          sh -c 'nft add table ip nat && nft list ruleset'
+#      If it fails, the fix is host-side (load nf_tables / nft_chain_nat,
+#      or give the node more privilege), not content-side.
+#   2. CONNTRACK VISIBILITY IS THE SECOND LEAST CERTAIN PART. `conntrack
+#      -L` reads the connection table of the container's own network
+#      namespace over netlink. It is expected to be EMPTY until a NAT
+#      hook is registered, which is itself a teaching point in the lab,
+#      but whether conntrack-tools can read the table at all inside a
+#      container here is unconfirmed. The exact text of an entry
+#      (field order, spacing) is also unconfirmed, and tasks.yaml greps
+#      it. TO-CONFIRM whether this build of conntrack-tools offers JSON
+#      output; the checks assume it does NOT and wrap text with `jq -R`.
+#      ICMP entries are short lived (roughly 30 seconds), so objective 3
+#      must be graded soon after objective 1's probe.
+#   3. IMAGE: alpine:3.22 is the only tag verified in this repo (see
+#      content/units/snmp-observe-a-walk). The base image ships busybox
+#      only, so every node `apk add`s its tools at boot, which needs CDN
+#      reachability from inside the lab. A pre-baked image is the fix.
+#   4. PACKAGES: iproute2 (busybox `ip` has no `-j` JSON output), iputils,
+#      jq, curl everywhere a check runs; nftables and conntrack-tools on
+#      gw; busybox-extras on www and net for the `httpd` applet.
+#      TO-CONFIRM every package name and the boot-time CDN dependency.
+#   5. BUSYBOX HTTPD: on Alpine the `httpd` applet is not in the base
+#      busybox, hence `busybox-extras`. TO-CONFIRM the applet name and
+#      that it lands on PATH; if `httpd` is not found, try
+#      `busybox-extras httpd -f -p 80 -h /www`. TO-CONFIRM separately
+#      that this build supports CGI and sets REMOTE_ADDR, which is what
+#      net's /cgi-bin/whoami reports and what objective 2 grades. A
+#      conntrack-based fallback for objective 2 is written out in the
+#      comments in tasks.yaml.
+#   6. TWO INSIDE SEGMENTS, AND WHY. Containerlab links are
+#      point-to-point veth pairs, so putting h1 and www on ONE shared
+#      inside segment would need either a fifth node acting as a switch
+#      or a bridge built inside gw. Either one adds a layer 2 failure
+#      mode to a lab whose subject is layer 3 translation, so instead
+#      h1 and www each get their own inside subnet and gw holds both
+#      gateway addresses. Nothing about the NAT lesson changes: BOTH
+#      private subnets are translated to the one public address, which
+#      if anything makes the many-to-one point harder to miss.
+#   7. MANAGEMENT DEFAULT ROUTE: containerlab attaches eth0 to its own
+#      management network with a default route out of it. Every boot.sh
+#      deletes it. It matters more here than almost anywhere: with that
+#      route in place h1 can reach things without gw translating
+#      anything, and the lab would quietly grade a network that is not
+#      the network being taught.
+#   8. FORWARDING AND rp_filter: gw sets net.ipv4.ip_forward=1, which
+#      needs a writable /proc/sys. Watch net.ipv4.conf.*.rp_filter if
+#      return traffic disappears; nothing here is deliberately
+#      asymmetric, but the setting is host dependent.
+#   9. INTERFACE NAMING: gw's veths are assumed to appear as eth1, eth2,
+#      eth3 in the order the links are declared below, and h1, www and
+#      net each get eth1. If they come up in another order, the
+#      addressing in configs/ moves with them.
+#  10. PORT NUMBERS: the port forward deliberately maps outside port
+#      8080 to inside port 80, so the translation is visible in the URL
+#      rather than hidden behind a matching pair.
+#
+# Every node's `cmd` guards its own bind mount: Docker silently creates
+# the host side of a bind as an empty DIRECTORY when it cannot see the
+# source path, so without this a node boots on defaults, silently.
+# ===================================================================
+
+name: netplus-configure-nat-and-pat
+
+topology:
+  nodes:
+    # gw = the NAT gateway, and the only node with work left to do.
+    # eth1 192.168.10.1/24  inside, faces h1
+    # eth2 192.168.20.1/24  inside, faces www
+    # eth3 203.0.113.1/24   outside, faces net. This is THE public address.
+    # Boots with its tools, forwarding on, all three interfaces addressed,
+    # and an empty ruleset. The nftables ruleset is the learner's job.
+    gw:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/gw/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - on macOS this happens when the lab directory sits outside the
+        paths your Docker VM shares (usually only your home directory).
+        Move the lab under your home directory and redeploy.';
+        exit 1; fi; exec sh /boot.sh"
+
+    # h1 = the inside client, 192.168.10.11/24, default route via gw.
+    # Fully configured: the client is not the exercise.
+    h1:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/h1/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+    # www = the inside web server, 192.168.20.20/24, busybox httpd on 80.
+    # The target of the port forward in the last step.
+    www:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/www/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+    # net = "the internet", 203.0.113.10/24. It has NO default route and
+    # NO route into 192.168.0.0/16, which is the entire point: nothing
+    # private is routable out here, so anything that works works because
+    # it was translated. It serves a page and a /cgi-bin/whoami that
+    # echoes back the address it saw the request come from.
+    net:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/net/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+  links:
+    # INSIDE   gw eth1 192.168.10.1/24 <----> h1  eth1 192.168.10.11/24
+    - endpoints: ["gw:eth1", "h1:eth1"]
+    # INSIDE   gw eth2 192.168.20.1/24 <----> www eth1 192.168.20.20/24
+    - endpoints: ["gw:eth2", "www:eth1"]
+    # OUTSIDE  gw eth3 203.0.113.1/24  <----> net eth1 203.0.113.10/24
+    - endpoints: ["gw:eth3", "net:eth1"]

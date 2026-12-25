@@ -4,7 +4,9 @@
   "private": true,
   "description": "NetworkNinjas Tier-1 web app — renders the content library and tracks learner progress.",
   "scripts": {
+    "predev": "node scripts/generate-content-index.mjs",
     "dev": "next dev",
+    "prebuild": "node scripts/generate-content-index.mjs",
     "build": "next build",
     "start": "next start",
     "lint": "next lint"

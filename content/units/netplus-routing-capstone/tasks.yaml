@@ -1,0 +1,213 @@
+# Objectives + verification for netplus-routing-capstone (CHALLENGE mode).
+#
+# Blank slate: configs/r1, configs/r2 and configs/r3 carry addressing and
+# nothing else, so every route and every translation rule behind the
+# assertions below is something the learner designed from the spec in
+# content.mdx. The grader is identical in shape to the guided labs'; only the
+# starting state differs.
+#
+# The reference answer (see solution/):
+#   r1  default via 10.0.12.2
+#   r3  default via 10.0.23.2
+#   r2  192.168.10.0/24 via 10.0.12.1
+#       192.168.30.0/24 via 10.0.23.3
+#       nat postrouting: ip saddr 192.168.0.0/16 oifname eth4 masquerade
+#       nat prerouting:  iifname eth4 tcp dport 8080 dnat to 192.168.10.11:80
+#
+# Objectives grade BEHAVIOUR, not rule text. Nothing below reads
+# `nft -j list ruleset`, because a learner who reaches the end state with a
+# different but correct rule shape should pass, and because the nested nft
+# JSON rewards memorising rule syntax rather than understanding translation.
+#
+# Each check is read-only in the sense that matters: it observes state and
+# changes no configuration. Several of them send packets, which is
+# unavoidable for a reachability matrix.
+#
+# Hints are collapsed in challenge mode, so they are written as a last resort
+# rather than as guidance.
+#
+# ============================ TO-CONFIRM ============================
+# NOTHING HERE HAS BEEN RUN. Every assertion is derived from documented tool
+# behaviour and JSON schemas, not from a live deploy. Confirm:
+#
+#   - jq is present on every node running a check (installed in each boot.sh).
+#   - busybox `ping` accepts -c and -W on alpine:3.22, and that a failed ping
+#     exits non-zero rather than hanging past -W.
+#   - `ip -j route show default` shape: [{dst:"default", gateway, dev, ...}],
+#     and that `dev` is present on every entry (objective 8 selects on it).
+#   - NFTABLES INSIDE A CONTAINER works at all: objectives 5, 6 and 7 are all
+#     downstream of `nft` being able to load an ip nat table. If `nft` fails
+#     with "Operation not supported", this lab needs extra privilege or host
+#     kernel modules, and that is a lab bug, not a learner error.
+#   - CONNTRACK reverses the DNAT on the reply path, which objective 6 needs.
+#   - OBJECTIVE 5 MECHANISM is the least certain thing in this file. It asks
+#     net's CGI script what source address it sees, which depends on busybox
+#     httpd being compiled with CGI support and on REMOTE_ADDR being set.
+#     DOCUMENTED FALLBACKS, in order of preference, if CGI is unavailable:
+#       (a) On r2, after traffic has flowed, read the translation table:
+#           `conntrack -L -p icmp` and look for an entry whose ORIGINAL tuple
+#           is src=192.168.30.11 and whose REPLY tuple is dst=203.0.113.1.
+#           The reply destination IS the translated address. Wrap with
+#           `grep -c` and `jq -R` and assert greater_than 0. Needs
+#           conntrack-tools and a live entry, so it is timing sensitive:
+#           ICMP conntrack entries expire in about 30 seconds.
+#       (b) On net, `tcpdump -n -i eth1 -c 1 icmp` while a site pings. This
+#           teaches well and grades badly (it blocks and needs concurrent
+#           traffic), so use it in prose and display_command only.
+#       (c) Weakest, but zero new dependencies: objective 4 already implies
+#           translation, because net has no route into private space and
+#           could not answer an untranslated packet at all. Demoting
+#           objective 5 to that argument loses the direct evidence.
+#   - OBJECTIVE 7 is honest about what it proves: net has no route into
+#     private space, so the ping fails in net's own routing table before a
+#     packet is ever built. That is the correct outside-in posture and it is
+#     what the spec asks for, but it is not a test of a firewall rule on r2.
+#     The stronger claim, that r2 forwards nothing inbound except the one
+#     port, is structural: only the DNAT rule creates an inbound path.
+#
+# A clean static review of this file is PARTIAL, never PASS.
+# ===================================================================
+
+objectives:
+  - id: site-a-reaches-site-b
+    description: "h1 (Site A) reaches h2 (Site B) at 192.168.20.11."
+    display_command: "docker exec -it clab-netplus-routing-capstone-h1 ping -c 3 192.168.20.11"
+    check:
+      node: h1
+      command: >-
+        sh -c 'ping -c 3 -W 2 192.168.20.11 >/dev/null 2>&1 && echo reachable || echo unreachable' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "reachable"   # TO-CONFIRM on a real deploy.
+    hint: >
+      This is the shortest path in the lab and the one to fix first: one WAN
+      link, two routers, two LANs. Each router already has a connected route
+      for its own LAN and for the link between them. Neither has anything
+      that describes the other side's LAN.
+
+  - id: site-b-reaches-site-c
+    description: "h2 (Site B) reaches h3 (Site C) at 192.168.30.11."
+    display_command: "docker exec -it clab-netplus-routing-capstone-h2 ping -c 3 192.168.30.11"
+    check:
+      node: h2
+      command: >-
+        sh -c 'ping -c 3 -W 2 192.168.30.11 >/dev/null 2>&1 && echo reachable || echo unreachable' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "reachable"   # TO-CONFIRM on a real deploy.
+    hint: >
+      The mirror image of the first objective, on the other WAN link. If this
+      one works and the first does not, or the other way round, the fault is
+      on one specific router rather than in your understanding of the design.
+
+  - id: site-a-reaches-site-c
+    description: "h1 (Site A) reaches h3 (Site C) at 192.168.30.11, across two WAN links and three routers."
+    display_command: "docker exec -it clab-netplus-routing-capstone-h1 ping -c 3 192.168.30.11"
+    check:
+      node: h1
+      command: >-
+        sh -c 'ping -c 3 -W 2 192.168.30.11 >/dev/null 2>&1 && echo reachable || echo unreachable' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "reachable"   # TO-CONFIRM on a real deploy.
+    hint: >
+      The transitive one. A packet from Site A to Site C is handled by three
+      routers, and every one of them has to agree about where that prefix
+      lives, in both directions. Two routers being right is the usual state
+      of a network that half works.
+
+  - id: sites-reach-the-internet
+    description: "h3 (Site C) reaches net (203.0.113.10) on the outside."
+    display_command: "docker exec -it clab-netplus-routing-capstone-h3 ping -c 3 203.0.113.10"
+    check:
+      node: h3
+      command: >-
+        sh -c 'ping -c 3 -W 2 203.0.113.10 >/dev/null 2>&1 && echo reachable || echo unreachable' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "reachable"   # TO-CONFIRM on a real deploy.
+    hint: >
+      Site C is the far spoke, so this needs the routing to be right AND the
+      translation to be right. net holds exactly one route, for its own
+      connected 203.0.113.0/24, and nothing that describes private space, so
+      a packet that arrives still wearing a 192.168 source address is a
+      packet whose reply has nowhere to go.
+
+  - id: outside-sees-one-address
+    description: "Traffic from a site arrives at net sourced from 203.0.113.1, the edge router's outside address, not from the private address that sent it."
+    display_command: "docker exec -it clab-netplus-routing-capstone-h3 curl -s http://203.0.113.10/cgi-bin/whoami"
+    check:
+      node: h3
+      # net's CGI script echoes the source address it sees, one line. The
+      # ${S:-no-response} guard guarantees exactly one line of output even
+      # when curl fails outright, so jq -R always has something to wrap.
+      # MECHANISM IS TO-CONFIRM: see the fallbacks in the header block.
+      command: >-
+        sh -c 'S=$(curl -s --max-time 5 http://203.0.113.10/cgi-bin/whoami | head -n 1); echo "${S:-no-response}"' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "203.0.113.1"   # TO-CONFIRM on a real deploy.
+    hint: >
+      Many inside addresses, one outside address. The rule that does this
+      belongs on exactly one interface: the one facing the outside. Put it
+      anywhere broader and the sites start translating each other, which
+      breaks the first three objectives while this one still passes.
+
+  - id: port-forward-reaches-site-a
+    description: "From net, http://203.0.113.1:8080/ returns h1's page, so exactly one port is open inbound."
+    display_command: "docker exec -it clab-netplus-routing-capstone-net curl -v http://203.0.113.1:8080/"
+    check:
+      node: net
+      command: >-
+        sh -c 'B=$(curl -s --max-time 5 http://203.0.113.1:8080/ | grep -o "You reached h1" | head -n 1); echo "${B:-no-response}"' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "You reached h1"   # TO-CONFIRM on a real deploy.
+    hint: >
+      Two halves, and they fail differently. Rewriting the destination gets
+      the request to h1. Getting the reply back out is a routing question on
+      a router that is not the edge, and a request that arrives but never
+      answers looks exactly like a request that never arrived.
+
+  - id: outside-cannot-reach-inside
+    description: "NEGATIVE: from net, the Site B host 192.168.20.11 stays unreachable."
+    display_command: "docker exec -it clab-netplus-routing-capstone-net ping -c 2 -W 2 192.168.20.11"
+    check:
+      node: net
+      command: >-
+        sh -c 'ping -c 2 -W 2 192.168.20.11 >/dev/null 2>&1 && echo reachable || echo unreachable' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "unreachable"   # TO-CONFIRM on a real deploy.
+    hint: >
+      Inside-out and outside-in are not the same permission. If this one
+      answers, something gave the outside a way in that the spec did not ask
+      for: a route into private space on net, or a translation rule wide
+      enough to cover more than the single forwarded port.
+
+  - id: mgmt-path-not-used
+    description: "NEGATIVE: r2, the hub and internet edge, keeps no default route out of containerlab's management interface eth0."
+    display_command: "docker exec -it clab-netplus-routing-capstone-r2 ip route show default"
+    check:
+      node: r2
+      # `ip -j route show default` returns [] when there is no default route
+      # at all, which is a legitimate answer here and passes.
+      command: >-
+        ip -j route show default | jq -c '{value: (if ([.[] | select(.dev == "eth0")] | length) == 0 then "mgmt-default-absent" else "mgmt-default-present" end)}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "mgmt-default-absent"   # TO-CONFIRM against real `ip -j route` output.
+    hint: >
+      Containerlab's management network is not part of your design and must
+      not be carrying your traffic. A default route out eth0 on a router is a
+      second, invisible internet edge, and it will make some of the objectives
+      above pass for reasons that have nothing to do with what you built. The
+      same applies to r1 and r3; only r2 is graded.

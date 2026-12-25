@@ -1,0 +1,21 @@
+id: netplus-broken-name-resolution
+type: lab
+title: "Broken Name Resolution"
+summary: "Three tickets, one morning: the internet is down, a laptop cannot get on the network at all, and the monitoring system is logging addresses instead of names. None of them are the same fault."
+path: network-plus-labs
+module: network-services
+difficulty: intermediate
+estimated_minutes: 35
+prerequisites: [netplus-configure-dhcp-and-dns, lab-environment-setup]
+tags: [network-plus, lab, broken, dns, dhcp, troubleshooting]
+mode: broken
+
+# Ignored in Tier 1; consumed by the Tier 2 runner for scheduling/sizing.
+runtime:
+  nodes: 5
+  est_ram_mb: 640
+  images: [alpine]
+  est_boot_seconds: 35
+
+status: published
+version: 1

@@ -8,9 +8,39 @@
  */
 
 export type UnitType = "lesson" | "lab";
-export type LabMode = "guided" | "challenge";
+export type LabMode = "guided" | "challenge" | "broken";
 export type Difficulty = "beginner" | "intermediate" | "advanced";
-export type PublishStatus = "published" | "planned" | "draft";
+/**
+ * A unit's publish status. The progression is:
+ *
+ *   draft     -> being written, not listed anywhere.
+ *   planned   -> announced but unbuilt; rendered as "coming soon".
+ *   published -> written and live, but nobody has run it end to end on real
+ *                infrastructure.
+ *   verified  -> a human personally ran it (for a lab, a real
+ *                `containerlab deploy` on Linux where every tasks.yaml
+ *                assertion was observed against real output) and it passed.
+ *
+ * `verified` is strictly stronger than `published`: anything verified is also
+ * live. Gate on isLive() below, never on an exact comparison to "published".
+ */
+export type PublishStatus = "draft" | "planned" | "published" | "verified";
+
+/**
+ * The single gate for "is this unit listed, linked and indexed?".
+ *
+ * Every call site that decides whether a unit appears on a path page, counts
+ * toward a path's stats, or enters the sitemap MUST use this rather than
+ * comparing to "published" directly. Adding a fifth status that is also live is
+ * then one edit here instead of a hunt across the app.
+ *
+ * Lives in this (dependency-free) module on purpose: `paths.ts` imports
+ * `node:fs`, and the badge components in components/ui.tsx are pulled into
+ * client bundles, so the helper has to be importable from both.
+ */
+export function isLive(status: PublishStatus | string | undefined): boolean {
+  return status === "published" || status === "verified";
+}
 
 /** runtime block — ignored in Tier 1, consumed by the Tier 2 runner. */
 export interface UnitRuntime {
@@ -76,7 +106,11 @@ export interface Unit {
 /** A unit as it appears inside a path manifest (id + per-path status). */
 export interface PathUnitRef {
   id: string;
-  /** Status from the manifest (published | planned). Drives lock state. */
+  /**
+   * Status from the manifest, which is authoritative for what gets listed and
+   * indexed. Drives lock state via isLive(): published and verified are live,
+   * draft and planned are locked.
+   */
   status: PublishStatus;
   /** Resolved metadata if the unit is built; null for not-yet-authored ids. */
   meta: UnitMeta | null;
@@ -97,7 +131,7 @@ export interface LearningPath {
   modules: PathModule[];
 }
 
-/** Flattened, ordered list of published units across a path — drives prev/next. */
+/** Flattened, ordered list of live units across a path, driving prev/next. */
 export interface PathFlatUnit {
   id: string;
   moduleId: string;

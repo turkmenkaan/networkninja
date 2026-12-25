@@ -1,0 +1,190 @@
+# Objectives + verification for netplus-broken-firewall-policy (BROKEN mode).
+#
+# These objectives describe the FIXED END STATE, taken straight from the policy
+# that content.mdx publishes. None of them names a fault, points at a file, or
+# says which rule is wrong, so any correct fix passes and reading this file
+# gives nothing away. Hints nudge toward a METHOD only, and in a broken lab
+# they stay collapsed in the UI.
+#
+# The policy being graded:
+#   web   192.168.10.11  web tier,  httpd on 80
+#   app   192.168.20.11  app tier,  httpd on 8080
+#   db    192.168.30.11  data tier, listener on 5432
+#   files 192.168.40.11  data tier, httpd on 80
+#   guest 192.168.50.11  guest wifi, no listeners
+#
+#   web may reach app on 8080.          app may reach db on 5432.
+#   app may reach files on 80.          Every segment may reach web on 80.
+#   web may NOT reach db.               guest may NOT reach the data tier.
+#   Return traffic for an allowed flow is allowed. Everything else is denied.
+#
+# GRADE BEHAVIOUR, NOT RULE TEXT. Not one check reads `nft list ruleset`. Every
+# objective is a probe in one direction of the policy matrix, so any ruleset
+# that produces the right behaviour passes, and a ruleset that reads beautifully
+# and does not work fails. This matters more here than in a guided lab: the
+# headline fault is a correctly written rule that never gets reached, and a
+# check that grepped for that rule's text would call the broken lab fixed.
+#
+# THREE objectives are NEGATIVE (3, 4 and 5), because the laziest way to make
+# every positive probe succeed is to widen the rules until everything reaches
+# everything. Objectives 3 and 5 PASS at deploy time, before anything has been
+# fixed, and must STILL pass at the end. They are the guardrail on the repair.
+#
+# Each check is read-only in the sense that matters: it observes state and
+# changes no configuration. They all send traffic, which is unavoidable when
+# the thing being graded is reachability.
+#
+# ============================ TO-CONFIRM ============================
+# NOTHING HERE HAS BEEN RUN. Every assertion is derived from documented tool
+# behaviour, not from a live deploy. Confirm:
+#   - THE NFTABLES FILTER TABLE WORKS AT ALL IN THIS CONTAINER, including a
+#     forward chain with `policy drop` and the `ct state` match. Everything
+#     below depends on it. See items 1 and 2 of the TO-CONFIRM block in
+#     topology.clab.yml.
+#   - THE GRADING PROBE IS `curl`, installed on every node. Five objectives
+#     ask whether a TCP port is reachable, and every probe target here is a
+#     busybox httpd listener, so an HTTP request answers that directly: a
+#     reachable port answers 200, and a dropped probe times out leaving an
+#     empty status, which the wrapper reports as "blocked". If the probe form
+#     changes, it changes in all five checks below at once.
+#     `nc` is deliberately not used: busybox offers `-z` only when built with
+#     the nc 1.10 compatibility option and Alpine's build is unconfirmed.
+#     `nmap` is deliberately not used: zero precedent in this repo and an
+#     unverified package name on alpine:3.22.
+#   - THE TIMEOUTS ARE LOAD-BEARING, not decoration. A DROP verdict (rather
+#     than a reject) gives the client nothing to react to, so an unguarded
+#     probe hangs until some default expires and the lab looks frozen rather
+#     than filtered. Every check carries `-w 2` or `-m 5`. Confirm a blocked
+#     probe really returns in about two seconds.
+#   - that a blocked probe really returns at about the `-m` window rather than
+#     hanging past it. The wrappers substitute the literal strings "open" and
+#     "blocked" so jq always receives exactly one line and a failure reads as
+#     a wrong value rather than as a broken check.
+#   - `curl -s -m 5` failing produces an empty body, so the `; echo` in
+#     objective 6 is what keeps `jq -R` fed with exactly one line.
+#   - busybox httpd binding port 5432 and port 8080 (objectives 1, 2, 3, 5).
+#   - jq present on every node running a check (installed in each boot.sh).
+# Verification must prove BOTH halves of a broken lab: that it boots with the
+# three symptoms content.mdx describes, and that applying solution/ makes every
+# objective here pass. It must ALSO fix the three faults one at a time from a
+# clean deploy and confirm each fix alone moves exactly the objectives that the
+# discoverability table in solution/solution.mdx says it moves, and no others.
+# A clean static review is PARTIAL, never PASS.
+# ===================================================================
+
+objectives:
+  - id: web-reaches-app
+    description: "From web, the application server answers on 192.168.20.11:8080. The web tier is allowed to call the app tier."
+    display_command: "docker exec -it clab-netplus-broken-firewall-policy-web curl -sS -m 5 http://192.168.20.11:8080/"
+    check:
+      node: web
+      command: >-
+        sh -c 'c=$(curl -s -o /dev/null -m 5 -w "%{http_code}" http://192.168.20.11:8080/ 2>/dev/null); [ "$c" = "200" ] && echo open || echo blocked' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "open"   # TO-CONFIRM on a real deploy.
+    hint: >
+      A rule can be in the right place, in the right order, with the right
+      addresses, and still never match anything. Before you reorder anything,
+      put the ports side by side: what the rule permits, and what the server is
+      actually listening on. `ss -ltn` on the destination answers the second
+      half, and it is the half nobody checks.
+
+  - id: app-reaches-db
+    description: "From app, the database answers on 192.168.30.11:5432. The app tier is the one tier allowed to talk to the database."
+    display_command: "docker exec -it clab-netplus-broken-firewall-policy-app curl -sS -m 5 http://192.168.30.11:5432/"
+    check:
+      node: app
+      command: >-
+        sh -c 'c=$(curl -s -o /dev/null -m 5 -w "%{http_code}" http://192.168.30.11:5432/ 2>/dev/null); [ "$c" = "200" ] && echo open || echo blocked' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "open"   # TO-CONFIRM on a real deploy.
+    hint: >
+      Read the whole chain from the top before you judge any single rule, and
+      read it in the order the kernel does. `nft list ruleset -a` prints the
+      rules in evaluation order with their handles, which is the view you need
+      and not the view you get from remembering what you think is in the file.
+      Ask of each rule above the one you care about: could this one have
+      already decided the fate of my packet?
+
+  - id: web-cannot-reach-db
+    description: "NEGATIVE: from web, the database at 192.168.30.11:5432 is unreachable. Only the app tier talks to the data tier, which is the whole point of splitting the application into three."
+    display_command: "docker exec -it clab-netplus-broken-firewall-policy-web curl -sS -m 5 http://192.168.30.11:5432/"
+    check:
+      node: web
+      command: >-
+        sh -c 'c=$(curl -s -o /dev/null -m 5 -w "%{http_code}" http://192.168.30.11:5432/ 2>/dev/null); [ "$c" = "200" ] && echo open || echo blocked' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "blocked"   # TO-CONFIRM on a real deploy.
+    hint: >
+      This one is green before you touch anything, and your job is to keep it
+      that way. It exists because there is a way to make every other objective
+      pass in about ten seconds: widen the rules until everything reaches
+      everything. That closes the tickets and turns a three-tier design into
+      one flat network, which is a worse outage than the one you were sent to
+      fix, arriving later and with an auditor attached.
+
+  - id: guest-cannot-reach-files
+    description: "NEGATIVE: from guest, the internal file server at 192.168.40.11:80 is unreachable. An untrusted device never reaches the data tier."
+    display_command: "docker exec -it clab-netplus-broken-firewall-policy-guest curl -sS -m 5 http://192.168.40.11:80/"
+    check:
+      node: guest
+      command: >-
+        sh -c 'c=$(curl -s -o /dev/null -m 5 -w "%{http_code}" http://192.168.40.11:80/ 2>/dev/null); [ "$c" = "200" ] && echo open || echo blocked' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "blocked"   # TO-CONFIRM on a real deploy.
+    hint: >
+      Nothing in the ruleset says the guest network may do this, and it happens
+      anyway. That combination only has one explanation: something more general
+      is matching first and saying yes on its behalf. Find the rule that is
+      answering for a question it was never asked, and remember that a policy
+      made of accepts alone has no way to express an exception. The place a
+      deny goes is as much a part of it as what it denies.
+
+  - id: guest-cannot-reach-db
+    description: "NEGATIVE: from guest, the database at 192.168.30.11:5432 is unreachable. The rest of the data tier stays closed to the guest network too."
+    display_command: "docker exec -it clab-netplus-broken-firewall-policy-guest curl -sS -m 5 http://192.168.30.11:5432/"
+    check:
+      node: guest
+      command: >-
+        sh -c 'c=$(curl -s -o /dev/null -m 5 -w "%{http_code}" http://192.168.30.11:5432/ 2>/dev/null); [ "$c" = "200" ] && echo open || echo blocked' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "blocked"   # TO-CONFIRM on a real deploy.
+    hint: >
+      Green at deploy time, and it stays green only if your repair is a policy
+      rather than a patch. The guest network reaching one box in the data tier
+      is a symptom; the guest network being able to reach the data tier at all
+      is the finding. Write the fix against the second one and this objective
+      never moves. Write it against the first one and you have fixed a hostname.
+
+  - id: stateful-return-still-works
+    description: "From app, an HTTP request to the document store at 192.168.40.11 returns its page. A permitted flow completes in both directions, request and response."
+    display_command: "docker exec -it clab-netplus-broken-firewall-policy-app curl -s -m 5 http://192.168.40.11/"
+    check:
+      node: app
+      # Graded on the BODY, not on a connect, so only a request that reached
+      # files AND a response that got back can satisfy it. `; echo` guarantees
+      # exactly one line for `jq -R` even when curl fails and prints nothing.
+      command: >-
+        sh -c 'curl -s -m 5 http://192.168.40.11/ 2>/dev/null | tr -d "\r\n"; echo' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        contains: "the document store"   # TO-CONFIRM on a real deploy.
+    hint: >
+      With a dropping policy, every reply in this lab gets home for exactly one
+      reason, and it is a single rule at the top of the chain that mentions no
+      addresses and no ports. Reordering a chain is the operation most likely
+      to lose it. This objective grades a second permitted direction that no
+      other objective covers, and it grades a returned payload rather than a
+      handshake, so it notices a repair that left the policy correct on paper
+      and broke the only rule holding the return path open.

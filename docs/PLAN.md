@@ -35,6 +35,8 @@ Standardize on **free, redistributable** network OS images: **FRR**, **Nokia SR 
 - **Per-lab deliverable:** lesson page, topology diagram, downloadable `.clab.yml`, copy-paste verification commands.
 
 ### Tier 2 (design now, build later)
+> **Full design:** [`docs/architecture/tier2-cloud-labs.md`](architecture/tier2-cloud-labs.md) — components, `SandboxProvider` seam, session lifecycle, data model, grader reuse, and the cost model.
+
 - **Isolation boundary is the key early decision.** Default: **VM-per-session** (Firecracker microVMs or cloud VM per user) — strong isolation for privileged container workloads from untrusted users.
 - **Orchestration:** control plane that, on "Start lab," boots a sandbox, runs `containerlab deploy`, exposes a **web terminal (ttyd/Wetty over WebSocket)** + topology view to the browser.
 - **Session lifecycle is the whole economic game:** idle timeouts, max duration, hard RAM caps, one-active-lab-per-user.
@@ -70,7 +72,7 @@ Module: eBGP Fundamentals
   ├─ lab:     advertising-routes [guided]
   └─ lab:     ebgp-capstone   [challenge]   ← blank slate, "prove you got it"
 ```
-Soft rule: **every module needs at least one `challenge` lab to close it.**
+Soft rule: **every module needs at least one `challenge` lab to close it** (or a `broken` break-fix lab, where troubleshooting is the point).
 
 ### Unit directory schema
 
@@ -102,20 +104,33 @@ difficulty: beginner       # beginner | intermediate | advanced
 estimated_minutes: 30
 prerequisites: [bgp-what-is-an-as, bgp-tcp-179]   # other unit ids → dependency graph
 tags: [bgp, ebgp, frr]
-mode: guided               # guided | challenge   (labs only)
+mode: guided               # guided | challenge | broken   (labs only)
 runtime:                   # ignored in Tier 1, consumed in Tier 2
   nodes: 2
   est_ram_mb: 768
   images: [frrouting/frr]
   est_boot_seconds: 20
-status: published          # draft | published
+status: published          # draft | planned | published | verified
 version: 1
 ```
 `prerequisites` across all units forms a **dependency graph** that drives ordering, unlocks, and "what's next" — derived, not hand-maintained.
 
+### Publish status
+A unit's `status` progresses `draft` -> `planned` -> `published` -> `verified`:
+
+- **`draft`**: being written. Not listed anywhere.
+- **`planned`**: announced but unbuilt. The site renders it as "coming soon".
+- **`published`**: written and live, but **nobody has run it end to end on real infrastructure**.
+- **`verified`**: a human personally ran it and it passed. For a lab that means a real `containerlab deploy` on Linux where **every** `tasks.yaml` assertion was observed against real output. A clean static or schema review is **PARTIAL** and does **not** earn `verified` (see the honesty rule in `.claude/skills/network-ninja-module-creator/SKILL.md` §6).
+
+`published` and `verified` are **both live**: a verified unit is listed, linked and indexed exactly like a published one, plus a small "verified" badge. Status is carried in **both** the path manifest (`content/paths/*.yaml`, per unit) and the unit's own `meta.yaml`; the **manifest is authoritative** for what is listed and indexed, so flip both together. Only the owner flips a unit to `verified`, after the run that justifies it is recorded in `docs/verification/`.
+
+In code, gate on `isLive(status)` from `web/src/lib/content/types.ts` rather than comparing to `"published"`, so adding another live status stays a one-line change.
+
 ### Lab modes
 - **`guided`** — nodes boot partially configured (base connectivity present, protocol config to complete), stepwise tasks, hints inline.
 - **`challenge`** — blank slate: nodes boot with only base addressing. Same `tasks.yaml`, pure objectives, hints collapsed/hidden. The capstone.
+- **`broken`** (break-fix): nodes boot deliberately misconfigured. The learner gets symptoms instead of steps, then diagnoses and fixes the fault. `tasks.yaml` asserts the *fixed* end state, so the grader is identical. Built for troubleshooting practice; authoring rules live in `.claude/skills/network-ninja-module-creator/SKILL.md` §3.
 - Challenge mode is the **same schema with emptier `configs/`** — the grader is identical.
 
 ### Verification model (most important part)
@@ -161,7 +176,7 @@ Lessons hold concepts; labs reference them via `prerequisites` and deep-link bac
 - **Diagrams:** reusable MDX components (`<ASTopology>`, `<MessageTimeline>`, …) in
   `web/src/components/diagrams/`. No ASCII or hand-rolled inline SVG in content.
 - **Unit types:** lessons + labs only. No quiz type (plenty exist online).
-- **Lab modes:** guided throughout + one blank-slate `challenge` capstone per module.
+- **Lab modes:** guided throughout + one blank-slate `challenge` (or `broken` break-fix) capstone per module. `broken` was added for troubleshooting practice instead of a quiz type.
 - **Images:** FRR + Nokia SR Linux.
 
 ---

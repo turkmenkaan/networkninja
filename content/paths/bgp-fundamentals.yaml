@@ -1,7 +1,14 @@
 # Path manifest - machine-readable source of truth for the BGP Fundamentals path.
 # Human-readable outline lives in docs/curriculum/bgp-fundamentals.md.
 # Units are referenced by id; their content lives in content/units/<id>/.
-# `status` lets the app render unbuilt units as "coming soon".
+# Per-unit `status`: draft | planned | published | verified.
+#   draft / planned -> not live; the app renders the unit as "coming soon".
+#   published       -> written and live, but not yet run end to end on real gear.
+#   verified        -> a human ran it (for a lab, a real containerlab deploy on
+#                      Linux where every tasks.yaml assertion was observed
+#                      against real output) and it passed.
+# published and verified are BOTH live. This manifest is authoritative for what
+# the site lists and indexes; keep each unit's meta.yaml status in sync with it.
 
 id: bgp-fundamentals
 title: "BGP Fundamentals"

@@ -1,0 +1,12 @@
+id: netplus-monitoring-and-logging
+type: lesson
+title: "Monitoring and Logging"
+summary: "Six ways to watch a network, and the question each one is actually good at answering."
+path: network-plus-labs
+module: operations
+difficulty: beginner
+estimated_minutes: 17
+prerequisites: [netplus-ports-protocols-and-traffic-types]
+tags: [network-plus, monitoring, snmp, syslog, flow, siem]
+status: published
+version: 1
