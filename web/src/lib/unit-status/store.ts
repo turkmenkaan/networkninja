@@ -11,9 +11,16 @@
  * `unit_status` select with a raw supabase-js client, because it runs as a
  * plain Node script before the TypeScript build exists. Keep the two shapes in
  * step; the script's copy is the one the build depends on.
+ *
+ * LOCAL MOCK. Under `npm run dev` with ADMIN_LOCAL_MOCK=1, every function here
+ * reads and writes a gitignored JSON file instead (./local-mock.ts), so the
+ * panel can be exercised before migration 0006 is applied anywhere. The
+ * validation above the storage calls is shared, so the mock refuses exactly
+ * what the database path refuses.
  */
 import { getServiceClient } from "@/lib/supabase/server";
 import type { PublishStatus } from "@/lib/content/types";
+import { localMockEnabled, readMockDb, writeMockDb } from "./local-mock";
 
 const MAX_NOTE = 4000;
 
@@ -69,6 +76,14 @@ export interface UnitStatusEvent {
 export async function listStatusOverrides(): Promise<
   Record<string, PublishStatus>
 > {
+  if (localMockEnabled()) {
+    const out: Record<string, PublishStatus> = {};
+    for (const [id, row] of Object.entries(readMockDb().unit_status)) {
+      if (isPublishStatus(row.status)) out[id] = row.status;
+    }
+    return out;
+  }
+
   const supabase = getServiceClient();
   const { data, error } = await supabase
     .from("unit_status")
@@ -138,6 +153,28 @@ export async function setUnitStatus(
     };
   }
 
+  if (localMockEnabled()) {
+    const db = readMockDb();
+    const now = new Date().toISOString();
+    db.unit_status[unitId] = {
+      status: input.status,
+      actor_handle: input.actorHandle ?? null,
+      updated_at: now,
+    };
+    db.unit_status_events.push({
+      id: db.unit_status_events.length + 1,
+      unit_id: unitId,
+      from_status: input.fromStatus ?? null,
+      to_status: input.status,
+      verdict,
+      note: note || null,
+      actor_handle: input.actorHandle ?? null,
+      created_at: now,
+    });
+    writeMockDb(db);
+    return { status: "ok" };
+  }
+
   const supabase = getServiceClient();
 
   const { error: upsertError } = await supabase.from("unit_status").upsert(
@@ -181,6 +218,23 @@ export async function listUnitEvents(
   unitId: string,
   limit = 20,
 ): Promise<UnitStatusEvent[]> {
+  if (localMockEnabled()) {
+    return readMockDb()
+      .unit_status_events.filter((e) => e.unit_id === unitId)
+      .reverse()
+      .slice(0, limit)
+      .map((r) => ({
+        id: r.id,
+        unitId: r.unit_id,
+        fromStatus: r.from_status,
+        toStatus: r.to_status,
+        verdict: isStatusVerdict(r.verdict) ? r.verdict : null,
+        note: r.note,
+        actorHandle: r.actor_handle,
+        createdAt: r.created_at,
+      }));
+  }
+
   const supabase = getServiceClient();
   const { data, error } = await supabase
     .from("unit_status_events")

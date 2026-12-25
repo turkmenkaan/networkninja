@@ -1,25 +1,35 @@
 /**
  * /admin - the triage list.
  *
- * Opens on work outstanding rather than on the whole curriculum: what still
- * needs verifying, and anything whose two status values disagree. Everything
- * else is collapsed.
+ * Opens on work outstanding rather than on the whole curriculum: changes saved
+ * but not yet deployed, what still needs verifying, and anything whose file
+ * statuses disagree. Everything else is collapsed.
  *
- * Dev-only and admin-only (lib/admin/guard.ts). Reading cookies makes this the
- * app's first deliberately dynamic page, which is fine because it never ships.
+ * Admin-only (lib/admin/guard.ts). Runs on the deployed site too, where status
+ * controls work (database writes) and MDX editing is off. Reads cookies and the
+ * status store per request, so it is dynamic.
  */
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { adminPanelEnabled, requireAdmin } from "@/lib/admin/guard";
+import {
+  adminContentWritesEnabled,
+  adminPanelEnabled,
+  requireAdmin,
+} from "@/lib/admin/guard";
 import {
   adminCounts,
-  listAdminUnits,
+  loadAdminState,
   type AdminBucket,
   type AdminUnitRow,
 } from "@/lib/admin/units";
+import { RebuildButton } from "@/components/admin/RebuildButton";
+import { StatusControls } from "@/components/admin/StatusControls";
+import { LiveState, StatusStoreBanner } from "@/components/admin/StatusState";
 import { ArrowIcon, DifficultyBadge, TypeBadge } from "@/components/ui";
 import { CommandPalette } from "@/components/admin/CommandPalette";
+
+export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
   title: "Admin",
@@ -36,6 +46,13 @@ interface SectionSpec {
 /** Fixed order: the work queue first, then the alarm, then finished, then future. */
 const SECTIONS: SectionSpec[] = [
   {
+    bucket: "pending",
+    label: "Awaiting deploy",
+    blurb:
+      "Status saved in the database, but the running site was built before it. Live after the next deploy.",
+    open: true,
+  },
+  {
     bucket: "needs-verifying",
     label: "Needs verifying",
     blurb: "Published and live, but nobody has run it end to end yet.",
@@ -45,7 +62,7 @@ const SECTIONS: SectionSpec[] = [
     bucket: "mismatch",
     label: "Status mismatch",
     blurb:
-      "meta.yaml and the path manifest disagree. The manifest decides listing and indexing; meta.yaml drives the badge.",
+      "No database status, and meta.yaml and the path manifest disagree. The manifest decides listing and indexing; meta.yaml drives the badge. Publishing from here sets one status for both.",
     open: true,
   },
   {
@@ -57,7 +74,7 @@ const SECTIONS: SectionSpec[] = [
   {
     bucket: "verified",
     label: "Verified",
-    blurb: "Run end to end by a human, with a report on record.",
+    blurb: "Run end to end by a human, with the run on record.",
     open: false,
   },
   {
@@ -77,13 +94,15 @@ export default async function AdminPage({
   const admin = await requireAdmin();
   if (!admin) notFound();
 
-  const all = listAdminUnits();
+  const state = await loadAdminState();
+  const all = state.rows;
+  const contentWrites = adminContentWritesEnabled();
   const pathFilter = searchParams?.path ?? "";
   const q = (searchParams?.q ?? "").trim().toLowerCase();
 
   const rows = all.filter((r) => {
     if (pathFilter && !r.manifests.some((m) => m.pathId === pathFilter)) return false;
-    if (q && !r.id.includes(q) && !(r.meta?.title.toLowerCase().includes(q) ?? false)) {
+    if (q && !r.id.includes(q) && !r.title.toLowerCase().includes(q)) {
       return false;
     }
     return true;
@@ -105,24 +124,39 @@ export default async function AdminPage({
 
       <header className="animate-fade-up">
         <span className="font-mono text-xs uppercase tracking-[0.18em] text-blade-dim">
-          Admin · local only
+          Admin · {contentWrites ? "local" : "production: status only, editing is local"}
         </span>
         <div className="mt-3 flex flex-wrap items-baseline justify-between gap-4">
           <h1 className="font-display text-4xl font-extrabold tracking-tight text-paper sm:text-5xl">
             Curriculum
           </h1>
-          <CommandPalette
-            units={all.map((r) => ({
-              id: r.id,
-              title: r.meta?.title ?? r.id,
-              status: r.metaStatus ?? "unknown",
-            }))}
-          />
+          <div className="flex items-start gap-3">
+            <CommandPalette
+              units={all.map((r) => ({
+                id: r.id,
+                title: r.title,
+                status: r.targetStatus,
+              }))}
+            />
+            <RebuildButton
+              hookConfigured={state.deployHookConfigured}
+              pendingCount={counts.pending}
+            />
+          </div>
         </div>
+
+        <StatusStoreBanner state={state} />
 
         <div className="mt-5 flex flex-wrap gap-2 font-mono text-xs text-paper-faint">
           <span className="rounded-full border border-ink-line px-2.5 py-1">
             {counts.total} units
+          </span>
+          <span
+            className={`rounded-full border px-2.5 py-1 ${
+              counts.pending > 0 ? "border-ember/40 text-ember" : "border-ink-line"
+            }`}
+          >
+            {counts.pending} awaiting deploy
           </span>
           <span className="rounded-full border border-ink-line px-2.5 py-1">
             {counts.needsVerifying} need verifying
@@ -178,7 +212,9 @@ export default async function AdminPage({
         {SECTIONS.map((spec) => {
           const items = rows.filter((r) => r.bucket === spec.bucket);
           if (items.length === 0) return null;
-          return <Section key={spec.bucket} spec={spec} rows={items} />;
+          return (
+            <Section key={spec.bucket} spec={spec} rows={items} storeOk={state.store.ok} />
+          );
         })}
 
         {rows.length === 0 && (
@@ -220,7 +256,15 @@ function FilterChip({
   );
 }
 
-function Section({ spec, rows }: { spec: SectionSpec; rows: AdminUnitRow[] }) {
+function Section({
+  spec,
+  rows,
+  storeOk,
+}: {
+  spec: SectionSpec;
+  rows: AdminUnitRow[];
+  storeOk: boolean;
+}) {
   return (
     <section>
       <details open={spec.open}>
@@ -228,7 +272,11 @@ function Section({ spec, rows }: { spec: SectionSpec; rows: AdminUnitRow[] }) {
           <div className="mb-1 flex items-baseline gap-3">
             <h2
               className={`font-mono text-sm uppercase tracking-[0.14em] ${
-                spec.bucket === "mismatch" ? "text-sakura" : "text-blade-dim"
+                spec.bucket === "mismatch"
+                  ? "text-sakura"
+                  : spec.bucket === "pending"
+                    ? "text-ember"
+                    : "text-blade-dim"
               }`}
             >
               {spec.label}
@@ -239,7 +287,7 @@ function Section({ spec, rows }: { spec: SectionSpec; rows: AdminUnitRow[] }) {
         </summary>
         <ul className="space-y-2">
           {rows.map((row) => (
-            <UnitRow key={row.id} row={row} />
+            <UnitRow key={row.id} row={row} storeOk={storeOk} />
           ))}
         </ul>
       </details>
@@ -247,19 +295,21 @@ function Section({ spec, rows }: { spec: SectionSpec; rows: AdminUnitRow[] }) {
   );
 }
 
-function UnitRow({ row }: { row: AdminUnitRow }) {
-  const meta = row.meta;
+function UnitRow({ row, storeOk }: { row: AdminUnitRow; storeOk: boolean }) {
   return (
-    <li>
+    <li className="flex items-center gap-3 rounded-xl border border-ink-line bg-ink-raised/50 pr-4 transition-all hover:border-blade/40 hover:bg-ink-glow/60">
       <Link
         href={`/admin/units/${row.id}`}
-        className="group flex items-center gap-4 rounded-xl border border-ink-line bg-ink-raised/50 px-4 py-3.5 transition-all hover:border-blade/40 hover:bg-ink-glow/60"
+        className="group flex min-w-0 flex-1 items-center gap-4 py-3.5 pl-4"
       >
         <div className="min-w-0 flex-1">
           <span className="font-display text-base font-semibold text-paper transition-colors group-hover:text-blade">
-            {meta?.title ?? row.id}
+            {row.title}
           </span>
-          <div className="mt-0.5 font-mono text-xs text-paper-faint">{row.id}</div>
+          <div className="mt-0.5 flex flex-wrap items-center gap-2 font-mono text-xs text-paper-faint">
+            {row.id}
+            <LiveState row={row} />
+          </div>
           {row.mismatch && <MismatchNote row={row} />}
           {row.bucket === "orphan" && (
             <div className="mt-1.5 font-mono text-xs text-ember">
@@ -267,12 +317,19 @@ function UnitRow({ row }: { row: AdminUnitRow }) {
             </div>
           )}
         </div>
-        <div className="flex shrink-0 items-center gap-2">
-          {meta && <TypeBadge type={meta.type} mode={meta.mode} />}
-          {meta && <DifficultyBadge difficulty={meta.difficulty} />}
+        <div className="hidden shrink-0 items-center gap-2 sm:flex">
+          <TypeBadge type={row.type} mode={row.mode ?? undefined} />
+          <DifficultyBadge difficulty={row.difficulty} />
         </div>
         <ArrowIcon className="h-4 w-4 shrink-0 text-paper-faint transition-all group-hover:translate-x-0.5 group-hover:text-blade" />
       </Link>
+      <StatusControls
+        unitId={row.id}
+        unitTitle={row.title}
+        targetStatus={row.targetStatus}
+        storeOk={storeOk}
+        compact
+      />
     </li>
   );
 }
@@ -288,7 +345,7 @@ function MismatchNote({ row }: { row: AdminUnitRow }) {
         mismatch
       </span>
       <span className="text-paper-muted">
-        meta: {row.metaStatus ?? "none"} is not{" "}
+        meta: {row.metaStatus} is not{" "}
         {row.manifests.map((m) => `${m.pathId}: ${m.status}`).join(", ")}
       </span>
     </div>

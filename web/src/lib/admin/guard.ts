@@ -26,6 +26,7 @@
 import { cache } from "react";
 import { createSupabaseServerClient } from "@/lib/supabase/ssr-server";
 import { getServiceClient } from "@/lib/supabase/server";
+import { localMockEnabled } from "@/lib/unit-status/local-mock";
 
 export interface AdminUser {
   id: string;
@@ -44,6 +45,7 @@ export interface AdminUser {
  * no way to authorize anyone.
  */
 export function adminPanelEnabled(): boolean {
+  if (localMockEnabled()) return true;
   return Boolean(
     process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.SUPABASE_SECRET_KEY,
   );
@@ -69,6 +71,12 @@ export function adminContentWritesEnabled(): boolean {
  */
 export const requireAdmin = cache(async (): Promise<AdminUser | null> => {
   if (!adminPanelEnabled()) return null;
+
+  // Dev-only stand-in, never reachable under next build/start: see
+  // lib/unit-status/local-mock.ts for why the NODE_ENV check is strict.
+  if (localMockEnabled()) {
+    return { id: "00000000-0000-0000-0000-000000000000", email: null, handle: "local-mock" };
+  }
 
   let userId: string;
   let email: string | null = null;

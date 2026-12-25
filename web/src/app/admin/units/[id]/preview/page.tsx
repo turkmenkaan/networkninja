@@ -16,7 +16,11 @@
  * layout and the real pages are untouched.
  */
 import { notFound } from "next/navigation";
-import { adminPanelEnabled, requireAdmin } from "@/lib/admin/guard";
+import {
+  adminContentWritesEnabled,
+  adminPanelEnabled,
+  requireAdmin,
+} from "@/lib/admin/guard";
 import { readDraft, readUnitMdx } from "@/lib/admin/content-writer";
 import { Mdx } from "@/components/Mdx";
 
@@ -27,7 +31,8 @@ export default async function AdminUnitPreview({
 }: {
   params: { id: string };
 }) {
-  if (!adminPanelEnabled()) notFound();
+  // Reads drafts and content/, neither of which exists on the deployed site.
+  if (!adminPanelEnabled() || !adminContentWritesEnabled()) notFound();
   const admin = await requireAdmin();
   if (!admin) notFound();
 

@@ -7,10 +7,15 @@
  * 404:  panel disabled in this environment, or caller is not an admin
  *
  * Writes files, so this only functions where content/ is real and writable:
- * local `npm run dev`. See lib/admin/guard.ts.
+ * local `npm run dev` (adminContentWritesEnabled). Status changes go through
+ * ./status/route.ts instead. See lib/admin/guard.ts.
  */
 import { NextResponse } from "next/server";
-import { requireAdmin, adminPanelEnabled } from "@/lib/admin/guard";
+import {
+  adminContentWritesEnabled,
+  adminPanelEnabled,
+  requireAdmin,
+} from "@/lib/admin/guard";
 import { validateMdx } from "@/lib/admin/validate";
 import {
   clearDraft,
@@ -26,8 +31,12 @@ export async function POST(
   request: Request,
   { params }: { params: { id: string } },
 ) {
-  // A 404 rather than a 403: outside development this route does not exist.
-  if (!adminPanelEnabled()) return new NextResponse(null, { status: 404 });
+  // A 404 rather than a 403: outside local dev this route does not exist. The
+  // panel itself runs in production (for status), but content/ is not in the
+  // deployed bundle and the filesystem is read-only, so file writes stay local.
+  if (!adminPanelEnabled() || !adminContentWritesEnabled()) {
+    return new NextResponse(null, { status: 404 });
+  }
   const admin = await requireAdmin();
   if (!admin) return new NextResponse(null, { status: 404 });
 

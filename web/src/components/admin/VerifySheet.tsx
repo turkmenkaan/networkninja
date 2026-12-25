@@ -1,31 +1,31 @@
 "use client";
 
 /**
- * Marking a unit verified, with its blast radius shown first.
+ * Marking a unit verified: a database write, with the evidence required.
  *
- * Status is duplicated across meta.yaml and every path manifest that lists the
- * unit, and a report has to exist to justify the flip. That makes this the one
- * action in the panel that touches several files at once, so the sheet shows
- * exactly which ones before you commit, and reports each one individually
- * afterwards. A half-applied verify is the specific bug this flow exists to
- * prevent, so it can never be invisible.
+ * Verified is the one status that makes a claim about the world (a human ran
+ * it end to end), so it is the one that needs a record: a verdict (pass, or
+ * partial when some objectives could not be observed) and a note saying what
+ * was actually run. Both go into public.unit_status_events, which replaces the
+ * docs/verification/<unit>.md reports the old file-based flow generated.
+ *
+ * Like every status change it reaches readers on the next deploy; the result
+ * screen says whether one was started.
  */
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
-import type { FileWrite } from "@/lib/admin/types";
+import { rebuildMessage, type RebuildOutcome } from "@/lib/admin/rebuild-copy";
 import { CheckIcon, CloseIcon } from "@/components/ui";
 
 export function VerifySheet({
   unitId,
   unitTitle,
-  plan,
   disabled,
   disabledReason,
 }: {
   unitId: string;
   unitTitle: string;
-  plan: FileWrite[];
   disabled?: boolean;
   disabledReason?: string;
 }) {
@@ -35,7 +35,8 @@ export function VerifySheet({
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [results, setResults] = useState<FileWrite[] | null>(null);
+  const [verdict, setVerdict] = useState<"pass" | "partial">("pass");
+  const [rebuild, setRebuild] = useState<RebuildOutcome | null>(null);
   const noteRef = useRef<HTMLTextAreaElement>(null);
   const returnFocusRef = useRef<HTMLButtonElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -43,7 +44,7 @@ export function VerifySheet({
   useEffect(() => setMounted(true), []);
 
   // Escape to close, body scroll lock, and a light focus trap (mirrors
-  // ReportIssue.tsx, plus Tab cycling because this dialog writes files).
+  // ReportIssue.tsx, plus Tab cycling because this dialog records a claim).
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -85,18 +86,17 @@ export function VerifySheet({
     setBusy(true);
     setError(null);
     try {
-      const res = await fetch(`/api/admin/units/${unitId}/verify`, {
+      const res = await fetch(`/api/admin/units/${unitId}/status`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ note }),
+        body: JSON.stringify({ action: "verify", verdict, note }),
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok && data.ok) {
-        setResults(data.writes ?? []);
+        setRebuild(data.rebuild as RebuildOutcome);
         router.refresh();
         return;
       }
-      if (Array.isArray(data.writes)) setResults(data.writes);
       setError(data.error ?? `Verify failed (${res.status}).`);
     } catch (e) {
       setError((e as Error).message);
@@ -105,8 +105,7 @@ export function VerifySheet({
     }
   }
 
-  const succeeded =
-    results != null && results.every((r) => r.status === "written") && !error;
+  const succeeded = rebuild != null && !error;
 
   return (
     <>
@@ -152,9 +151,11 @@ export function VerifySheet({
                   <div className="animate-fade-up">
                     <h2 className="font-display text-2xl font-bold text-blade">Verified</h2>
                     <p className="mt-2 text-sm text-paper-muted">
-                      {unitTitle} is now marked verified, and the run is on record.
+                      {unitTitle} is marked verified ({verdict}), and the run is on record.
                     </p>
-                    <WriteList writes={results!} />
+                    <p role="status" className="mt-3 text-sm text-paper-muted">
+                      {rebuildMessage(rebuild!)}
+                    </p>
                     <button
                       type="button"
                       onClick={close}
@@ -170,10 +171,25 @@ export function VerifySheet({
                     </h2>
                     <p className="mt-1 font-mono text-xs text-paper-faint">{unitId}</p>
 
-                    <h3 className="mt-6 font-mono text-[0.68rem] uppercase tracking-[0.12em] text-paper-faint">
-                      Will write
-                    </h3>
-                    <WriteList writes={results ?? plan} />
+                    <fieldset className="mt-6">
+                      <legend className="mb-1.5 font-mono text-[0.68rem] uppercase tracking-[0.12em] text-paper-faint">
+                        Verdict
+                      </legend>
+                      <div className="flex gap-4 text-sm text-paper">
+                        {(["pass", "partial"] as const).map((v) => (
+                          <label key={v} className="inline-flex items-center gap-2">
+                            <input
+                              type="radio"
+                              name="verdict"
+                              value={v}
+                              checked={verdict === v}
+                              onChange={() => setVerdict(v)}
+                            />
+                            {v === "pass" ? "Pass: every objective observed" : "Partial: some not observed"}
+                          </label>
+                        ))}
+                      </div>
+                    </fieldset>
 
                     <label className="mt-6 block">
                       <span className="mb-1.5 block font-mono text-[0.68rem] uppercase tracking-[0.12em] text-paper-faint">
@@ -189,8 +205,8 @@ export function VerifySheet({
                       />
                     </label>
                     <p className="mt-2 text-xs text-paper-faint">
-                      A note is required: no recorded run, no verified. It becomes the
-                      verification report.
+                      A note is required: no recorded run, no verified. It is stored in
+                      the unit&apos;s status history.
                     </p>
 
                     {error && (
@@ -214,7 +230,7 @@ export function VerifySheet({
                         disabled={!note.trim() || busy}
                         className="rounded-lg border border-blade/40 bg-blade/15 px-4 py-2 font-mono text-xs uppercase tracking-[0.12em] text-blade transition-colors hover:bg-blade/25 disabled:cursor-not-allowed disabled:border-ink-line disabled:bg-transparent disabled:text-paper-faint"
                       >
-                        {busy ? "Writing" : "Mark verified"}
+                        {busy ? "Saving" : "Mark verified"}
                       </button>
                     </div>
                   </>
@@ -225,33 +241,5 @@ export function VerifySheet({
           )
         : null}
     </>
-  );
-}
-
-/** The manifest of writes: one line per file, in a terminal well. */
-function WriteList({ writes }: { writes: FileWrite[] }) {
-  const mark: Record<FileWrite["status"], string> = {
-    pending: " ",
-    written: "+",
-    failed: "!",
-    skipped: "-",
-  };
-  const tone: Record<FileWrite["status"], string> = {
-    pending: "text-paper-muted",
-    written: "text-blade",
-    failed: "text-sakura",
-    skipped: "text-paper-faint",
-  };
-  return (
-    <div className="overflow-x-auto rounded-lg border border-ink-line bg-ink-inset px-4 py-3 font-mono text-[0.8rem] leading-relaxed text-paper-muted whitespace-pre-wrap mt-3">
-      {writes.map((w, i) => (
-        <div key={i} className={tone[w.status]}>
-          {mark[w.status]} {w.file}
-          {"  "}
-          {w.detail}
-          {w.error ? `  (${w.error})` : ""}
-        </div>
-      ))}
-    </div>
   );
 }

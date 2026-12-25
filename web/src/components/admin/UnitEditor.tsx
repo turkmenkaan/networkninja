@@ -12,8 +12,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import type { EditableMeta, FileWrite, ValidationIssue } from "@/lib/admin/types";
-import { VerifySheet } from "./VerifySheet";
+import type { EditableMeta, ValidationIssue } from "@/lib/admin/types";
 
 type SaveState = "saved" | "unsaved" | "saving" | "failed";
 
@@ -24,17 +23,11 @@ export function UnitEditor({
   initialMdx,
   initialMeta,
   hasDraft,
-  verifyPlan,
-  canVerify,
-  verifyBlockedReason,
 }: {
   unitId: string;
   initialMdx: string;
   initialMeta: EditableMeta;
   hasDraft: boolean;
-  verifyPlan: FileWrite[];
-  canVerify: boolean;
-  verifyBlockedReason?: string;
 }) {
   const router = useRouter();
   const [mdx, setMdx] = useState(initialMdx);
@@ -198,20 +191,6 @@ export function UnitEditor({
               className="min-h-[60vh] w-full rounded-lg border border-ink-line bg-ink-inset px-4 py-3 font-mono text-[13px] leading-relaxed text-paper"
             />
           </Field>
-
-          <div className="flex items-center justify-between gap-4 border-t border-ink-line pt-5">
-            <VerifySheet
-              unitId={unitId}
-              unitTitle={meta.title}
-              plan={verifyPlan}
-              disabled={!canVerify || saveState !== "saved"}
-              disabledReason={
-                saveState !== "saved"
-                  ? "Save your changes before verifying."
-                  : verifyBlockedReason
-              }
-            />
-          </div>
         </div>
       </div>
 
