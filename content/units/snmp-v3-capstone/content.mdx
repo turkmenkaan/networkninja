@@ -1,0 +1,95 @@
+# Capstone: v3 Only
+
+You've inherited a branch router. Its SNMP config is two lines long, and both of them are a problem: `public` for reading and `private` for **writing**. Anyone who can reach the box, or sniff one poll, can read everything and change its configuration. The security team wants it fixed today.
+
+The rule they've handed you is simple: **SNMPv3 at authPriv, or nothing.** You build the user, you remove every v2c path, and you prove from the outside that only the right request gets in.
+
+## Topology
+
+<ASTopology
+  nodeShape="router"
+  eyebrow="Lab topology"
+  nodes={[
+    { id: "nms", name: "nms", sublabel: ["monitoring system", "eth1 10.0.0.10/24"], col: 0, row: 0 },
+    { id: "agent", name: "agent", sublabel: ["branch-rtr-07", "public + private (!)", "eth1 10.0.0.11/24"], col: 1, row: 0 },
+  ]}
+  links={[{ from: "nms", to: "agent", label: "UDP 161" }]}
+  legend="Management LAN 10.0.0.0/24 (nms .10, agent .11, on eth1)"
+  caption={<>The <strong>agent</strong> boots answering SNMPv2c on <code>public</code> (read-only) and <code>private</code> (read-write). By the end, it answers one SNMPv3 user and nothing else.</>}
+/>
+
+## Deploy the lab
+
+Download the lab and unzip it. From inside the unzipped folder, run:
+
+```bash
+containerlab deploy -t topology.clab.yml
+```
+
+Before you change anything, confirm how bad it is:
+
+```bash
+docker exec -it clab-snmp-v3-capstone-nms snmpget -v2c -c private 10.0.0.11 sysName.0
+```
+
+Edit the agent's config from a shell on the agent, and reload with `pkill -HUP snmpd` after each change:
+
+```bash
+docker exec -it clab-snmp-v3-capstone-agent sh
+vi /etc/snmp/snmpd.conf
+```
+
+## Your mission
+
+- Create SNMPv3 user **`netops`** with **SHA** authentication (passphrase **`netops-auth-2026`**) and **AES** privacy (passphrase **`netops-priv-2026`**).
+- `netops` gets **read-only** access, and only at the **authPriv** level.
+- Remove **all** SNMPv2c access. Both communities go.
+- Keep the system identity (`sysName`, `sysLocation`, `sysContact`) as it is.
+
+Then prove it from the manager: one request that succeeds, and four that must fail.
+
+## Objectives
+
+- ✅ `netops` at authPriv reads `sysName.0` as `branch-rtr-07`.
+- ✅ `public` gets no answer.
+- ✅ `private` gets no answer.
+- ✅ `netops` with a wrong auth passphrase gets `Authentication failure`.
+- ✅ `netops` at authNoPriv, with the right auth passphrase, gets `authorizationError`.
+
+## Hints
+
+Terse nudges only.
+
+- **Two lines create and authorize a v3 user.** One defines the user and its keys; the other grants access and sets the minimum level.
+- **Removing v2c is deleting lines, not adding them.** Then reload.
+- **`Unknown user name`?** The user doesn't exist yet, or snmpd hasn't been reloaded.
+- **`authNoPriv` returns data?** Your access line allows a lower level than authPriv.
+- **Timeout at authPriv with the right auth passphrase?** The privacy passphrase doesn't match.
+
+## Verify
+
+From the manager:
+
+```bash
+docker exec -it clab-snmp-v3-capstone-nms snmpget -v3 -l authPriv -u netops -a SHA -A netops-auth-2026 -x AES -X netops-priv-2026 10.0.0.11 sysName.0
+docker exec -it clab-snmp-v3-capstone-nms snmpget -v2c -c public  -t 2 -r 0 10.0.0.11 sysName.0
+docker exec -it clab-snmp-v3-capstone-nms snmpget -v2c -c private -t 2 -r 0 10.0.0.11 sysName.0
+docker exec -it clab-snmp-v3-capstone-nms snmpget -v3 -l authPriv -u netops -a SHA -A not-the-password -x AES -X netops-priv-2026 10.0.0.11 sysName.0
+docker exec -it clab-snmp-v3-capstone-nms snmpget -v3 -l authNoPriv -u netops -a SHA -A netops-auth-2026 10.0.0.11 sysName.0
+```
+
+One `STRING: branch-rtr-07`, two timeouts, one `Authentication failure`, one `authorizationError`. That's a locked-down agent.
+
+## Tear down
+
+```bash
+containerlab destroy -t topology.clab.yml
+```
+
+## What you learned
+
+- Hardening SNMP means **adding** a v3 user and **removing** every community. A v3 user alongside a forgotten `rwcommunity private` secures nothing.
+- `rouser <user> authpriv` sets a **floor**: correct credentials at a lower level are still refused.
+- You can prove a hardening job from the outside by testing the paths that must fail, not just the one that must work.
+
+**Next:** so far the manager has done all the asking. In the Traps & Notifications module, starting with `snmp-traps-and-informs`, the agent starts talking first.

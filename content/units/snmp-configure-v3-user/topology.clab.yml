@@ -1,0 +1,54 @@
+# Lab name -> containers are named clab-snmp-configure-v3-user-<node>.
+#
+# Same boot pattern as snmp-observe-a-walk (the first SNMP lab), which was
+# verified end to end with containerlab:
+#   - alpine:3.22 + packages installed at boot with apk (needs internet from
+#     the containerlab management network): `net-snmp` (snmpd 5.9.4),
+#     `net-snmp-tools` (the snmp* clients), `jq` (nms, for the tasks.yaml JSON wraps), plus `tcpdump` on nms for the packet-capture step.
+#   - eth1 addressing lives in `exec:`, not `cmd:`. Containerlab wires the
+#     veth in after the container starts, so `ip addr add ... dev eth1` in
+#     `cmd:` would race link creation. `exec:` runs once the links exist.
+#   - Daemons run with `-C -c <file>`: read ONLY the bound file. A bare `-c`
+#     is read IN ADDITION to the default search path (which already holds
+#     /etc/snmp/snmpd.conf), so every directive would apply twice.
+#   - The `[ -f ... ]` guard fails loudly if a bind mount did not land
+#     (Docker silently substitutes an empty directory).
+#   - The learner edits the config INSIDE the container (vi, or a heredoc
+#     append) and reloads with `pkill -HUP <daemon>`. Never `docker restart`
+#     a node: that drops the containerlab veth links.
+
+name: snmp-configure-v3-user
+
+topology:
+  nodes:
+    # nms = the manager / poller. Runs the snmp* client tools, then idles so
+    # the container stays up for the learner to `docker exec` into.
+    nms:
+      kind: linux
+      image: alpine:3.22
+      cmd: >
+        sh -c "apk add --no-cache net-snmp-tools jq tcpdump &&
+        tail -f /dev/null"
+      exec:
+        - ip addr add 10.0.0.10/24 dev eth1
+
+    # agent = the managed device. Runs snmpd reading the bound config.
+    agent:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/agent/snmpd.conf:/etc/snmp/snmpd.conf
+      cmd: >
+        sh -c "apk add --no-cache net-snmp net-snmp-tools &&
+        if [ ! -f /etc/snmp/snmpd.conf ]; then
+        echo 'FATAL: /etc/snmp/snmpd.conf is not a regular file. The bind mount
+        did not land - on macOS this happens when the lab directory sits outside
+        the paths your Docker VM shares (usually only your home directory).';
+        exit 1; fi &&
+        snmpd -f -Lo -C -c /etc/snmp/snmpd.conf"
+      exec:
+        - ip addr add 10.0.0.11/24 dev eth1
+
+  links:
+    # Management LAN 10.0.0.0/24: nms .10 <----> agent .11, on eth1.
+    - endpoints: ["nms:eth1", "agent:eth1"]

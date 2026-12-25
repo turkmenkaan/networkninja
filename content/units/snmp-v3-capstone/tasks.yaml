@@ -1,0 +1,65 @@
+# Objectives + verification for snmp-v3-capstone (challenge).
+# Each check is read-only and idempotent. JSON-wrap pattern as in the other
+# SNMP labs. Refusal checks fold stderr into the captured text (2>&1) and
+# assert on the error message or on accepted/rejected.
+
+objectives:
+  - id: authpriv-succeeds
+    description: "User netops at authPriv (SHA + AES) reads sysName.0 as 'branch-rtr-07'."
+    display_command: "docker exec -it clab-snmp-v3-capstone-nms snmpget -v3 -l authPriv -u netops -a SHA -A netops-auth-2026 -x AES -X netops-priv-2026 10.0.0.11 sysName.0"
+    check:
+      node: nms
+      command: "snmpget -Oqv -v3 -l authPriv -u netops -a SHA -A netops-auth-2026 -x AES -X netops-priv-2026 -t 2 -r 1 10.0.0.11 sysName.0 2>&1 | jq -R -s '{value: (. | rtrimstr(\"\\n\"))}'"
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "branch-rtr-07"
+    hint: "createUser defines the user and its keys; rouser grants access. You need both, then a reload."
+
+  - id: public-rejected
+    description: "The v2c community 'public' no longer gets an answer."
+    display_command: "docker exec -it clab-snmp-v3-capstone-nms snmpget -v2c -c public -t 2 -r 0 10.0.0.11 sysName.0"
+    check:
+      node: nms
+      command: "(snmpget -v2c -c public -t 2 -r 0 10.0.0.11 sysName.0 >/dev/null 2>&1 && echo accepted || echo rejected) | jq -R '{value: .}'"
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "rejected"
+    hint: "Delete the rocommunity line and reload."
+
+  - id: private-rejected
+    description: "The read-write v2c community 'private' no longer gets an answer."
+    display_command: "docker exec -it clab-snmp-v3-capstone-nms snmpget -v2c -c private -t 2 -r 0 10.0.0.11 sysName.0"
+    check:
+      node: nms
+      command: "(snmpget -v2c -c private -t 2 -r 0 10.0.0.11 sysName.0 >/dev/null 2>&1 && echo accepted || echo rejected) | jq -R '{value: .}'"
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "rejected"
+    hint: "There were two communities. The read-write one is the more dangerous of the two."
+
+  - id: wrong-auth-rejected
+    description: "netops with a wrong auth passphrase is rejected with an authentication failure."
+    display_command: "docker exec -it clab-snmp-v3-capstone-nms snmpget -v3 -l authPriv -u netops -a SHA -A not-the-password -x AES -X netops-priv-2026 10.0.0.11 sysName.0"
+    check:
+      node: nms
+      command: "snmpget -v3 -l authPriv -u netops -a SHA -A not-the-password -x AES -X netops-priv-2026 -t 2 -r 1 10.0.0.11 sysName.0 2>&1 | jq -R -s '{value: .}'"
+      parse: json
+      assert:
+        path: "$.value"
+        contains: "Authentication failure"
+    hint: "If this says Unknown user name instead, the user doesn't exist yet."
+
+  - id: authnopriv-rejected
+    description: "netops at authNoPriv (correct auth passphrase, no encryption) is refused with authorizationError."
+    display_command: "docker exec -it clab-snmp-v3-capstone-nms snmpget -v3 -l authNoPriv -u netops -a SHA -A netops-auth-2026 10.0.0.11 sysName.0"
+    check:
+      node: nms
+      command: "snmpget -v3 -l authNoPriv -u netops -a SHA -A netops-auth-2026 -t 2 -r 1 10.0.0.11 sysName.0 2>&1 | jq -R -s '{value: .}'"
+      parse: json
+      assert:
+        path: "$.value"
+        contains: "authorizationError"
+    hint: "If this returns the sysName, the rouser line allows a lower level than authpriv."

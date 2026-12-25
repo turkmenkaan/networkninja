@@ -43,9 +43,9 @@ modules:
   - id: snmp-v3-security
     title: "Securing SNMP with v3"
     units:
-      - { id: snmp-v3-security-model,       status: planned }
-      - { id: snmp-configure-v3-user,       status: planned }
-      - { id: snmp-v3-capstone,             status: planned }
+      - { id: snmp-v3-security-model,       status: published }
+      - { id: snmp-configure-v3-user,       status: published }
+      - { id: snmp-v3-capstone,             status: published }
 
   - id: snmp-traps
     title: "Traps & Notifications"
