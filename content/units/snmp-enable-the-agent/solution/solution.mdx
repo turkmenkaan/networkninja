@@ -1,0 +1,39 @@
+# Solution: Switch On the Agent
+
+The agent is done when the manager can read the system group with the `nn-monitor` community and `public` still gets nothing. That takes three directives in `/etc/snmp/snmpd.conf` and a reload.
+
+## The config
+
+```
+rocommunity nn-monitor 10.0.0.0/24
+sysLocation NetworkNinjas Lab, Rack 2
+sysContact  noc@networkninja.example
+```
+
+Then, on the agent:
+
+```bash
+pkill -HUP snmpd
+```
+
+The complete file is in `solution/agent/snmpd.conf`.
+
+## Why each line
+
+- **`rocommunity nn-monitor 10.0.0.0/24`** creates a read-only community and only honors it from the management LAN. No `rwcommunity` exists, so SET is impossible.
+- **`sysLocation`** and **`sysContact`** populate `sysLocation.0` and `sysContact.0`.
+- **`sysName`** is left unset on purpose: snmpd falls back to the host name, `agent`.
+
+## Expected output
+
+```bash
+docker exec -it clab-snmp-enable-the-agent-nms snmpget -v2c -c nn-monitor 10.0.0.11 sysName.0 sysLocation.0 sysContact.0
+```
+
+```
+SNMPv2-MIB::sysName.0 = STRING: agent
+SNMPv2-MIB::sysLocation.0 = STRING: NetworkNinjas Lab, Rack 2
+SNMPv2-MIB::sysContact.0 = STRING: noc@networkninja.example
+```
+
+And `-c public` still ends in `Timeout: No Response from 10.0.0.11.`

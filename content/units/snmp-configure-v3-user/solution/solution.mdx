@@ -1,0 +1,30 @@
+# Solution: Your First SNMPv3 User
+
+The lab is complete when `ninja` can read the agent at authPriv, and every weaker or wrong attempt fails. Add two lines to `/etc/snmp/snmpd.conf` and reload.
+
+## The change
+
+```
+createUser ninja SHA "ninja-auth-pass" AES "ninja-priv-pass"
+rouser ninja authpriv
+```
+
+```bash
+docker exec -it clab-snmp-configure-v3-user-agent pkill -HUP snmpd
+```
+
+The complete file is in `solution/agent/snmpd.conf`. The v2c `rocommunity` line stays for now; the capstone removes it.
+
+## What each attempt returns
+
+| Request | Result |
+|---------|--------|
+| authPriv, correct passphrases | `SNMPv2-MIB::sysName.0 = STRING: edge-sw-01` |
+| noAuthNoPriv or authNoPriv | `authorizationError (access denied to that object)` |
+| wrong auth passphrase | `Authentication failure (incorrect password, community or key)` |
+| wrong privacy passphrase | `Timeout: No Response from 10.0.0.11.` |
+| before the user exists | `Unknown user name` |
+
+## On the wire
+
+A v3 authPriv `snmpget` is four packets: an empty discovery request, a Report carrying the agent's engine ID, then the request and response with flags `apr` / `ap` and an encrypted scoped PDU. Only the user name (`ninja`) and engine ID are readable.

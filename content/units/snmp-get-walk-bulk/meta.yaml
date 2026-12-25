@@ -1,0 +1,21 @@
+id: snmp-get-walk-bulk
+type: lab
+title: "GET, WALK and BULK in Practice"
+summary: "Ask the agent every kind of question: one object, the next object, a whole branch, and a whole branch in a fraction of the packets."
+path: snmp-fundamentals
+module: snmp-polling-v2c
+difficulty: beginner
+estimated_minutes: 30
+prerequisites: [snmp-enable-the-agent, lab-environment-setup]
+tags: [snmp, lab, snmpv2c, snmpwalk, getbulk]
+mode: guided
+
+# Ignored in Tier 1; consumed by the Tier 2 runner for scheduling/sizing.
+runtime:
+  nodes: 2
+  est_ram_mb: 256
+  images: [alpine]
+  est_boot_seconds: 20
+
+status: published
+version: 1

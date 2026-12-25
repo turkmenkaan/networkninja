@@ -13,17 +13,14 @@
 # to wrap that text as a JSON object the auto-grader can assert on.
 #
 # ============================ VERIFIED ==============================
-# The three checks below were run against a live net-snmp 5.9.4 agent using
-# this lab's snmpd.conf, and each produced exactly the JSON its assertion
-# expects:
-#   - agent-responds          -> {"value": "Linux <host> <kernel> aarch64"}
-#   - system-group-readable   -> {"value": "snmp-agent"}
-#   - interface-table-readable -> {"count": 2}
-#
-# NOTE on scope: this was run under plain Docker, NOT through a real
-# `containerlab deploy`. The commands, the `-Oqv` output format and the jq
-# wraps are confirmed; the containerlab-specific parts (eth1 addressing, node
-# naming in display_command) are still unverified - see topology.clab.yml.
+# Run through a real `containerlab deploy` (containerlab 0.83.0, net-snmp
+# 5.9.4 on alpine:3.22, aarch64): each check ran on the live nms node and
+# produced exactly the JSON its assertion expects:
+#   - agent-responds           -> {"value": "Linux agent <kernel> ... aarch64"}
+#   - system-group-readable    -> {"value": "snmp-agent"}
+#   - interface-table-readable -> {"count": 3}   (lo, eth0, eth1)
+# The display_command container names (clab-snmp-observe-a-walk-nms) and the
+# eth1 addressing were confirmed on the same deploy.
 #
 # jq is required on the nms node for these wraps and is installed there in
 # topology.clab.yml. If you move a check to another node, install jq there too.
@@ -84,9 +81,9 @@ objectives:
         # The wrap above yields {"count": N}; assert the agent reported at least
         # one interface row.
         path: "$.count"
-        greater_than: 0   # VERIFIED: ifTable populated; count wrap parses (observed 2 rows).
+        greater_than: 0   # VERIFIED: ifTable populated; count wrap parses (observed 3 rows under containerlab: lo, eth0, eth1).
     hint: >
       What to look for: walking ifDescr (1.3.6.1.2.1.2.2.1.2) returns one line
-      per interface, e.g. lo and eth1. More than zero rows means the interface
+      per interface: lo, eth0 (management) and eth1. More than zero rows means the interface
       table is populated and the tabular MIB is readable. Each row is indexed by
       ifIndex - that index is how a tabular object distinguishes interfaces.

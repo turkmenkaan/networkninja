@@ -1,0 +1,21 @@
+id: snmp-enable-the-agent
+type: lab
+title: "Switch On the Agent"
+summary: "Give a silent snmpd a read-only community, a location and a contact, then prove the manager can read it."
+path: snmp-fundamentals
+module: snmp-polling-v2c
+difficulty: beginner
+estimated_minutes: 25
+prerequisites: [snmp-observe-a-walk, lab-environment-setup]
+tags: [snmp, lab, snmpv2c, snmpd, community]
+mode: guided
+
+# Ignored in Tier 1; consumed by the Tier 2 runner for scheduling/sizing.
+runtime:
+  nodes: 2
+  est_ram_mb: 256
+  images: [alpine]
+  est_boot_seconds: 20
+
+status: published
+version: 1

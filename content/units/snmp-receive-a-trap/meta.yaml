@@ -1,0 +1,21 @@
+id: snmp-receive-a-trap
+type: lab
+title: "Catch Your First Trap"
+summary: "Run snmptrapd on the manager, point the agent at it, and watch restart, authentication-failure and hand-made notifications arrive, trap and inform alike."
+path: snmp-fundamentals
+module: snmp-traps
+difficulty: intermediate
+estimated_minutes: 30
+prerequisites: [snmp-traps-and-informs, lab-environment-setup]
+tags: [snmp, lab, traps, informs, snmptrapd]
+mode: guided
+
+# Ignored in Tier 1; consumed by the Tier 2 runner for scheduling/sizing.
+runtime:
+  nodes: 2
+  est_ram_mb: 256
+  images: [alpine]
+  est_boot_seconds: 25
+
+status: published
+version: 1

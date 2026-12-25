@@ -47,7 +47,7 @@ docker exec -it clab-snmp-observe-a-walk-nms snmpget -v2c -c public 10.0.0.11 1.
 Read the flags like a sentence: `-v2c` means SNMP version 2c, `-c public` is the read-only community (the weak plaintext "password" you met in `snmp-versions-and-communities`), `10.0.0.11` is the agent, and the OID is what you want. You'll get back something like:
 
 ```
-SNMPv2-MIB::sysDescr.0 = STRING: Linux agent 6.x.x ...
+SNMPv2-MIB::sysDescr.0 = STRING: Linux agent 6.8.0-50-generic #51-Ubuntu SMP ... aarch64
 ```
 
 The agent answered, so two things are now true: it's reachable on the LAN, and `snmpd` is up and serving the MIB. The value itself is a free-text description of the device; on this Alpine-based agent it starts with `Linux`. That single successful GET is the whole point of step 1: there is a living agent on the other end, and it speaks SNMP.
@@ -62,22 +62,27 @@ A single GET is fine when you know the exact object. But often you want to sweep
 docker exec -it clab-snmp-observe-a-walk-nms snmpwalk -v2c -c public 10.0.0.11 1.3.6.1.2.1.1
 ```
 
-You'll see a handful of scalar objects, each `.0`-indexed because there's exactly one of each per device:
+The first handful of lines are the scalar system objects, each `.0`-indexed because there's exactly one of each per device:
 
 ```
 SNMPv2-MIB::sysDescr.0    = STRING: Linux agent ...
-SNMPv2-MIB::sysObjectID.0 = OID: ...
-SNMPv2-MIB::sysUpTime.0   = Timeticks: (12345) 0:02:03.45
+SNMPv2-MIB::sysObjectID.0 = OID: NET-SNMP-MIB::netSnmpAgentOIDs.10
+DISMAN-EVENT-MIB::sysUpTimeInstance = Timeticks: (3029) 0:00:30.29
 SNMPv2-MIB::sysContact.0  = STRING: noc@networkninja.example
 SNMPv2-MIB::sysName.0     = STRING: snmp-agent
 SNMPv2-MIB::sysLocation.0 = STRING: NetworkNinjas Lab Rack
+SNMPv2-MIB::sysORLastChange.0 = Timeticks: (0) 0:00:00.00
+SNMPv2-MIB::sysORID.1 = OID: SNMP-FRAMEWORK-MIB::snmpFrameworkMIBCompliance
+...
 ```
+
+After the scalars comes a short `sysOR...` table: the agent listing the MIB modules it implements. Skim past it for now; it is your first glimpse of a tabular object, which is Step 3's topic.
 
 Pick out the values that came straight from the agent's config:
 
 - **`sysName.0`** reads `snmp-agent`: the name set in the agent's `snmpd.conf`. Seeing your configured name come back proves you're reading the system group off this specific device.
 - **`sysLocation.0`** and **`sysContact.0`** are the human-friendly "where is it / who owns it" strings, also pre-staged.
-- **`sysUpTime.0`** is a `Timeticks` counter (hundredths of a second since the agent started). Run the walk again in a minute and watch it climb.
+- **`sysUpTime`** is a `Timeticks` counter (hundredths of a second since the agent started). net-snmp prints it as `DISMAN-EVENT-MIB::sysUpTimeInstance`, which is just another MIB's name for the very same OID, `1.3.6.1.2.1.1.3.0`. Run the walk again in a minute and watch it climb.
 
 Notice that net-snmp printed friendly names like `SNMPv2-MIB::sysName.0` even though you asked by numeric OID `1.3.6.1.2.1.1`. That name-vs-number duality is exactly the OID/MIB idea from `snmp-oids-and-mibs`: the dotted numbers are what travels on the wire, and the MIB module is the dictionary that translates them into readable names. You can walk by name too: `snmpwalk -v2c -c public 10.0.0.11 system` reaches the same branch.
 
@@ -89,16 +94,17 @@ The system group is all **scalar** objects, one of each. The real power of the M
 docker exec -it clab-snmp-observe-a-walk-nms snmpwalk -v2c -c public 10.0.0.11 1.3.6.1.2.1.2.2.1.2
 ```
 
-You'll get one line per interface on the agent, something like:
+You'll get one line per interface on the agent: the loopback `lo`, the containerlab management interface `eth0`, and `eth1` on the lab LAN. Something like:
 
 ```
 IF-MIB::ifDescr.1 = STRING: lo
-IF-MIB::ifDescr.2 = STRING: eth1
+IF-MIB::ifDescr.981 = STRING: eth0
+IF-MIB::ifDescr.985 = STRING: eth1
 ```
 
-Look closely at the **trailing number** on each OID: `ifDescr.1`, `ifDescr.2`. That last digit is the **ifIndex**, the row index that distinguishes one interface from another. A tabular object isn't `.0`-indexed like a scalar; instead the same column OID repeats once per row, with the index appended. To read a different column for the same interfaces, you change the column OID and keep the same indexes. For example, `ifOperStatus` (the up/down state column) lives at `1.3.6.1.2.1.2.2.1.8`, and `ifOperStatus.2` would tell you whether `eth1` is up.
+Look closely at the **trailing number** on each OID: `.1`, `.981`, `.985`. That number is the **ifIndex**, the row index that distinguishes one interface from another. A tabular object isn't `.0`-indexed like a scalar; instead the same column OID repeats once per row, with the index appended. To read a different column for the same interfaces, you change the column OID and keep the same indexes. For example, `ifOperStatus` (the up/down state column) lives at `1.3.6.1.2.1.2.2.1.8`, and `ifOperStatus.985` would tell you whether `eth1` is up. Your numbers for `eth0` and `eth1` will differ: on Linux the ifIndex is the kernel's interface index, so big, non-consecutive values are normal. Never assume `eth1` is row 2; read the index off `ifDescr` first.
 
-> This indexing is the whole trick behind reading counters later: ifInOctets.2 and ifOutOctets.2 are the byte counters for that same eth1 row. You'll turn those into traffic rates in the `snmp-interface-table` lab.
+> This indexing is the whole trick behind reading counters later: `ifInOctets.<eth1 index>` and `ifOutOctets.<eth1 index>` are the byte counters for that same eth1 row. You'll turn those into traffic rates in the `snmp-interface-table` lab.
 
 ## Verify
 
@@ -117,7 +123,7 @@ If a poll times out instead of answering, work outward from the wire:
 - **Give it a moment.** On first boot each node installs net-snmp from the package repos and the agent starts `snmpd`. If you polled immediately, the install or daemon may not be ready yet; wait a few seconds and retry.
 - **If the agent does not answer at all, `snmpd` may not have started.** Check it on the agent: `docker exec -it clab-snmp-observe-a-walk-agent ps | grep snmpd` should show the daemon running. If it isn't there, the agent's `snmpd` failed to start (look for an install or config error in `docker logs clab-snmp-observe-a-walk-agent`).
 - **Confirm reachability** with a ping across the LAN: `docker exec -it clab-snmp-observe-a-walk-nms ping -c1 10.0.0.11`.
-- **If the agent container exited instead of running,** read `docker logs clab-snmp-observe-a-walk-agent`. A `FATAL: /etc/snmp/snmpd.conf is not a regular file` message means the agent's config never mounted. Docker silently creates the host side of a bind mount as an empty directory when it cannot see the path, which on macOS happens whenever the lab sits outside the directories your Docker VM shares — usually only your home directory. Move the lab under your home directory and redeploy.
+- **If the agent container exited instead of running,** read `docker logs clab-snmp-observe-a-walk-agent`. A `FATAL: /etc/snmp/snmpd.conf is not a regular file` message means the agent's config never mounted. Docker silently creates the host side of a bind mount as an empty directory when it cannot see the path, which on macOS happens whenever the lab sits outside the directories your Docker VM shares (usually only your home directory). Move the lab under your home directory and redeploy.
 
 ## Tear down
 
@@ -129,7 +135,7 @@ containerlab destroy -t topology.clab.yml
 
 - **`snmpget`** fetches one named object. `sysDescr.0` (`1.3.6.1.2.1.1.1.0`) is the universal "what are you?" question, and a successful answer proves the agent is reachable and serving its MIB.
 - **`snmpwalk`** sweeps a whole branch of the tree using GETNEXT. Walking the **system** group surfaces the scalar objects (sysName, sysLocation, sysContact, sysUpTime), each `.0`-indexed because there's one per device, and the ones you saw came straight from the agent's `snmpd.conf`.
-- **Tabular** objects like the **interface table** repeat a column OID once per row, with the **ifIndex** appended (`ifDescr.1`, `ifDescr.2`). That index is how SNMP tells one interface from another, and it's the foundation for reading per-interface counters later.
+- **Tabular** objects like the **interface table** repeat a column OID once per row, with the **ifIndex** appended (`ifDescr.1`, `ifDescr.985`, ...). That index is how SNMP tells one interface from another, and it's the foundation for reading per-interface counters later.
 - net-snmp shows friendly **MIB names** (`SNMPv2-MIB::sysName.0`) for the **numeric OIDs** that actually travel on the wire: the dictionary lookup from `snmp-oids-and-mibs`, made visible.
 
 **Next:** you've now *read* an agent that someone else configured. Time to stand one up yourself. Continue to **Module 2** with `snmp-enable-the-agent`, where you write the `snmpd.conf` from scratch and prove the manager can poll it.

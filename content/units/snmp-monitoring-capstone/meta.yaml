@@ -1,0 +1,21 @@
+id: snmp-monitoring-capstone
+type: lab
+mode: challenge
+title: "Path Capstone: Watch the Link Fall"
+summary: "From blank configs, build an agent that only answers SNMPv3, sends link traps to the manager, and prove it end to end by polling a counter and catching a real link failure."
+path: snmp-fundamentals
+module: snmp-traps
+difficulty: advanced
+estimated_minutes: 45
+prerequisites: [snmp-receive-a-trap, lab-environment-setup]
+tags: [snmp, lab, snmpv3, traps, capstone, challenge]
+
+# Ignored in Tier 1; consumed by the Tier 2 runner for scheduling/sizing.
+runtime:
+  nodes: 2
+  est_ram_mb: 256
+  images: [alpine]
+  est_boot_seconds: 25
+
+status: published
+version: 1

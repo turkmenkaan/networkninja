@@ -1,0 +1,183 @@
+# Catch Your First Trap
+
+Until now the manager has done all the talking. In this lab you flip it around. You'll run a trap receiver on the manager, tell the agent where to send its notifications, and then make things happen on the agent and watch the alerts land within a second, without polling at all.
+
+## Topology
+
+<ASTopology
+  nodeShape="router"
+  eyebrow="Lab topology"
+  nodes={[
+    { id: "nms", name: "nms", sublabel: ["snmptrapd on UDP 162", "eth1 10.0.0.10/24"], col: 0, row: 0 },
+    { id: "agent", name: "agent", sublabel: ["snmpd", "eth1 10.0.0.11/24"], col: 1, row: 0 },
+  ]}
+  links={[{ from: "agent", to: "nms", label: "notifications to UDP 162" }]}
+  legend="Management LAN 10.0.0.0/24 (nms .10, agent .11, on eth1)"
+  caption={<>The <strong>nms</strong> runs <code>snmptrapd</code>, the trap receiver, which logs to <code>/var/log/snmptrapd.log</code>. The <strong>agent</strong> runs <code>snmpd</code>. Both boot running, and neither is configured for notifications yet.</>}
+/>
+
+## Deploy the lab
+
+Download the lab and unzip it (the download includes both nodes' configs). From inside the unzipped folder, run:
+
+```bash
+containerlab deploy -t topology.clab.yml
+```
+
+Give it fifteen seconds to install packages. Then open a second terminal and leave the trap log scrolling in it for the rest of the lab:
+
+```bash
+docker exec -it clab-snmp-receive-a-trap-nms tail -f /var/log/snmptrapd.log
+```
+
+## Step 1: A receiver that accepts nothing
+
+Look at what's in the log already:
+
+```
+Warning: no access control information configured.
+  (Config search path: /etc/snmp:/usr/share/snmp:/usr/lib/snmp:/root/.snmp)
+This receiver will *NOT* accept any incoming notifications.
+NET-SNMP version 5.9.4
+```
+
+`snmptrapd` is listening on UDP 162, but since net-snmp 5.3 it refuses every notification until you tell it which senders to trust. That's deliberate: a receiver that logs (or runs scripts for) anything that arrives is an easy target for spoofed alerts.
+
+## Step 2: Configure the receiver
+
+Open the manager's receiver config:
+
+```bash
+docker exec -it clab-snmp-receive-a-trap-nms vi /etc/snmp/snmptrapd.conf
+```
+
+Under the `TODO`, add:
+
+```
+authCommunity log nn-traps
+```
+
+That reads: notifications carrying the community `nn-traps` are allowed to trigger the **log** action. (The other actions are `execute`, for running a handler script, and `net`, for forwarding.) Reload the receiver:
+
+```bash
+docker exec -it clab-snmp-receive-a-trap-nms pkill -HUP snmptrapd
+```
+
+The log tail shows `NET-SNMP version 5.9.4 restarted`.
+
+## Step 3: Point the agent at the manager
+
+Now the sending side. Open the agent's config:
+
+```bash
+docker exec -it clab-snmp-receive-a-trap-agent vi /etc/snmp/snmpd.conf
+```
+
+Under the two `TODO`s, add:
+
+```
+trap2sink 10.0.0.10 nn-traps
+authtrapenable 1
+```
+
+- **`trap2sink 10.0.0.10 nn-traps`** sends SNMPv2c traps to the manager on UDP 162, labelled with the community `nn-traps`. This community has nothing to do with polling: it grants no read access to anyone.
+- **`authtrapenable 1`** turns on authenticationFailure traps, which are off by default.
+
+Reload the agent:
+
+```bash
+docker exec -it clab-snmp-receive-a-trap-agent pkill -HUP snmpd
+```
+
+Look at your log terminal. Something already arrived:
+
+```
+2026-12-25 23:26:02 10.0.0.11 [UDP: [10.0.0.11]:35550->[10.0.0.10]:162]:
+DISMAN-EVENT-MIB::sysUpTimeInstance = Timeticks: (3310) 0:00:33.10	SNMPv2-MIB::snmpTrapOID.0 = OID: NET-SNMP-AGENT-MIB::nsNotifyRestart	...
+```
+
+Your first trap. snmpd sends `nsNotifyRestart` (a net-snmp enterprise notification) whenever it reloads, so the act of turning traps on announced itself. Read the two lines: the first says who sent it and how (`10.0.0.11`, UDP to port 162); the second is the variable bindings, and just as the lesson promised, they open with `sysUpTime` (when) and `snmpTrapOID` (what).
+
+> If you reloaded the agent *before* configuring the receiver, the log shows `No access configuration - dropping trap.` instead. The trap arrived and was thrown away. Reload the agent again now that the receiver accepts `nn-traps`.
+
+## Step 4: Trip an alarm
+
+From the manager, poll the agent with a community it doesn't know, as a scanner or a misconfigured poller would:
+
+```bash
+docker exec -it clab-snmp-receive-a-trap-nms snmpget -v2c -c guessme -t 1 -r 0 10.0.0.11 sysName.0
+```
+
+The poller just gets a timeout. But the log tells the real story:
+
+```
+2026-12-25 23:26:04 10.0.0.11 [UDP: [10.0.0.11]:35550->[10.0.0.10]:162]:
+DISMAN-EVENT-MIB::sysUpTimeInstance = Timeticks: (3527) 0:00:35.27	SNMPv2-MIB::snmpTrapOID.0 = OID: SNMPv2-MIB::authenticationFailure	...
+```
+
+The agent silently dropped the bad request, *and* told the manager that someone tried. In production this is how you find the forgotten script still polling with last year's community, or someone sweeping your management network.
+
+## Step 5: Send a trap by hand
+
+The `snmptrap` tool sends any notification you like, which is invaluable for testing a receiver before real events happen. From the agent, send a coldStart:
+
+```bash
+docker exec -it clab-snmp-receive-a-trap-agent snmptrap -v2c -c nn-traps 10.0.0.10 '' SNMPv2-MIB::coldStart
+```
+
+The arguments after the destination are the two mandatory bindings: the uptime (`''` means "use this host's current uptime") and the notification OID. The log shows it arrive with `snmpTrapOID.0 = OID: SNMPv2-MIB::coldStart`.
+
+Notice that `snmptrap` printed nothing. A trap is fire-and-forget: it has no idea whether anyone received it.
+
+## Step 6: Send an inform, and get a receipt
+
+Now the acknowledged version. `snmpinform` takes the same arguments:
+
+```bash
+docker exec -it clab-snmp-receive-a-trap-agent snmpinform -v2c -c nn-traps 10.0.0.10 '' SNMPv2-MIB::warmStart
+```
+
+It also prints nothing, but this time silence means success: snmptrapd answered with a Response, and `snmpinform` exited cleanly. Now send one the receiver won't accept:
+
+```bash
+docker exec -it clab-snmp-receive-a-trap-agent snmpinform -v2c -c not-allowed -t 2 -r 0 10.0.0.10 '' SNMPv2-MIB::warmStart
+```
+
+```
+snmpinform: Timeout
+```
+
+The sender *knows* this one wasn't accepted. With a trap, that failure would have been invisible. That's the whole difference between the two, in two commands.
+
+## Verify
+
+✅ **Objective 1:** the receiver has logged at least one notification from `10.0.0.11`.
+
+✅ **Objective 2:** an `nsNotifyRestart` (sent when snmpd reloaded) was logged.
+
+✅ **Objective 3:** an `authenticationFailure`, triggered by the wrong-community poll, was logged.
+
+✅ **Objective 4:** your `warmStart` inform was logged.
+
+## Troubleshooting
+
+- **`No access configuration - dropping trap.` in the log?** The receiver isn't accepting yet. Check `authCommunity log nn-traps` in `/etc/snmp/snmptrapd.conf` and reload with `pkill -HUP snmptrapd` on the nms.
+- **Nothing at all in the log?** The agent isn't sending. Check the `trap2sink` line (address `10.0.0.10`, community `nn-traps`) and reload snmpd on the agent.
+- **Restart trap arrives but no authenticationFailure?** `authtrapenable 1` is missing, or the wrong-community poll went to the wrong address.
+- **The log shows every trap twice?** You're running snmpd or snmptrapd with `-c` but not `-C`, which reads the config file twice. This lab's topology already uses `-C -c`.
+- **nms container exited?** `docker logs clab-snmp-receive-a-trap-nms` will show `FATAL: /etc/snmp/snmptrapd.conf is not a regular file` if the config didn't mount; on macOS, move the lab folder under your home directory and redeploy.
+
+## Tear down
+
+```bash
+containerlab destroy -t topology.clab.yml
+```
+
+## What you learned
+
+- **snmptrapd** listens on UDP 162 and, by default, **accepts nothing**; `authCommunity log <community>` opens it up for one community and one action.
+- **`trap2sink <manager> <community>`** makes snmpd send v2c traps; **`authtrapenable 1`** adds authenticationFailure traps.
+- Every v2c notification starts with **`sysUpTime.0`** and **`snmpTrapOID.0`**.
+- **`snmptrap`** sends a notification and can't tell if it arrived. **`snmpinform`** waits for a Response, and reports a timeout when no one accepts it.
+
+**Next:** the path capstone, `snmp-monitoring-capstone`. A v3-secured agent, a real link failure, and you build every piece.

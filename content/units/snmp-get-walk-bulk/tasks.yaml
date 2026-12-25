@@ -1,0 +1,62 @@
+# Objectives + verification for snmp-get-walk-bulk.
+# The agent boots fully configured; this lab is about the manager's tools,
+# so the checks confirm the behaviors the learner explores rather than a
+# config they wrote. Each check is read-only and idempotent.
+#
+# JSON-wrap pattern (docs/curriculum/snmp-fundamentals.md): net-snmp prints
+# text, so each check runs on nms and wraps the result with jq.
+
+objectives:
+  - id: getnext-follows-sysname
+    description: "GETNEXT from sysName.0 returns the next object in the tree, sysLocation.0."
+    display_command: "docker exec -it clab-snmp-get-walk-bulk-nms snmpgetnext -v2c -c nn-monitor 10.0.0.11 sysName.0"
+    check:
+      node: nms
+      command: "snmpgetnext -Oqv -v2c -c nn-monitor -t 2 -r 1 10.0.0.11 sysName.0 | jq -R '{value: .}'"
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "NetworkNinjas Lab, Rack 2"
+    hint: >
+      GETNEXT never returns the OID you asked for; it returns the first one
+      AFTER it. sysName is .1.1.5, and the next object in the system group is
+      sysLocation (.1.1.6).
+
+  - id: numeric-output
+    description: "With -On, the agent's answer is printed with the full numeric OID .1.3.6.1.2.1.1.5.0."
+    display_command: "docker exec -it clab-snmp-get-walk-bulk-nms snmpget -On -v2c -c nn-monitor 10.0.0.11 sysName.0"
+    check:
+      node: nms
+      command: "snmpget -On -v2c -c nn-monitor -t 2 -r 1 10.0.0.11 sysName.0 | jq -R '{value: .}'"
+      parse: json
+      assert:
+        path: "$.value"
+        contains: ".1.3.6.1.2.1.1.5.0 = STRING: edge-sw-01"
+    hint: "-On swaps the MIB name for the numeric OID that actually travels on the wire."
+
+  - id: bulkwalk-matches-walk
+    description: "snmpbulkwalk returns exactly the same interface descriptions as snmpwalk."
+    display_command: "docker exec -it clab-snmp-get-walk-bulk-nms snmpbulkwalk -v2c -c nn-monitor 10.0.0.11 ifDescr"
+    check:
+      node: nms
+      command: "([ \"$(snmpwalk -Oqv -v2c -c nn-monitor 10.0.0.11 ifDescr)\" = \"$(snmpbulkwalk -Oqv -v2c -c nn-monitor 10.0.0.11 ifDescr)\" ] && echo match || echo differ) | jq -R '{value: .}'"
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "match"
+    hint: "GETBULK changes how many objects come back per packet, never which objects."
+
+  - id: bulk-saves-requests
+    description: "Walking the system group with GETBULK takes fewer requests than with GETNEXT."
+    display_command: "docker exec -it clab-snmp-get-walk-bulk-nms sh -c \"snmpbulkwalk -d -v2c -c nn-monitor 10.0.0.11 system 2>&1 | grep -c '^Sending'\""
+    check:
+      node: nms
+      # -d dumps every packet; each request starts with a "Sending N bytes" line.
+      command: "w=$(snmpwalk -d -v2c -c nn-monitor 10.0.0.11 system 2>&1 | grep -c '^Sending'); b=$(snmpbulkwalk -d -v2c -c nn-monitor 10.0.0.11 system 2>&1 | grep -c '^Sending'); jq -n --argjson w \"$w\" --argjson b \"$b\" '{walk: $w, bulk: $b, saved: ($w - $b)}'"
+      parse: json
+      assert:
+        path: "$.saved"
+        greater_than: 0
+    hint: >
+      Count the "Sending" lines in the -d debug output for snmpwalk and for
+      snmpbulkwalk. One GETNEXT per object versus up to 10 objects per GETBULK.

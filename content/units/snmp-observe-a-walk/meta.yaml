@@ -17,10 +17,7 @@ runtime:
   images: [alpine]
   est_boot_seconds: 15
 
-# Kept `planned` to match paths/snmp-fundamentals.yaml. The manifest is what
-# decides whether this unit is listed and indexed (sitemap.ts reads the manifest,
-# not this field), but keep the two in agreement anyway. Flip both together once
-# the lab has been through a real `containerlab deploy` on Linux (see the
-# TO-CONFIRM block in topology.clab.yml).
-status: planned
+# Keep in agreement with paths/snmp-fundamentals.yaml. Published after a real
+# `containerlab deploy` passed all three tasks.yaml checks.
+status: published
 version: 1
