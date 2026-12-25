@@ -16,7 +16,7 @@ mode: guided
 runtime:
   nodes: 2
   est_ram_mb: 512
-  images: [frrouting/frr]
+  images: [quay.io/frrouting/frr]
   est_boot_seconds: 20
 
 status: published
