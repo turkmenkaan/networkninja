@@ -47,7 +47,10 @@ topology:
         - configs/agent/snmpd.conf:/etc/snmp/snmpd.conf
       # Install the daemon + tools, then run snmpd in the foreground (so the
       # container's main process is snmpd and it stays up).
-      # -f = foreground, -Lo = log to stdout, -c = config path.
+      # -f = foreground, -Lo = log to stdout, -C -c = read ONLY this config
+      # file. Without -C, -c is read IN ADDITION to the default search path,
+      # which already includes /etc/snmp/snmpd.conf, so every directive would
+      # be applied twice (e.g. each trap2sink sends every trap twice).
       #
       # The `[ -f ... ]` guard exists because a failed bind mount is silent:
       # Docker creates the host side as an empty DIRECTORY when it cannot see
@@ -61,7 +64,7 @@ topology:
         did not land - on macOS this happens when the lab directory sits outside
         the paths your Docker VM shares (usually only your home directory).';
         exit 1; fi &&
-        snmpd -f -Lo -c /etc/snmp/snmpd.conf"
+        snmpd -f -Lo -C -c /etc/snmp/snmpd.conf"
       exec:
         - ip addr add 10.0.0.11/24 dev eth1
 
