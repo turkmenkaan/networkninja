@@ -1,13 +1,20 @@
 /**
  * Authorization for the local authoring panel.
  *
- * Two independent gates, both of which must pass:
+ * Two separate questions, and they now have different answers:
  *
- *   1. Environment. The panel writes to content/, which only exists and is only
- *      writable under `npm run dev`. In a deployed lambda the directory is not
- *      in the bundle at all and the filesystem is read-only, so the panel is
- *      switched off entirely rather than failing halfway through a write.
- *   2. Identity. The signed-in Supabase user must appear in `admin_users`.
+ *   1. May the panel run here at all? Yes wherever it can establish identity,
+ *      which since publish state moved into the database includes production:
+ *      releasing a unit is a database write, and the deployed site is where you
+ *      want to do it. Gated on Supabase env being present, so a misconfigured
+ *      deployment has no panel rather than a broken one.
+ *   2. May it write CONTENT FILES here? Only under `npm run dev`. content/ is
+ *      not in the deployed bundle (Next's tracer cannot see the CONTENT_DIR
+ *      expression in lib/content/paths.ts) and a lambda filesystem is read-only,
+ *      so MDX editing stays local rather than failing halfway through a write.
+ *
+ * Identity is required for both: the signed-in Supabase user must appear in
+ * `admin_users`.
  *
  * The middleware matcher excludes `api/` (see web/src/middleware.ts), so every
  * admin route calls requireAdmin() itself. There is no middleware redirect to
@@ -28,9 +35,27 @@ export interface AdminUser {
 
 /**
  * Whether the panel may run in this environment at all. Exported so pages and
- * routes can `notFound()` early, keeping /admin off the deployed site.
+ * routes can `notFound()` early.
+ *
+ * Env-based rather than `NODE_ENV !== "production"`, which is what it used to
+ * be: the panel now ships to the deployed site, where its job is to flip
+ * publish state in the database. Failing on missing env is the safe direction,
+ * because without the secret key there is no way to check the allowlist and so
+ * no way to authorize anyone.
  */
 export function adminPanelEnabled(): boolean {
+  return Boolean(
+    process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.SUPABASE_SECRET_KEY,
+  );
+}
+
+/**
+ * Whether the panel may write to content/ here. Local dev only.
+ *
+ * Guards the MDX editor, the draft autosave and the preview pane. Everything
+ * status-related is a database write and is NOT gated on this.
+ */
+export function adminContentWritesEnabled(): boolean {
   return process.env.NODE_ENV !== "production";
 }
 

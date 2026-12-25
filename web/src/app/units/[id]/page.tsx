@@ -8,7 +8,9 @@ import {
   findPathForUnit,
 } from "@/lib/content/paths";
 import type { PathFlatUnit } from "@/lib/content/types";
+import { isLive } from "@/lib/content/types";
 import { Mdx } from "@/components/Mdx";
+import { UnitComingSoon } from "@/components/UnitComingSoon";
 import { SolutionReveal } from "@/components/SolutionReveal";
 import {
   DifficultyBadge,
@@ -36,11 +38,19 @@ export function generateMetadata({
   params: { id: string };
 }): Metadata {
   const meta = loadUnitMeta(params.id);
-  if (!meta) return { title: "Unit not found" };
+  // A draft unit 404s in the component, so it must not advertise its title here
+  // either: otherwise the 404 page comes back named after the hidden unit.
+  if (!meta || meta.status === "draft") return { title: "Unit not found" };
   return {
     title: meta.title,
     description: meta.summary,
     alternates: { canonical: `/units/${meta.id}` },
+    // A planned unit is a real page but not one to index. Keeping it out of
+    // search results is what makes it safe to deploy work before publishing it,
+    // and the noindex lifts on its own in the build that publishes it.
+    ...(isLive(meta.status)
+      ? {}
+      : { robots: { index: false, follow: true } }),
   };
 }
 
@@ -49,6 +59,22 @@ export default function UnitPage({ params }: { params: { id: string } }) {
   if (!unit) notFound();
 
   const { meta } = unit;
+
+  // The release gate. Both branches return BEFORE any content is rendered, so
+  // an unreleased unit's prose never reaches the HTML even though a page is
+  // prerendered for every unit on disk (it has to be: the build after a Publish
+  // needs a page to fill). meta.status already carries the database's override,
+  // applied in readUnitMeta.
+  //
+  // draft and planned are treated differently on purpose, following the
+  // definitions in content/README.md: draft is "not listed anywhere", so it
+  // stays the escape hatch for something that must not be visible at all, while
+  // planned is announced-but-unbuilt and gets an honest holding page.
+  if (meta.status === "draft") notFound();
+  if (!isLive(meta.status)) {
+    return <UnitComingSoon meta={meta} />;
+  }
+
   const isLab = meta.type === "lab";
   const ctx = findPathForUnit(params.id);
   const prev = ctx && ctx.index > 0 ? ctx.flat[ctx.index - 1] : null;

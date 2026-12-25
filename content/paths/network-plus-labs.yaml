@@ -96,6 +96,6 @@ modules:
   - id: troubleshooting
     title: "The Troubleshooting Gauntlet"
     units:
-      - { id: netplus-performance-and-interface-errors,  status: planned }
-      - { id: netplus-broken-layer2-loop,                status: planned }
-      - { id: netplus-troubleshooting-gauntlet,          status: planned }
+      - { id: netplus-performance-and-interface-errors,  status: published }
+      - { id: netplus-broken-layer2-loop,                status: published }
+      - { id: netplus-troubleshooting-gauntlet,          status: published }

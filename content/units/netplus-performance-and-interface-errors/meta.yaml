@@ -1,0 +1,12 @@
+id: netplus-performance-and-interface-errors
+type: lesson
+title: "Performance, Counters, and the MTU Trap"
+summary: "Users report slow. Counters report why. And one fault in here is invisible to every test that fits in a single packet."
+path: network-plus-labs
+module: troubleshooting
+difficulty: intermediate
+estimated_minutes: 18
+prerequisites: [netplus-monitoring-and-logging]
+tags: [network-plus, performance, counters, mtu, duplex, jitter]
+status: published
+version: 1

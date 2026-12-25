@@ -1,0 +1,116 @@
+# Performance, Counters, and the MTU Trap
+
+Every interface is up. Every light is green. Every ping succeeds. And the ticket says "the network is slow."
+
+That ticket is not a measurement, it is a feeling. Turn it into a number, then find the counter that explains the number. One fault in here passes every test that fits in a single packet, which is why it costs people afternoons.
+
+## Translate the complaint
+
+Five things people mean by slow, and they are not interchangeable.
+
+**Bandwidth** is the link's rated capacity, the number on the purchase order. A ceiling, not a promise.
+
+**Throughput** is what you actually get. Always lower than bandwidth, and the only one of the two you can measure.
+
+**Latency** is delay: how long one packet takes to get there, one way or round trip.
+
+**Jitter** is the variation in that latency. An average of 20 ms sounds fine until half the packets arrive at 5 ms and the rest at 200 ms.
+
+**Packet loss** is the fraction that never arrives at all.
+
+These fail differently for different applications. A file copy cares about throughput and absorbs latency happily. A voice call tolerates modest loss (20 ms of missing audio is a click nobody reports) but jitter wrecks it. An interactive session cares about latency and nothing else: 300 ms feels broken while a saturated 1 Gbps link at 2 ms feels fine.
+
+<MessageTimeline
+  eyebrow="Same average delay, two very different calls"
+  phases={[
+    { type: "burst", label: "steady 20 ms", sublabel: "usable for voice", bars: [46, 48, 45, 47, 46, 49, 45, 47], accent: "blade" },
+    { type: "burst", label: "jitter, same average", sublabel: "unusable for voice", bars: [22, 96, 38, 112, 26, 84, 118, 34], accent: "sakura" },
+  ]}
+  axisLabel="per-packet delay"
+  timeLabel="packets, in order"
+  caption={<>Average both sides and you get roughly the same latency. A monitoring system that graphs only the average shows you two healthy links, and one of them cannot carry a phone call.</>}
+/>
+
+So ask for the measurement: which application, which direction, what time of day, and slow compared to what.
+
+## Congestion and bottlenecks
+
+A path is only as fast as its narrowest hop: the **bottleneck**. Every performance problem that is not a fault is a bottleneck somewhere, often a 1 Gbps access layer feeding a 100 Mbps uplink installed in 2009.
+
+**Congestion** is what happens there when arrivals outpace departures: packets queue, and when the queue fills they get dropped. Queueing shows up as latency, dropping as loss. And **buffer bloat**: bigger queues trade loss for latency, the wrong trade for interactive traffic that would rather lose a packet than wait behind a backup job.
+
+## Interface counters
+
+Counters are where "slow" becomes evidence. Read each for what it implies.
+
+- **CRC / FCS errors**: the frame arrived corrupted, its checksum no longer matching. Suspect cabling, connectors, interference or a failing transceiver.
+- **Runts**: frames shorter than 64 bytes, classically a collision artifact.
+- **Giants**: frames larger than the interface will accept. Usually not a fault but an MTU or tagging disagreement.
+- **Drops**: nothing was wrong with the frame. The queue was full. This is congestion, not corruption.
+- **Collisions and late collisions**: collisions are normal on a half-duplex segment. **Late** collisions are not, and point at a duplex mismatch or an over-long segment.
+
+One distinction matters most, because getting it backwards sends you to the wrong floor of the building: **errors mean corruption, drops mean congestion.** Errors send you to a cable, a patch panel or an SFP. Drops send you to a bottleneck.
+
+Read them with `ip -s link show <iface>` for the summary, `ethtool -S <iface>` for the driver's much fuller set, and `show interfaces` on a switch. They come from the same places [monitoring and logging](/units/netplus-monitoring-and-logging) taught you to collect, and they count the frames dissected in [OSI and encapsulation](/units/netplus-osi-and-encapsulation).
+
+Counters are **cumulative since boot**, which separates people who use them from people who quote them. A non-zero count is not a problem, it is a history, maybe of one bad afternoon two years ago. What matters is whether it is **increasing** under load: read it, generate traffic, read it again.
+
+### An honest note about this lab environment
+
+CRC errors, runts and late collisions are physical-layer artifacts. This path's labs are containers joined by virtual ethernet pairs: no cable to damage, no interference, no transceiver to fail, duplex always full. Those counters exist on every interface you inspect and stay at zero.
+
+So this unit teaches them by meaning and by symptom pattern. The labs in this path do not manufacture them, and none will show you a CRC error. When you meet one it will be on real copper, and you will know it means corruption and the answer is physical.
+
+## Duplex mismatch, by symptom
+
+One end is hard-set to full duplex, the other autonegotiated to half. Nobody gets an alarm. The pattern:
+
+The link comes up. Small transfers work perfectly, which is why the ping that "proves the network is fine" proves nothing. Throughput collapses under load, usually in one direction. The half-duplex side logs **late collisions**; the full-duplex side logs **CRC errors**.
+
+That combination is a signature: a configuration disagreement between two devices, not a cable fault. Make both ends agree.
+
+## MTU, jumbo frames, and the blackhole
+
+**MTU** (maximum transmission unit) is the largest payload an interface will carry in one frame. Ethernet's default is **1500 bytes**. **Jumbo frames** raise it, typically to **9000**, cutting per-packet overhead for storage and backup traffic. The catch is absolute: they help only if **every device in the path agrees**, and one 1500-byte interface in the middle turns the idea into a fault.
+
+When a packet is too large for the next hop, something has to give. IPv4 routers could historically **fragment**, chopping it up for the destination to reassemble. IPv6 routers **never** fragment in transit. Modern practice on both sets the **Don't Fragment** bit and relies on **Path MTU Discovery**: send big, and let the network tell you when it does not fit.
+
+PMTUD works by a router sending back an ICMP message: "fragmentation needed" in IPv4, "packet too big" in ICMPv6. The sender reads the MTU out of that message and shrinks. It depends entirely on that one ICMP packet getting home.
+
+Filter it, and you get a **PMTUD blackhole**.
+
+<PacketExchange
+  eyebrow="Why the file transfer hangs and SSH does not"
+  actors={[
+    { id: "sender", label: "Sender", sublabel: "MTU 1500, DF set" },
+    { id: "router", label: "Router", sublabel: "next hop MTU 1400" },
+    { id: "receiver", label: "Receiver", sublabel: "waiting" },
+  ]}
+  messages={[
+    { from: "sender", to: "router", label: "SYN, 60 bytes", note: "small enough to fit anywhere" },
+    { from: "router", to: "receiver", label: "forwarded", dashed: true },
+    { from: "receiver", to: "sender", label: "SYN/ACK", note: "session establishes, login succeeds", dashed: true },
+    { from: "sender", to: "router", label: "1500-byte segment, DF set", note: "the transfer starts" },
+    { from: "router", to: "sender", label: "ICMP fragmentation needed, MTU 1400", note: "dropped by a filter, never arrives", dashed: true, accent: "sakura" },
+    { from: "sender", to: "router", label: "same 1500 bytes, again", note: "the sender learned nothing, so it just retries", accent: "muted" },
+  ]}
+  caption={<>The handshake is small, so it works. The data is large, so it vanishes. Nothing logs an error, because from the sender's point of view the packet left and from the router's point of view it did its job and told someone.</>}
+/>
+
+Read that ticket again. **"SSH connects but a file transfer hangs" is an MTU symptom, not an SSH problem.** Setup is small, bulk data is not, and a blackhole cuts precisely between them. Anyone who blocks ICMP wholesale has built this, one more reason [ICMP is not optional](/units/netplus-ports-protocols-and-traffic-types).
+
+To find it, send a packet of known size, forbidden to fragment:
+
+```
+ping -M do -s 1472 10.0.20.14
+```
+
+1472 bytes of payload plus 8 bytes of ICMP header plus 20 of IPv4 header is exactly 1500, so the probe either crosses a clean 1500-byte path or tells you it cannot. Walk the size down until it succeeds and you have measured the real path MTU without any router's help. Note that busybox's `ping` does not support `-M`, so you need the real `iputils` build, which is why the lab images carry it.
+
+The production version is almost never someone typing the wrong MTU. It is a **tunnel**, which silently lowers the usable MTU by whatever its headers cost: GRE takes 24 bytes, so a 1500-byte path inside the tunnel has 1476 bytes of room. Build a tunnel, forget the overhead, filter ICMP at the edge for good measure, and you have a network where logins work and backups hang.
+
+## What's next
+
+You have the vocabulary for slow and the counters that explain it. Now take a network someone else broke. `netplus-broken-layer2-loop` gives you intermittent connectivity, duplicate ping replies, ARP entries that will not sit still and a switch CPU pinned at 100 percent, and no hint about which is cause and which is consequence.
+
+After that, `netplus-troubleshooting-gauntlet` hides four independent faults across four layers in six nodes, one of them the MTU trap above.

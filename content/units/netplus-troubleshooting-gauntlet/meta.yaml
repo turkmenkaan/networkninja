@@ -1,0 +1,21 @@
+id: netplus-troubleshooting-gauntlet
+type: lab
+title: "The Troubleshooting Gauntlet"
+summary: "Four faults, four layers, one morning. Nobody tells you how many there are or where they live. Work the method, fix in priority order, and write down what you found."
+path: network-plus-labs
+module: troubleshooting
+difficulty: advanced
+estimated_minutes: 60
+prerequisites: [netplus-broken-layer2-loop, netplus-troubleshooting-methodology, lab-environment-setup]
+tags: [network-plus, lab, broken, capstone, troubleshooting, mtu, dns]
+mode: broken
+
+# Ignored in Tier 1; consumed by the Tier 2 runner for scheduling/sizing.
+runtime:
+  nodes: 6
+  est_ram_mb: 768
+  images: [alpine]
+  est_boot_seconds: 45
+
+status: published
+version: 1

@@ -1,0 +1,1123 @@
+{
+  "generatedAt": "2026-09-25T22:04:19.658Z",
+  "units": [
+    {
+      "id": "bgp-advertising-prefixes",
+      "title": "Getting Prefixes Into BGP: network vs redistribute",
+      "type": "lesson",
+      "mode": null,
+      "difficulty": "beginner",
+      "estimated_minutes": 12,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "bgp-fundamentals",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "bgp-advertising-routes",
+      "title": "Advertising Routes Over eBGP",
+      "type": "lab",
+      "mode": "guided",
+      "difficulty": "beginner",
+      "estimated_minutes": 25,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "bgp-fundamentals",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "bgp-as-path-and-next-hop",
+      "title": "AS_PATH and NEXT_HOP in Best-Path",
+      "type": "lesson",
+      "mode": null,
+      "difficulty": "intermediate",
+      "estimated_minutes": 12,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "bgp-fundamentals",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "bgp-as-path-prepend",
+      "title": "Steer Inbound Traffic with AS_PATH Prepending",
+      "type": "lab",
+      "mode": "guided",
+      "difficulty": "intermediate",
+      "estimated_minutes": 28,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "bgp-fundamentals",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "bgp-attribute-types",
+      "title": "BGP Path Attributes: the Four Categories",
+      "type": "lesson",
+      "mode": null,
+      "difficulty": "intermediate",
+      "estimated_minutes": 13,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "bgp-fundamentals",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "bgp-autonomous-systems",
+      "title": "Autonomous Systems & ASNs",
+      "type": "lesson",
+      "mode": null,
+      "difficulty": "beginner",
+      "estimated_minutes": 12,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "bgp-fundamentals",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "bgp-best-path-algorithm",
+      "title": "The BGP Best-Path Algorithm, Top to Bottom",
+      "type": "lesson",
+      "mode": null,
+      "difficulty": "intermediate",
+      "estimated_minutes": 15,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "bgp-fundamentals",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "bgp-communities",
+      "title": "BGP Communities: Tags That Travel",
+      "type": "lesson",
+      "mode": null,
+      "difficulty": "intermediate",
+      "estimated_minutes": 14,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "bgp-fundamentals",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "bgp-ebgp-capstone",
+      "title": "Capstone: Three Autonomous Systems",
+      "type": "lab",
+      "mode": "challenge",
+      "difficulty": "intermediate",
+      "estimated_minutes": 35,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "bgp-fundamentals",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "bgp-ebgp-peering",
+      "title": "Your First eBGP Peering",
+      "type": "lab",
+      "mode": "guided",
+      "difficulty": "beginner",
+      "estimated_minutes": 25,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "bgp-fundamentals",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "bgp-ebgp-vs-ibgp",
+      "title": "eBGP vs iBGP: One Protocol, Two Rule Sets",
+      "type": "lesson",
+      "mode": null,
+      "difficulty": "beginner",
+      "estimated_minutes": 12,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "bgp-fundamentals",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "bgp-filter-with-prefix-lists",
+      "title": "Filter Inbound Routes with a Prefix List",
+      "type": "lab",
+      "mode": "guided",
+      "difficulty": "intermediate",
+      "estimated_minutes": 25,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "bgp-fundamentals",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "bgp-ibgp-capstone",
+      "title": "Capstone: Build a Transit AS",
+      "type": "lab",
+      "mode": "challenge",
+      "difficulty": "intermediate",
+      "estimated_minutes": 45,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "bgp-fundamentals",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "bgp-ibgp-full-mesh",
+      "title": "The iBGP Full Mesh (and Why It Doesn't Scale)",
+      "type": "lesson",
+      "mode": null,
+      "difficulty": "beginner",
+      "estimated_minutes": 12,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "bgp-fundamentals",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "bgp-ibgp-peering",
+      "title": "iBGP Over Loopbacks",
+      "type": "lab",
+      "mode": "guided",
+      "difficulty": "beginner",
+      "estimated_minutes": 25,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "bgp-fundamentals",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "bgp-influence-local-pref",
+      "title": "Steer Outbound Traffic with LOCAL_PREF",
+      "type": "lab",
+      "mode": "guided",
+      "difficulty": "intermediate",
+      "estimated_minutes": 25,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "bgp-fundamentals",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "bgp-local-pref-and-med",
+      "title": "LOCAL_PREF and MED: Steering Traffic",
+      "type": "lesson",
+      "mode": null,
+      "difficulty": "intermediate",
+      "estimated_minutes": 14,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "bgp-fundamentals",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "bgp-loopback-peering-and-igp",
+      "title": "Peering on Loopbacks (and Why You Need an IGP)",
+      "type": "lesson",
+      "mode": null,
+      "difficulty": "beginner",
+      "estimated_minutes": 13,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "bgp-fundamentals",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "bgp-med-and-tiebreakers",
+      "title": "MED and the Tie-Breaker Ladder",
+      "type": "lab",
+      "mode": "guided",
+      "difficulty": "intermediate",
+      "estimated_minutes": 25,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "bgp-fundamentals",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "bgp-next-hop-self",
+      "title": "Fixing the iBGP Next-Hop",
+      "type": "lab",
+      "mode": "guided",
+      "difficulty": "intermediate",
+      "estimated_minutes": 30,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "bgp-fundamentals",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "bgp-observe-a-session",
+      "title": "Reading a Live BGP Session",
+      "type": "lab",
+      "mode": "guided",
+      "difficulty": "beginner",
+      "estimated_minutes": 20,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "bgp-fundamentals",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "bgp-path-selection-capstone",
+      "title": "Capstone: Engineer a Dual-Homed Edge",
+      "type": "lab",
+      "mode": "challenge",
+      "difficulty": "advanced",
+      "estimated_minutes": 40,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "bgp-fundamentals",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "bgp-path-vector",
+      "title": "Path-Vector Routing: How BGP Sees the Internet",
+      "type": "lesson",
+      "mode": null,
+      "difficulty": "beginner",
+      "estimated_minutes": 14,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "bgp-fundamentals",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "bgp-policy-capstone",
+      "title": "Capstone: Build an ISP Edge Policy",
+      "type": "lab",
+      "mode": "challenge",
+      "difficulty": "advanced",
+      "estimated_minutes": 40,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "bgp-fundamentals",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "bgp-prefix-lists",
+      "title": "Prefix Lists: Filtering by Network",
+      "type": "lesson",
+      "mode": null,
+      "difficulty": "intermediate",
+      "estimated_minutes": 13,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "bgp-fundamentals",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "bgp-route-maps",
+      "title": "Route Maps: the Policy Swiss Army Knife",
+      "type": "lesson",
+      "mode": null,
+      "difficulty": "intermediate",
+      "estimated_minutes": 14,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "bgp-fundamentals",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "bgp-route-maps-and-communities",
+      "title": "Tag Routes with Communities and no-export",
+      "type": "lab",
+      "mode": "guided",
+      "difficulty": "intermediate",
+      "estimated_minutes": 30,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "bgp-fundamentals",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "bgp-sessions-and-messages",
+      "title": "BGP Sessions & Messages: TCP/179, the Four Messages, and the State Machine",
+      "type": "lesson",
+      "mode": null,
+      "difficulty": "beginner",
+      "estimated_minutes": 15,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "bgp-fundamentals",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "bgp-weight-and-origin",
+      "title": "Weight and Origin: the Local Lever and the Tie-Breaker",
+      "type": "lesson",
+      "mode": null,
+      "difficulty": "intermediate",
+      "estimated_minutes": 11,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "bgp-fundamentals",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "bgp-why-bgp-exists",
+      "title": "Why BGP Exists",
+      "type": "lesson",
+      "mode": null,
+      "difficulty": "beginner",
+      "estimated_minutes": 12,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "bgp-fundamentals",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "bgp-why-ibgp",
+      "title": "Why iBGP Exists",
+      "type": "lesson",
+      "mode": null,
+      "difficulty": "beginner",
+      "estimated_minutes": 13,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "bgp-fundamentals",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "lab-environment-setup",
+      "title": "Set Up Your Lab Environment",
+      "type": "lesson",
+      "mode": null,
+      "difficulty": "beginner",
+      "estimated_minutes": 10,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "bgp-fundamentals",
+          "status": "published"
+        },
+        {
+          "pathId": "network-plus-labs",
+          "status": "published"
+        },
+        {
+          "pathId": "snmp-fundamentals",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "netplus-acls-and-segmentation",
+      "title": "ACLs and Segmentation",
+      "type": "lab",
+      "mode": "guided",
+      "difficulty": "intermediate",
+      "estimated_minutes": 40,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "network-plus-labs",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "netplus-addressing-capstone",
+      "title": "Addressing Capstone",
+      "type": "lab",
+      "mode": "challenge",
+      "difficulty": "intermediate",
+      "estimated_minutes": 35,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "network-plus-labs",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "netplus-broken-addressing",
+      "title": "Broken Addressing",
+      "type": "lab",
+      "mode": "broken",
+      "difficulty": "beginner",
+      "estimated_minutes": 30,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "network-plus-labs",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "netplus-broken-firewall-policy",
+      "title": "Broken Firewall Policy",
+      "type": "lab",
+      "mode": "broken",
+      "difficulty": "intermediate",
+      "estimated_minutes": 40,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "network-plus-labs",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "netplus-broken-layer2-loop",
+      "title": "Broken: The Redundant Link",
+      "type": "lab",
+      "mode": "broken",
+      "difficulty": "intermediate",
+      "estimated_minutes": 35,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "network-plus-labs",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "netplus-broken-name-resolution",
+      "title": "Broken Name Resolution",
+      "type": "lab",
+      "mode": "broken",
+      "difficulty": "intermediate",
+      "estimated_minutes": 35,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "network-plus-labs",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "netplus-broken-vlan-trunk",
+      "title": "Broken VLAN Trunk",
+      "type": "lab",
+      "mode": "broken",
+      "difficulty": "beginner",
+      "estimated_minutes": 30,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "network-plus-labs",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "netplus-build-an-addressing-plan",
+      "title": "Build an Addressing Plan",
+      "type": "lab",
+      "mode": "guided",
+      "difficulty": "beginner",
+      "estimated_minutes": 30,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "network-plus-labs",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "netplus-build-vlans-and-a-trunk",
+      "title": "Build VLANs and a Trunk",
+      "type": "lab",
+      "mode": "guided",
+      "difficulty": "beginner",
+      "estimated_minutes": 30,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "network-plus-labs",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "netplus-common-attacks",
+      "title": "Attacks You Should Recognize on Sight",
+      "type": "lesson",
+      "mode": null,
+      "difficulty": "beginner",
+      "estimated_minutes": 18,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "network-plus-labs",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "netplus-configure-dhcp-and-dns",
+      "title": "Configure DHCP and DNS",
+      "type": "lab",
+      "mode": "guided",
+      "difficulty": "intermediate",
+      "estimated_minutes": 35,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "network-plus-labs",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "netplus-configure-nat-and-pat",
+      "title": "Configure NAT and PAT",
+      "type": "lab",
+      "mode": "guided",
+      "difficulty": "intermediate",
+      "estimated_minutes": 30,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "network-plus-labs",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "netplus-dhcp-and-dora",
+      "title": "DHCP and the DORA Exchange",
+      "type": "lesson",
+      "mode": null,
+      "difficulty": "beginner",
+      "estimated_minutes": 16,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "network-plus-labs",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "netplus-dns-fundamentals",
+      "title": "DNS: Hierarchy, Records, and Resolution",
+      "type": "lesson",
+      "mode": null,
+      "difficulty": "beginner",
+      "estimated_minutes": 17,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "network-plus-labs",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "netplus-ipv4-addressing-and-subnetting",
+      "title": "IPv4 Addressing and Subnetting",
+      "type": "lesson",
+      "mode": null,
+      "difficulty": "beginner",
+      "estimated_minutes": 18,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "network-plus-labs",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "netplus-ipv6-and-dual-stack",
+      "title": "IPv6 and Dual Stack",
+      "type": "lesson",
+      "mode": null,
+      "difficulty": "beginner",
+      "estimated_minutes": 14,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "network-plus-labs",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "netplus-layer-by-layer-triage",
+      "title": "Layer-by-Layer Triage",
+      "type": "lab",
+      "mode": "broken",
+      "difficulty": "beginner",
+      "estimated_minutes": 30,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "network-plus-labs",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "netplus-monitoring-and-logging",
+      "title": "Monitoring and Logging",
+      "type": "lesson",
+      "mode": null,
+      "difficulty": "beginner",
+      "estimated_minutes": 17,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "network-plus-labs",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "netplus-nat-pat-and-gateway-redundancy",
+      "title": "NAT, PAT, and Gateway Redundancy",
+      "type": "lesson",
+      "mode": null,
+      "difficulty": "beginner",
+      "estimated_minutes": 16,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "network-plus-labs",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "netplus-operations-capstone",
+      "title": "Operations Capstone",
+      "type": "lab",
+      "mode": "challenge",
+      "difficulty": "advanced",
+      "estimated_minutes": 50,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "network-plus-labs",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "netplus-osi-and-encapsulation",
+      "title": "The OSI Model and Encapsulation",
+      "type": "lesson",
+      "mode": null,
+      "difficulty": "beginner",
+      "estimated_minutes": 14,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "network-plus-labs",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "netplus-performance-and-interface-errors",
+      "title": "Performance, Counters, and the MTU Trap",
+      "type": "lesson",
+      "mode": null,
+      "difficulty": "intermediate",
+      "estimated_minutes": 18,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "network-plus-labs",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "netplus-ports-protocols-and-traffic-types",
+      "title": "Ports, Protocols, and Traffic Types",
+      "type": "lesson",
+      "mode": null,
+      "difficulty": "beginner",
+      "estimated_minutes": 14,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "network-plus-labs",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "netplus-remote-access-and-vpn",
+      "title": "Remote Access and VPNs",
+      "type": "lesson",
+      "mode": null,
+      "difficulty": "beginner",
+      "estimated_minutes": 17,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "network-plus-labs",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "netplus-router-on-a-stick",
+      "title": "Router on a Stick",
+      "type": "lab",
+      "mode": "guided",
+      "difficulty": "beginner",
+      "estimated_minutes": 30,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "network-plus-labs",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "netplus-routing-and-route-selection",
+      "title": "Routing and Route Selection",
+      "type": "lesson",
+      "mode": null,
+      "difficulty": "beginner",
+      "estimated_minutes": 16,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "network-plus-labs",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "netplus-routing-capstone",
+      "title": "Routing Capstone",
+      "type": "lab",
+      "mode": "challenge",
+      "difficulty": "intermediate",
+      "estimated_minutes": 40,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "network-plus-labs",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "netplus-security-concepts-and-zones",
+      "title": "Security Concepts and Network Zones",
+      "type": "lesson",
+      "mode": null,
+      "difficulty": "beginner",
+      "estimated_minutes": 17,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "network-plus-labs",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "netplus-services-capstone",
+      "title": "Services Capstone",
+      "type": "lab",
+      "mode": "challenge",
+      "difficulty": "intermediate",
+      "estimated_minutes": 45,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "network-plus-labs",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "netplus-static-routing-and-default-route",
+      "title": "Static Routes and a Floating Backup",
+      "type": "lab",
+      "mode": "guided",
+      "difficulty": "beginner",
+      "estimated_minutes": 30,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "network-plus-labs",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "netplus-switching-and-mac-learning",
+      "title": "Switching and MAC Learning",
+      "type": "lesson",
+      "mode": null,
+      "difficulty": "beginner",
+      "estimated_minutes": 14,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "network-plus-labs",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "netplus-switching-capstone",
+      "title": "Switching Capstone",
+      "type": "lab",
+      "mode": "challenge",
+      "difficulty": "intermediate",
+      "estimated_minutes": 35,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "network-plus-labs",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "netplus-syslog-and-snmp-monitoring",
+      "title": "Syslog and SNMP Monitoring",
+      "type": "lab",
+      "mode": "guided",
+      "difficulty": "intermediate",
+      "estimated_minutes": 40,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "network-plus-labs",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "netplus-toolbox-tour",
+      "title": "A Guided Tour of the Toolbox",
+      "type": "lab",
+      "mode": "guided",
+      "difficulty": "beginner",
+      "estimated_minutes": 25,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "network-plus-labs",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "netplus-troubleshooting-gauntlet",
+      "title": "The Troubleshooting Gauntlet",
+      "type": "lab",
+      "mode": "broken",
+      "difficulty": "advanced",
+      "estimated_minutes": 60,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "network-plus-labs",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "netplus-troubleshooting-methodology",
+      "title": "The Troubleshooting Methodology",
+      "type": "lesson",
+      "mode": null,
+      "difficulty": "beginner",
+      "estimated_minutes": 12,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "network-plus-labs",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "netplus-vlans-and-trunking",
+      "title": "VLANs and Trunking",
+      "type": "lesson",
+      "mode": null,
+      "difficulty": "beginner",
+      "estimated_minutes": 16,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "network-plus-labs",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "snmp-manager-agent-and-pdus",
+      "title": "Managers, Agents, and PDUs",
+      "type": "lesson",
+      "mode": null,
+      "difficulty": "beginner",
+      "estimated_minutes": 14,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "snmp-fundamentals",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "snmp-observe-a-walk",
+      "title": "Observe an SNMP Walk",
+      "type": "lab",
+      "mode": "guided",
+      "difficulty": "beginner",
+      "estimated_minutes": 20,
+      "metaStatus": "planned",
+      "manifests": [
+        {
+          "pathId": "snmp-fundamentals",
+          "status": "planned"
+        }
+      ]
+    },
+    {
+      "id": "snmp-oids-and-mibs",
+      "title": "OIDs and MIBs: How SNMP Names Things",
+      "type": "lesson",
+      "mode": null,
+      "difficulty": "beginner",
+      "estimated_minutes": 14,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "snmp-fundamentals",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "snmp-versions-and-communities",
+      "title": "Versions and Community Strings",
+      "type": "lesson",
+      "mode": null,
+      "difficulty": "beginner",
+      "estimated_minutes": 12,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "snmp-fundamentals",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "snmp-why-snmp-exists",
+      "title": "Why SNMP Exists",
+      "type": "lesson",
+      "mode": null,
+      "difficulty": "beginner",
+      "estimated_minutes": 12,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "snmp-fundamentals",
+          "status": "published"
+        }
+      ]
+    }
+  ]
+}
