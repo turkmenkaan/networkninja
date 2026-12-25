@@ -1,0 +1,117 @@
+# Path Capstone: Watch the Link Fall
+
+This is the whole path in one job. A new leaf switch, `dc-leaf-03`, is going into Rack 5, and the NOC has two demands. First, monitoring must poll it over **SNMPv3 only**: no community will ever read from this box. Second, when one of its links drops, the NOC wants to know **within a minute**, not at the next poll.
+
+Both nodes boot with **blank** configs. The agent grants nothing and sends nothing; the trap receiver accepts nothing. You build every piece, then prove it by polling a live counter and breaking a real link.
+
+## Topology
+
+<ASTopology
+  nodeShape="router"
+  eyebrow="Lab topology"
+  nodes={[
+    { id: "nms", name: "nms", sublabel: ["poller + snmptrapd", "eth1 10.0.0.10/24"], col: 0, row: 0 },
+    { id: "agent", name: "agent", sublabel: ["dc-leaf-03", "eth1 10.0.0.11/24", "eth2 (spare uplink)"], col: 1, row: 0 },
+  ]}
+  links={[
+    { from: "nms", to: "agent", label: "eth1: management, UDP 161 / 162" },
+  ]}
+  legend="Management LAN 10.0.0.0/24 on eth1. A second link, eth2, has no address: it is the port you'll break."
+  caption={<>The <strong>nms</strong> polls the agent and runs <code>snmptrapd</code> (logging to <code>/var/log/snmptrapd.log</code>). The <strong>agent</strong> has a second port, <code>eth2</code>, cabled to the nms with no IP address. Shut it down and the agent should report it.</>}
+/>
+
+## Deploy the lab
+
+Download the lab and unzip it (it includes both nodes' configs). From inside the unzipped folder, run:
+
+```bash
+containerlab deploy -t topology.clab.yml
+```
+
+Edit the configs from a shell on each node and reload after each change:
+
+```bash
+docker exec -it clab-snmp-monitoring-capstone-agent sh
+vi /etc/snmp/snmpd.conf          # then: pkill -HUP snmpd
+
+docker exec -it clab-snmp-monitoring-capstone-nms sh
+vi /etc/snmp/snmptrapd.conf      # then: pkill -HUP snmptrapd
+```
+
+## Your mission
+
+**Identity.** The agent reports `sysName` **`dc-leaf-03`**, `sysLocation` **`NetworkNinjas Lab, Rack 5`**, `sysContact` **`noc@networkninja.example`**.
+
+**Polling, v3 only.**
+
+- SNMPv3 user **`noc`**: **SHA** authentication with passphrase **`noc-auth-pass-26`**, **AES** privacy with passphrase **`noc-priv-pass-26`**.
+- `noc` is **read-only**, and only at **authPriv**.
+- **No SNMPv2c read access** of any kind.
+
+**Notifications.**
+
+- The agent sends **SNMPv2c traps** to the manager at `10.0.0.10`, with the trap community **`nn-traps`**.
+- The agent sends **linkDown** and **linkUp** notifications when any interface changes state.
+- The manager's `snmptrapd` **accepts and logs** notifications carrying `nn-traps`.
+
+**Prove it.**
+
+1. From the manager, as `noc` at authPriv, find eth1's ifIndex and read its 64-bit input counter.
+2. On the agent, shut the spare port and catch the **linkDown** in the trap log:
+   ```bash
+   docker exec -it clab-snmp-monitoring-capstone-agent ip link set eth2 down
+   ```
+3. Bring it back and catch the **linkUp**:
+   ```bash
+   docker exec -it clab-snmp-monitoring-capstone-agent ip link set eth2 up
+   ```
+
+The agent checks link state once a minute, so each notification can take up to 60 seconds to arrive. Keep the log open while you wait:
+
+```bash
+docker exec -it clab-snmp-monitoring-capstone-nms tail -f /var/log/snmptrapd.log
+```
+
+## Objectives
+
+- ✅ `noc` at authPriv reads eth1's `ifHCInOctets`, above zero.
+- ✅ Neither `public` nor `nn-traps` can read anything over SNMPv2c.
+- ✅ A **linkDown** notification for the downed port is in the manager's trap log.
+- ✅ A **linkUp** notification for the recovered port is in the manager's trap log.
+
+## Hints
+
+Terse nudges. The last two are about a genuinely obscure corner of net-snmp, so don't be shy about reading them.
+
+- **Configure the receiver before the sender,** or the first notifications are dropped with `No access configuration - dropping trap.`
+- **A trap community is not a read community.** `trap2sink` needs no `rocommunity`, and you shouldn't add one.
+- **Link traps come from inside snmpd.** Its event monitor polls `ifOperStatus` through *internal* SNMP queries, and those queries need a user of their own that can read the interface table. They run at **authNoPriv**, which `noc` (authPriv only) refuses. A second user, authNoPriv, limited to the interfaces subtree (`.1.3.6.1.2.1.2`), does the job.
+- **The one-line shortcut fails on a reload.** `linkUpDownNotifications yes` (with `iquerySecName`) works when snmpd *starts*, but on `pkill -HUP snmpd` it logs `You must specify a default user name using the agentSecName token` and never sends a thing. Spell it out instead: two `notificationEvent` lines (linkUp, linkDown, each carrying `ifIndex ifAdminStatus ifOperStatus`) and two `monitor` lines that name the user with `-u`, test `ifOperStatus`, and use `-S` so a reload doesn't announce every interface that's already up.
+- **Nothing after a minute?** Read `docker logs clab-snmp-monitoring-capstone-agent`. `failed to run mteTrigger query` means the monitor's user can't read ifTable.
+
+## Verify
+
+From the manager:
+
+```bash
+docker exec -it clab-snmp-monitoring-capstone-nms snmpwalk -v3 -l authPriv -u noc -a SHA -A noc-auth-pass-26 -x AES -X noc-priv-pass-26 10.0.0.11 ifDescr
+docker exec -it clab-snmp-monitoring-capstone-nms snmpget  -v3 -l authPriv -u noc -a SHA -A noc-auth-pass-26 -x AES -X noc-priv-pass-26 10.0.0.11 ifHCInOctets.<eth1 ifIndex>
+docker exec -it clab-snmp-monitoring-capstone-nms snmpget -v2c -c nn-traps -t 2 -r 0 10.0.0.11 sysName.0
+docker exec -it clab-snmp-monitoring-capstone-nms grep -A1 'IF-MIB::link' /var/log/snmptrapd.log
+```
+
+In the trap log, each link notification names the interface by `ifIndex`. Check it against `ifDescr`: it should be eth2's row, not eth1's.
+
+## Tear down
+
+```bash
+containerlab destroy -t topology.clab.yml
+```
+
+## What you learned
+
+- A production-grade SNMP agent is two halves: **polling** (who may read what, at which security level) and **notifications** (where events go, and which events). Each half has its own credentials, and a trap community grants no read access.
+- **Link traps are generated by the agent polling itself.** The event monitor needs its own internal user, and it detects changes on its own schedule (here, every 60 seconds), so "real time" means "within a minute".
+- **Poll and trap together:** the counter you polled tells you how busy eth1 is; the trap told you within a minute that eth2 had died. Neither alone gives the NOC the full picture.
+
+That's SNMP Fundamentals done. You can read any agent's MIB, lock it down with v3, and make it tell you when something breaks. Nicely done, ninja.

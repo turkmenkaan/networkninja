@@ -1,0 +1,12 @@
+id: snmp-traps-and-informs
+type: lesson
+title: "Traps and Informs: When the Agent Speaks First"
+summary: "Why polling alone is too slow, how agents push notifications to UDP 162, and the trade-off between fire-and-forget traps and acknowledged informs."
+path: snmp-fundamentals
+module: snmp-traps
+difficulty: intermediate
+estimated_minutes: 12
+prerequisites: [snmp-v3-capstone]
+tags: [snmp, traps, informs, notifications, fundamentals]
+status: published
+version: 1

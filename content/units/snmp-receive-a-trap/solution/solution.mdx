@@ -1,0 +1,35 @@
+# Solution: Catch Your First Trap
+
+Notifications flow when the receiver accepts the agent's trap community and the agent knows where to send. Configure the receiver first, so the agent's restart notification isn't dropped.
+
+## On the manager: snmptrapd.conf
+
+```
+authCommunity log nn-traps
+```
+
+```bash
+docker exec -it clab-snmp-receive-a-trap-nms pkill -HUP snmptrapd
+```
+
+## On the agent: snmpd.conf
+
+```
+trap2sink 10.0.0.10 nn-traps
+authtrapenable 1
+```
+
+```bash
+docker exec -it clab-snmp-receive-a-trap-agent pkill -HUP snmpd
+```
+
+The complete files are in `solution/nms/snmptrapd.conf` and `solution/agent/snmpd.conf`.
+
+## Triggering each objective
+
+| Objective | Trigger | Log shows |
+|-----------|---------|-----------|
+| notification from the agent | any of the below | `10.0.0.11 [UDP: [10.0.0.11]:...->[10.0.0.10]:162]` |
+| nsNotifyRestart | reload snmpd on the agent | `snmpTrapOID.0 = OID: NET-SNMP-AGENT-MIB::nsNotifyRestart` |
+| authenticationFailure | `snmpget -v2c -c guessme 10.0.0.11 sysName.0` from nms | `snmpTrapOID.0 = OID: SNMPv2-MIB::authenticationFailure` |
+| warmStart inform | `snmpinform -v2c -c nn-traps 10.0.0.10 '' SNMPv2-MIB::warmStart` on the agent | `snmpTrapOID.0 = OID: SNMPv2-MIB::warmStart` |

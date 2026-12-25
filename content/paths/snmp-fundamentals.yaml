@@ -3,14 +3,15 @@
 # Units are referenced by id; their content lives in content/units/<id>/.
 # `status` lets the app render unbuilt units as "coming soon".
 #
-# NOTE: every unit below is `planned`. None are authored yet; this manifest
-# exists so the site can advertise the path as coming soon. As units are built,
-# flip them planned -> published (parent-only), exactly as the BGP path was.
+# NOTE: every unit is authored. Each lab was marked `published` only after a
+# real `containerlab deploy` in which its tasks.yaml checks failed on the
+# starting config and passed on the solution. Keep each unit's meta.yaml
+# status in agreement with this file.
 #
 # NOTE: this is the first NON-FRR path. Labs run a net-snmp manager + agent
-# (standalone), so `network_os` is net-snmp rather than frrouting/frr. The exact
-# image tag is chosen and verified against the registry at authoring time
-# (never pin an unverified tag).
+# (standalone), so `network_os` is net-snmp rather than frrouting/frr. Nodes
+# use the alpine:3.22 image and install net-snmp 5.9.4 with apk at boot; see
+# "SNMP lab conventions" in docs/curriculum/snmp-fundamentals.md.
 
 id: snmp-fundamentals
 title: "SNMP Fundamentals"
@@ -50,6 +51,6 @@ modules:
   - id: snmp-traps
     title: "Traps & Notifications"
     units:
-      - { id: snmp-traps-and-informs,       status: planned }
-      - { id: snmp-receive-a-trap,          status: planned }
-      - { id: snmp-monitoring-capstone,     status: planned }
+      - { id: snmp-traps-and-informs,       status: published }
+      - { id: snmp-receive-a-trap,          status: published }
+      - { id: snmp-monitoring-capstone,     status: published }

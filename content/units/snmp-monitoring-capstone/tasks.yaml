@@ -1,0 +1,67 @@
+# Objectives + verification for snmp-monitoring-capstone (challenge).
+# Each check is read-only and idempotent. Polling checks wrap net-snmp text
+# with jq; trap checks count lines in the receiver's log on nms.
+# eth1's ifIndex changes per deploy, so the counter check looks it up first.
+
+objectives:
+  - id: v3-poll-counter
+    description: "User noc at authPriv reads a live 64-bit input counter (ifHCInOctets) for eth1, above zero."
+    display_command: "docker exec -it clab-snmp-monitoring-capstone-nms snmpget -v3 -l authPriv -u noc -a SHA -A noc-auth-pass-26 -x AES -X noc-priv-pass-26 10.0.0.11 ifHCInOctets.<eth1 ifIndex>"
+    check:
+      node: nms
+      command: |-
+        V="-v3 -l authPriv -u noc -a SHA -A noc-auth-pass-26 -x AES -X noc-priv-pass-26 -t 2 -r 1"; i=$(snmpwalk -Oqn $V 10.0.0.11 ifDescr | awk '$2=="eth1"{n=split($1,a,".");print a[n]}'); snmpget -Oqv $V 10.0.0.11 ifHCInOctets.$i | jq -R '{value: tonumber}'
+      parse: json
+      assert:
+        path: "$.value"
+        greater_than: 0
+    hint: >
+      Unknown user name: createUser is missing or snmpd wasn't reloaded.
+      authorizationError: rouser is missing, or limits the user to a subtree
+      that doesn't include ifTable and ifXTable.
+
+  - id: no-v2c-reads
+    description: "Neither 'public' nor the trap community 'nn-traps' can read anything over SNMPv2c."
+    display_command: "docker exec -it clab-snmp-monitoring-capstone-nms snmpget -v2c -c nn-traps -t 2 -r 0 10.0.0.11 sysName.0"
+    check:
+      node: nms
+      command: |-
+        ((snmpget -v2c -c public -t 2 -r 0 10.0.0.11 sysName.0 >/dev/null 2>&1 || snmpget -v2c -c nn-traps -t 2 -r 0 10.0.0.11 sysName.0 >/dev/null 2>&1) && echo accepted || echo rejected) | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "rejected"
+    hint: "Polling is v3-only: there should be no rocommunity line at all."
+
+  - id: linkdown-trap-logged
+    description: "Shutting the agent's eth2 produced a linkDown notification in the manager's trap log."
+    display_command: "docker exec -it clab-snmp-monitoring-capstone-nms grep -A1 linkDown /var/log/snmptrapd.log"
+    check:
+      node: nms
+      command: |-
+        grep -c 'IF-MIB::linkDown' /var/log/snmptrapd.log | jq -R '{count: tonumber}'
+      parse: json
+      assert:
+        path: "$.count"
+        greater_than: 0
+    hint: >
+      The agent checks link state every 60 seconds, so wait a minute after
+      `ip link set eth2 down`. Still nothing? Read the agent log
+      (docker logs clab-snmp-monitoring-capstone-agent). "failed to run
+      mteTrigger query" means the agent's monitor has no user that can read
+      ifTable at authNoPriv. "You must specify a default user name using the
+      agentSecName token" means you used the linkUpDownNotifications shorthand,
+      which fails on a reload: use explicit notificationEvent + monitor -u lines.
+
+  - id: linkup-trap-logged
+    description: "Bringing eth2 back up produced a linkUp notification in the manager's trap log."
+    display_command: "docker exec -it clab-snmp-monitoring-capstone-nms grep -A1 linkUp /var/log/snmptrapd.log"
+    check:
+      node: nms
+      command: |-
+        grep -c 'IF-MIB::linkUp' /var/log/snmptrapd.log | jq -R '{count: tonumber}'
+      parse: json
+      assert:
+        path: "$.count"
+        greater_than: 0
+    hint: "`ip link set eth2 up` on the agent, then wait up to a minute."
