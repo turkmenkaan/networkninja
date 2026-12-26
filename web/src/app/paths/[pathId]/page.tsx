@@ -107,7 +107,6 @@ export default function PathPage({ params }: { params: { pathId: string } }) {
 
   const flat = flattenPath(path);
   const stats = pathStats(path);
-  const flatIds = flat.map((u) => u.id);
   const faqItems = pathFaqItems(
     path.id,
     path.modules.length,
@@ -200,15 +199,23 @@ export default function PathPage({ params }: { params: { pathId: string } }) {
             {path.summary}
           </p>
           <div className="mt-5 flex flex-wrap gap-2 font-mono text-xs text-paper-faint">
-            <span className="rounded-full border border-ink-line px-2.5 py-1">
-              {stats.live} live units
-            </span>
-            <span className="rounded-full border border-ink-line px-2.5 py-1">
-              {stats.labs} labs · {stats.lessons} lessons
-            </span>
-            <span className="rounded-full border border-ink-line px-2.5 py-1">
-              ~{stats.totalMinutes} min
-            </span>
+            {stats.live > 0 ? (
+              <>
+                <span className="rounded-full border border-ink-line px-2.5 py-1">
+                  {stats.live} live units
+                </span>
+                <span className="rounded-full border border-ink-line px-2.5 py-1">
+                  {stats.labs} labs · {stats.lessons} lessons
+                </span>
+                <span className="rounded-full border border-ink-line px-2.5 py-1">
+                  ~{stats.totalMinutes} min
+                </span>
+              </>
+            ) : (
+              <span className="rounded-full border border-ink-line px-2.5 py-1">
+                {path.modules.length} modules · {stats.planned} units planned
+              </span>
+            )}
             {path.network_os && (
               <span className="rounded-full border border-ink-line px-2.5 py-1">
                 {path.network_os}
@@ -217,9 +224,13 @@ export default function PathPage({ params }: { params: { pathId: string } }) {
           </div>
         </div>
 
-        <div className="animate-fade-up lg:sticky lg:top-20 [animation-delay:100ms]">
-          <PathProgress unitIds={flatIds} />
-        </div>
+        {flat.length > 0 && (
+          <div className="animate-fade-up lg:sticky lg:top-20 [animation-delay:100ms]">
+            <PathProgress
+              units={flat.map((u) => ({ id: u.id, title: u.meta.title }))}
+            />
+          </div>
+        )}
       </header>
 
       {/* modules */}
