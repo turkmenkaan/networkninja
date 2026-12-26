@@ -1,0 +1,232 @@
+# Wire two namespaces with a veth pair
+
+## Scenario
+
+A namespace on its own is a sealed room: one loopback interface, switched off, and no way out. To make it useful you need a cable. In Linux, that cable is a **veth pair**: two virtual Ethernet interfaces joined back to back, so whatever goes in one end comes out the other. Put each end in a different namespace and you've connected them.
+
+Every Docker container you've ever started was connected this way. In this lab you'll do it by hand: two namespaces, one cable, and traffic in both IPv4 and IPv6.
+
+## Topology
+
+<ASTopology
+  nodeShape="host"
+  eyebrow="What you will build inside the host node"
+  nodes={[
+    { id: "red", name: "red", sublabel: ["namespace", "veth-red 10.0.0.1/24"], col: 0, row: 0 },
+    { id: "blue", name: "blue", sublabel: ["namespace", "veth-blue 10.0.0.2/24"], col: 1, row: 0 },
+  ]}
+  links={[{ from: "red", to: "blue", label: "veth pair" }]}
+  groups={[{ nodes: ["red", "blue"], label: "lab node: host" }]}
+  legend="Two namespaces, one veth pair, 10.0.0.0/24."
+  caption={<>The lab is a single containerlab node called <strong>host</strong>. It boots with nothing but the tools. You create both namespaces, the <strong>veth pair</strong> between them, and the addresses.</>}
+/>
+
+## Deploy the lab
+
+Download the lab, unzip it, and from inside the folder run:
+
+```bash
+containerlab deploy -t topology.clab.yml
+```
+
+Give it about 15 seconds to install its tools, then open a shell on the node:
+
+```bash
+docker exec -it clab-linux-veth-pairs-host sh
+```
+
+Every command below runs inside that shell.
+
+## Step 1: Create two namespaces
+
+```bash
+ip netns add red
+ip netns add blue
+ip netns list
+```
+
+Then look inside one:
+
+```bash
+ip -n red -br link
+```
+
+```
+lo               DOWN           00:00:00:00:00:00 <LOOPBACK>
+```
+
+Just a loopback, and it's down. (You may also see `gre0`, `tunl0` and similar placeholder devices, depending on your Docker host's kernel. Ignore them.)
+
+✅ **Objective: namespaces red and blue exist.**
+
+## Step 2: Create the veth pair
+
+A veth pair is created as one operation, both ends at once. You can create it in the node and move each end afterwards, but `ip` can also place each end straight into its namespace:
+
+```bash
+ip link add veth-red netns red type veth peer name veth-blue netns blue
+```
+
+Read it as: create `veth-red` in namespace red, of type veth, whose peer is `veth-blue` in namespace blue. Check both sides:
+
+```bash
+ip -n red -br link show veth-red
+ip -n blue -br link show veth-blue
+```
+
+```
+veth-red@if6     DOWN           ea:88:28:26:c5:df <BROADCAST,MULTICAST>
+```
+
+The `@if6` means "my peer is interface number 6", which lives in the other namespace. (Your number may differ: interface numbers are per namespace, and on some hosts the placeholder tunnel devices take the low ones.) Nothing appeared in the host node's own `ip link`: both ends were created directly inside the namespaces.
+
+> Watch out for short interface names. `ip` accepts abbreviations of its keywords, so a device named `a` or `d` can be read as `address` or `dev` and the command fails with a confusing error. Descriptive names like `veth-red` avoid that.
+
+## Step 3: Address it and bring it up
+
+```bash
+ip -n red  addr add 10.0.0.1/24 dev veth-red
+ip -n blue addr add 10.0.0.2/24 dev veth-blue
+ip -n red  link set veth-red up
+```
+
+Now look at red's end:
+
+```bash
+ip -n red -br link show veth-red
+```
+
+```
+veth-red@if6     DOWN           ea:88:28:26:c5:df <NO-CARRIER,BROADCAST,MULTICAST,UP>
+```
+
+Read the flags, not just the state column. `UP` in the flags means you brought the interface up; `NO-CARRIER` means there's no signal on the cable, because the peer is still down. So the operational state is `DOWN`. A veth works like a real cable this way: both ends have to be up. Bring up blue's end and both loopbacks:
+
+```bash
+ip -n blue link set veth-blue up
+ip -n red  link set lo up
+ip -n blue link set lo up
+ip -n red -br addr show veth-red
+```
+
+```
+veth-red@if6     UP             10.0.0.1/24 fe80::e888:28ff:fe26:c5df/64
+```
+
+Now it's `UP`, and the kernel has added an IPv6 link-local address by itself.
+
+✅ **Objective: veth-red holds 10.0.0.1/24 and is up.**
+✅ **Objective: veth-blue holds 10.0.0.2/24 and is up.**
+✅ **Objective: red's loopback is up.**
+
+Why bring up `lo`? Try this experiment in a scratch namespace (create a `green` one with an address on a veth, leave its `lo` down, and ping its own address): it fails. The kernel delivers traffic to the host's own addresses through the loopback device, so with `lo` down a namespace can't even talk to itself.
+
+## Step 4: First ping
+
+```bash
+ip netns exec red ping -c 3 10.0.0.2
+```
+
+```
+64 bytes from 10.0.0.2: icmp_seq=1 ttl=64 time=0.180 ms
+...
+3 packets transmitted, 3 received, 0% packet loss, time 2069ms
+```
+
+Look at what red's kernel needed to make that work:
+
+```bash
+ip -n red route
+ip -n red neigh
+```
+
+```
+10.0.0.0/24 dev veth-red proto kernel scope link src 10.0.0.1
+10.0.0.2 dev veth-red lladdr 3e:c8:72:30:12:b6 REACHABLE
+```
+
+A connected route (created automatically with the address) and a neighbour entry: red ARPed for 10.0.0.2 and learned blue's MAC. Check `ip -n blue -br link show veth-blue`: that MAC is the one on blue's end of the cable.
+
+✅ **Objective: red can ping blue.**
+
+## Step 5: IPv6 over the same cable
+
+You never configured IPv6, but both ends already have link-local addresses. Ping the IPv6 **all-nodes** multicast address out of red's interface, and everyone on the link answers:
+
+```bash
+ip netns exec red ping -6 -c 2 -I veth-red ff02::1
+```
+
+```
+ping: Warning: source address might be selected on device other than: veth-red
+64 bytes from fe80::e888:28ff:fe26:c5df%veth-red: icmp_seq=1 ttl=64 time=0.086 ms
+64 bytes from fe80::3cc8:72ff:fe30:12b6%veth-red: icmp_seq=1 ttl=64 time=0.155 ms
+64 bytes from fe80::e888:28ff:fe26:c5df%veth-red: icmp_seq=2 ttl=64 time=0.120 ms
+
+--- ff02::1 ping statistics ---
+2 packets transmitted, 2 received, +1 duplicates, 0% packet loss, time 1016ms
+```
+
+Two different addresses answered `icmp_seq=1`: red's own interface (`fe80::e888...`, the same address `ip -n red -br addr` showed, because multicast loops back to the sender) and blue (`fe80::3cc8...`). The summary counts the extra answers as duplicates. The warning at the top is harmless. The `%veth-red` suffix is the **zone**: link-local addresses are only unique per link, so the interface is part of the address.
+
+Now look at blue's IPv6 neighbour table:
+
+```bash
+ip -n blue -6 neigh
+```
+
+```
+fe80::e888:28ff:fe26:c5df dev veth-blue lladdr ea:88:28:26:c5:df REACHABLE
+```
+
+That's **neighbour discovery**, IPv6's replacement for ARP. Blue learned red's link-local address and MAC in the process of answering.
+
+✅ **Objective: blue has learned red's IPv6 link-local neighbour.**
+
+## Step 6: Look from the outside
+
+Exit to the node itself and look at its interfaces:
+
+```bash
+ip -br link
+ip route
+```
+
+Neither the veths nor 10.0.0.0/24 appear. The node is a namespace too, and the red/blue network is completely invisible from it. Isolation works in every direction.
+
+## Verify
+
+- ✅ Namespaces red and blue exist.
+- ✅ veth-red holds 10.0.0.1/24 and is up.
+- ✅ veth-blue holds 10.0.0.2/24 and is up.
+- ✅ red's loopback is up.
+- ✅ red can ping 10.0.0.2.
+- ✅ blue has an IPv6 neighbour entry for red's link-local address.
+
+## Troubleshooting
+
+- **`Cannot open network namespace "red"`**: the namespace doesn't exist (check `ip netns list`; names are case-sensitive).
+- **State `DOWN` with `NO-CARRIER` in the flags**: the other end of the veth is still down.
+- **The ping fails with both ends `UP`**: check that both addresses are in the same /24, and that you added them inside the namespaces (`ip -n ...`), not in the node.
+- **`RTNETLINK answers: File exists`** when creating the veth: an interface with that name already exists in that namespace. Delete it (`ip -n red link del veth-red`, which removes both ends) and recreate it.
+- **No IPv6 neighbour on blue**: send IPv6 traffic first (Step 5). Right after a link comes up, IPv6 runs duplicate address detection for a second or two.
+- **Start over**: `ip netns del red; ip netns del blue` removes both namespaces and the veth pair with them.
+- **Kernel modules**: this lab needs only `veth`, which every Docker host has (Docker itself uses it).
+
+## Tear down
+
+```bash
+containerlab destroy -t topology.clab.yml
+```
+
+## What you learned
+
+- A **veth pair** is a virtual cable: two interfaces created together, each in any namespace.
+- `ip link add ... netns X type veth peer name ... netns Y` places both ends in one command.
+- A veth shows `NO-CARRIER` and state `DOWN` until **both** ends are up.
+- A new namespace's **loopback starts down**, and must be brought up.
+- IPv6 link-local addresses and **neighbour discovery** work out of the box on every link.
+
+## Next
+
+Two namespaces on one cable is a point-to-point link. To connect many, you need a switch. In `linux-bridge-by-hand` you'll build one out of a Linux bridge.

@@ -3,8 +3,8 @@
 # Units are referenced by id; their content lives in content/units/<id>/.
 # `status` lets the app render unbuilt units as "coming soon".
 #
-# NOTE: Module 1 is authored and published; its lab was verified on Colima
-# (aarch64) and native Linux (x86_64). Every other unit is `planned`.
+# NOTE: Modules 1-2 are authored and published; their labs were verified on
+# Colima (aarch64) and native Linux (x86_64). Every other unit is `planned`.
 # Flip a lab to published only after a real containerlab deploy
 # in which its checks fail on the starting state and pass on the solution.
 #
@@ -35,10 +35,10 @@ modules:
   - id: linux-namespaces-and-virtual-links
     title: "Namespaces and Virtual Links"
     units:
-      - { id: linux-network-namespaces,  status: planned }
-      - { id: linux-veth-pairs,          status: planned }
-      - { id: linux-bridge-by-hand,      status: planned }
-      - { id: linux-build-docker0,       status: planned }
+      - { id: linux-network-namespaces,  status: published }
+      - { id: linux-veth-pairs,          status: published }
+      - { id: linux-bridge-by-hand,      status: published }
+      - { id: linux-build-docker0,       status: published }
 
   - id: linux-kernel-routing
     title: "Routing in the Kernel"

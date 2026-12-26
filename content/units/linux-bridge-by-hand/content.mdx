@@ -1,0 +1,223 @@
+# Build a switch out of a Linux bridge
+
+## Scenario
+
+A veth pair joins exactly two namespaces. Three containers would need three cables each, and ten would need dozens. Real networks solve this with a **switch**, and Linux has one built in: the **bridge**. Plug the host end of every veth into a bridge, and every namespace can reach every other one, just like computers plugged into the same switch.
+
+This is precisely how Docker's default network works. In this lab you'll build it: one bridge, three namespaces, and a gateway address on the bridge itself. Then you'll watch it learn MAC addresses and flood broadcasts, the two behaviours that make a switch a switch.
+
+## Topology
+
+<ASTopology
+  nodeShape="host"
+  eyebrow="What you will build inside the host node"
+  nodes={[
+    { id: "br0", name: "br0", shape: "switch", sublabel: ["bridge", "192.168.10.1/24"], col: 1, row: 0 },
+    { id: "ns1", name: "ns1", sublabel: ["eth0 192.168.10.11/24"], col: 0, row: 1 },
+    { id: "ns2", name: "ns2", sublabel: ["eth0 192.168.10.12/24"], col: 1, row: 1 },
+    { id: "ns3", name: "ns3", sublabel: ["eth0 192.168.10.13/24"], col: 2, row: 1 },
+  ]}
+  links={[
+    { from: "br0", to: "ns1", label: "veth-ns1" },
+    { from: "br0", to: "ns2", label: "veth-ns2" },
+    { from: "br0", to: "ns3", label: "veth-ns3" },
+  ]}
+  groups={[{ nodes: ["br0", "ns1", "ns2", "ns3"], label: "lab node: host" }]}
+  legend="One bridge and three namespaces on 192.168.10.0/24, all inside the single lab node."
+  caption={<>Each namespace connects to <strong>br0</strong> with a veth pair: the end inside the namespace is named <code>eth0</code>, and the host end (<code>veth-nsN</code>) is plugged into the bridge. The bridge's own address, <code>192.168.10.1</code>, is everyone's default gateway.</>}
+/>
+
+## Deploy the lab
+
+Download the lab, unzip it, and from inside the folder run:
+
+```bash
+containerlab deploy -t topology.clab.yml
+```
+
+After about 15 seconds, open a shell on the node:
+
+```bash
+docker exec -it clab-linux-bridge-by-hand-host sh
+```
+
+## Step 1: Create the bridge
+
+```bash
+ip link add br0 type bridge
+ip addr add 192.168.10.1/24 dev br0
+ip link set br0 up
+ip -br addr show br0
+```
+
+```
+br0              UNKNOWN        192.168.10.1/24 fe80::5cce:5aff:feb9:3b23/64
+```
+
+You set it up, but it doesn't report `UP` yet: with no ports, the kernel has no carrier to judge, so it says `UNKNOWN`. A bridge's state follows its ports, and it turns `UP` as soon as one port is up. That happens in the next step.
+
+Why does a switch have an IP address? It doesn't need one to switch frames. The address makes the **host** a participant on this network, so the namespaces can use it as their gateway. A bridge is both a switch and, through its own interface, a port into the host's routing table.
+
+## Step 2: Plug in three namespaces
+
+For each namespace you'll do the same five things: create it, create a veth pair with one end inside named `eth0`, plug the other end into the bridge, address it, and add a default route. Here's ns1:
+
+```bash
+ip netns add ns1
+ip link add veth-ns1 type veth peer name eth0 netns ns1
+ip link set veth-ns1 master br0
+ip link set veth-ns1 up
+ip -n ns1 addr add 192.168.10.11/24 dev eth0
+ip -n ns1 link set lo up
+ip -n ns1 link set eth0 up
+ip -n ns1 route add default via 192.168.10.1
+```
+
+`ip link set veth-ns1 master br0` is the "plug the cable into the switch" step: it makes `veth-ns1` a **port** of the bridge. The port itself gets no IP address; it just carries frames.
+
+Notice that every namespace can call its interface `eth0`. Interface names only need to be unique within a namespace, which is why every Docker container has an `eth0` too.
+
+Repeat for ns2 (`192.168.10.12`) and ns3 (`192.168.10.13`), or do all three at once with a loop:
+
+```bash
+for i in 2 3; do
+  ip netns add ns$i
+  ip link add veth-ns$i type veth peer name eth0 netns ns$i
+  ip link set veth-ns$i master br0
+  ip link set veth-ns$i up
+  ip -n ns$i addr add 192.168.10.1$i/24 dev eth0
+  ip -n ns$i link set lo up
+  ip -n ns$i link set eth0 up
+  ip -n ns$i route add default via 192.168.10.1
+done
+```
+
+Now list the bridge's ports:
+
+```bash
+bridge link show
+```
+
+```
+7: veth-ns1@br0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 master br0 state forwarding priority 32 cost 2
+8: veth-ns2@br0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 master br0 state forwarding priority 32 cost 2
+9: veth-ns3@br0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 master br0 state forwarding priority 32 cost 2
+```
+
+Three ports, all in state `forwarding`. Check `ip -br addr show br0` again: now it's `UP`.
+
+✅ **Objective: br0 is a bridge, up, with 192.168.10.1/24.**
+✅ **Objective: three ports are attached to br0.**
+✅ **Objective: ns1 has a default route via 192.168.10.1.**
+
+## Step 3: Ping across the switch
+
+```bash
+ip netns exec ns1 ping -c 2 192.168.10.13
+ip netns exec ns2 ping -c 2 192.168.10.1
+```
+
+ns1 reaches ns3 through the bridge. ns2 reaches the bridge's own address, the gateway: that packet doesn't cross to another port, it goes up into the host.
+
+✅ **Objective: ns1 can ping ns3.**
+✅ **Objective: ns2 can ping the gateway.**
+
+## Step 4: Read the forwarding database
+
+A switch learns which MAC address lives behind which port by looking at the **source** address of every frame it receives. Linux keeps that table in the **forwarding database** (FDB):
+
+```bash
+bridge fdb show br br0 | grep -v permanent
+```
+
+```
+ca:d1:7c:c4:8a:6c dev veth-ns1 master br0
+92:e6:c2:82:b6:06 dev veth-ns2 master br0
+3e:a5:40:26:2a:63 dev veth-ns3 master br0
+```
+
+Each line says "this MAC was last seen arriving on this port". Compare the first one with ns1's interface:
+
+```bash
+ip -n ns1 -br link show eth0
+```
+
+```
+eth0@if7         UP             ca:d1:7c:c4:8a:6c <BROADCAST,MULTICAST,UP,LOWER_UP>
+```
+
+Same MAC: the bridge learned where ns1 lives from ns1's own traffic. (Your MACs will differ.)
+
+Without the `grep`, you'll also see many `permanent` entries. Those aren't learned: they're the bridge's and ports' own addresses, plus multicast addresses the kernel subscribed to. Learned entries expire if a MAC stays silent. Check the timer:
+
+```bash
+ip -d -j link show br0 | jq '.[0].linkinfo.info_data.ageing_time'
+```
+
+```
+30000
+```
+
+That's in hundredths of a second: 300 seconds, the classic switch default. Come back after five quiet minutes and the learned entries will be gone, until the next packet teaches them again.
+
+## Step 5: Watch it flood
+
+When a switch receives a broadcast, or a frame for a MAC it hasn't learned, it **floods** the frame out of every other port. Known unicast goes only to the right port. Let's see both.
+
+Open a **second terminal** and watch ns2's port:
+
+```bash
+docker exec -it clab-linux-bridge-by-hand-host tcpdump -ni veth-ns2
+```
+
+In the first terminal, make ns1 forget ns3's MAC so it has to ARP again, then ping ns3:
+
+```bash
+ip -n ns1 neigh flush all
+ip netns exec ns1 ping -c 3 192.168.10.13
+```
+
+The tcpdump on ns2's port shows:
+
+```
+ARP, Request who-has 192.168.10.13 tell 192.168.10.11, length 28
+```
+
+ns1's ARP request goes to the broadcast MAC, so the bridge flooded it out of every port, ns2's included. But ns3's reply and all six ICMP packets were unicast to MACs the bridge had learned, so they went only between ns1's and ns3's ports. ns2 never saw them.
+
+You may see a few other lines too, and they fit the same rule. IPv6 **router solicitations** (`> ff02::2`) are multicast, so they're flooded like broadcasts; namespaces send them for a few seconds after an interface comes up. An `ARP, Request who-has 192.168.10.12 tell 192.168.10.1` and its reply are the gateway checking on ns2 itself: that's ns2's own traffic, so of course it arrives on ns2's port. What you won't see is any ICMP between ns1 and ns3. That's the difference between a switch and a hub. Stop tcpdump with Ctrl-C.
+
+## Verify
+
+- ✅ br0 is a bridge, up, with 192.168.10.1/24.
+- ✅ Three ports are attached to br0.
+- ✅ ns1 has a default route via 192.168.10.1.
+- ✅ ns1 can ping ns3.
+- ✅ ns2 can ping the gateway.
+
+## Troubleshooting
+
+- **br0 isn't `UP`**: no port is up yet. Check `bridge link show`; each `veth-nsN` must be up and its `eth0` inside the namespace must be up too.
+- **A port is missing from `bridge link show`**: you forgot `ip link set veth-nsN master br0`.
+- **Namespaces reach each other but not 192.168.10.1**: the address is on the wrong interface. It belongs on `br0`, not on a veth port.
+- **`Error: Nexthop has invalid gateway.` adding the default route**: the namespace's `eth0` has no address in 192.168.10.0/24 yet, so the kernel doesn't consider the gateway reachable. Add the address and bring `eth0` up first.
+- **Start over**: `ip netns del ns1` (and ns2, ns3) removes the namespaces and their veths; `ip link del br0` removes the bridge.
+- **Kernel modules**: this lab needs `bridge` and `veth`, which every Docker host has.
+
+## Tear down
+
+```bash
+containerlab destroy -t topology.clab.yml
+```
+
+## What you learned
+
+- A **Linux bridge** is a software switch; `ip link set <port> master br0` plugs an interface into it.
+- Bridge **ports carry frames, not addresses**. An address on the bridge itself makes the host a member of the network, and a gateway.
+- A bridge is `UP` only when at least one of its ports is.
+- The **FDB** maps learned source MACs to ports, and ages them out after 300 seconds by default.
+- Broadcasts and unknown destinations are **flooded**; known unicast goes to one port.
+
+## Next
+
+You've just built most of Docker's default network. In `linux-build-docker0`, the module's challenge, you'll build the whole thing from a blank slate, and route it to another host.

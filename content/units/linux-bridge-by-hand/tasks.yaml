@@ -1,0 +1,72 @@
+# GUIDED LAB: the host node boots with no bridge and no namespaces, so every
+# objective fails until you build them. Checks wrap iproute2's JSON (`ip -j`,
+# `bridge -j`) in jq to produce {"value": ...}. Confirmed on live deploys
+# (Colima aarch64 and native Linux x86_64): see
+# docs/verification/linux-networking-labs.md.
+
+objectives:
+  - id: bridge-up-with-gateway
+    description: "br0 is a bridge, it is up, and it holds the gateway address 192.168.10.1/24."
+    display_command: "docker exec -it clab-linux-bridge-by-hand-host ip -d -br addr show br0"
+    check:
+      node: host
+      command: >-
+        ip -d -j addr show br0 |
+        jq '{value: "\(.[0].linkinfo.info_kind) \(.[0].operstate) \([.[0].addr_info[] | select(.family == "inet") | "\(.local)/\(.prefixlen)"][0])"}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "bridge UP 192.168.10.1/24"
+    hint: "`ip link add br0 type bridge`, then add the address and bring it up. A bridge only reports UP once at least one of its ports is up."
+
+  - id: three-ports-on-bridge
+    description: "Three veth ports (one per namespace) are attached to br0."
+    display_command: "docker exec -it clab-linux-bridge-by-hand-host bridge link show"
+    check:
+      node: host
+      command: "bridge -j link show | jq '{value: ([.[] | select(.master == \"br0\")] | length)}'"
+      parse: json
+      assert:
+        path: "$.value"
+        equals: 3
+    hint: "Attach the host-side end of each veth with `ip link set veth-ns1 master br0`. The other end lives inside the namespace."
+
+  - id: ns1-default-route
+    description: "ns1 has a default route via the bridge's address, 192.168.10.1."
+    display_command: "docker exec -it clab-linux-bridge-by-hand-host ip -n ns1 route"
+    check:
+      node: host
+      command: "ip -n ns1 -j route show default | jq '{value: .[0].gateway}'"
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "192.168.10.1"
+    hint: "`ip -n ns1 route add default via 192.168.10.1`. The interface inside the namespace must be up first."
+
+  - id: ns1-reaches-ns3
+    description: "ns1 can ping ns3 (192.168.10.13) across the bridge."
+    display_command: "docker exec -it clab-linux-bridge-by-hand-host ip netns exec ns1 ping -c 3 192.168.10.13"
+    check:
+      node: host
+      command: >-
+        ip netns exec ns1 ping -c1 -W2 192.168.10.13 >/dev/null 2>&1 &&
+        echo '{"value":"reachable"}' || echo '{"value":"unreachable"}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "reachable"
+    hint: "Check that both veth ends are up (`bridge link show` should list each port as forwarding) and that each namespace's eth0 has its address."
+
+  - id: ns2-reaches-gateway
+    description: "ns2 can ping the gateway, 192.168.10.1 (the bridge itself)."
+    display_command: "docker exec -it clab-linux-bridge-by-hand-host ip netns exec ns2 ping -c 3 192.168.10.1"
+    check:
+      node: host
+      command: >-
+        ip netns exec ns2 ping -c1 -W2 192.168.10.1 >/dev/null 2>&1 &&
+        echo '{"value":"reachable"}' || echo '{"value":"unreachable"}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "reachable"
+    hint: "The gateway address lives on br0, not on a veth. If ns1 reaches ns3 but nobody reaches .1, check `ip -br addr show br0`."

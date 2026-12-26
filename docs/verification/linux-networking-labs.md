@@ -33,3 +33,39 @@ Colima was deployed twice, once while authoring and once fresh from the final fi
 - `ip monitor` reports address and local-route changes inside a node (used in `linux-iproute2-model`).
 
 The three Module 1 lessons have no lab. Their example output was taken from this lab's live nodes.
+
+## Module 2
+
+Each guided and challenge lab was checked in four steps on both platforms:
+1. Deploy the lab.
+2. Run every check on the starting state. Each one must FAIL.
+3. Apply `solution/<node>/solution.sh`.
+4. Run every check again. Each one must PASS.
+
+The lesson `linux-network-namespaces` has no lab. Its outputs were captured in a throwaway privileged `alpine:3.22` container: the namespace inode IDs, the BusyBox `nsenter` applet, and the fact that a new namespace has only `lo`, which is DOWN.
+
+| Lab | Colima start | Colima solution | Native start | Native solution |
+|---|---|---|---|---|
+| linux-veth-pairs | 6/6 FAIL | 6/6 PASS | 6/6 FAIL | 6/6 PASS |
+| linux-bridge-by-hand | 5/5 FAIL | 5/5 PASS | 5/5 FAIL | 5/5 PASS |
+| linux-build-docker0 (challenge) | 7/7 FAIL | 7/7 PASS | 7/7 FAIL | 7/7 PASS |
+
+**Negative tests (linux-build-docker0, native Linux).** Each was run on the solved lab:
+- `net.ipv4.ip_forward=0` on h1: only `h1-forwarding-on` and `c1-reaches-h2` fail.
+- h2's `172.17.0.0/16` route deleted: only `h2-route-back` and `c1-reaches-h2` fail.
+- In the second case, `tcpdump -ni eth1 icmp` on h2 shows echo requests from 172.17.0.2 arriving and no replies leaving (Colima). This backs the lab hint.
+
+**Walkthrough outputs.** Each walkthrough was re-run verbatim on a fresh Colima deploy, and the text was corrected to match what the kernel actually prints:
+- A veth whose peer is down shows state `DOWN` with flags `NO-CARRIER,...,UP`, not `LOWERLAYERDOWN`.
+- A bridge with no ports reports `UNKNOWN`. It turns `UP` once a port is up.
+- `ip route add default via 192.168.10.1` before the interface has an address fails with `Error: Nexthop has invalid gateway.`
+- Pinging `ff02::1` out a veth gets two answers per sequence number: the sender's own link-local address, and the peer. The summary line counts the extra answers as `+1 duplicates`. No `(DUP!)` marker is printed.
+- The bridge `ageing_time` reads `30000` in `ip -d -j link show` (hundredths of a second, so 300 s).
+- With tcpdump on ns2's port, ns1's ARP broadcast to ns3 floods to ns2, while the unicast ICMP between ns1 and ns3 never appears there. IPv6 router solicitations (multicast) are also flooded, and the gateway's ARP for ns2 is ns2's own traffic.
+- Deleting one namespace removes the peer veth in the other within a second.
+- `ip` parses a device named `a` as the keyword `address` (`"netns" is invalid lladdr`). That is why the labs use descriptive names.
+
+**Platform notes:**
+- Native Linux has `br_netfilter` loaded (Docker loads it), and `/proc/sys/net/bridge` exists inside the nodes. Colima has neither.
+- Bridged traffic worked on both, because the nodes have no iptables rules.
+- Namespaces created inside a node inherit `net.ipv4.ip_forward=1`. That is why the challenge's setup script sets it to 0.

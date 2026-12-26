@@ -1,0 +1,32 @@
+# Solution: build a switch out of a Linux bridge
+
+The full solution is `solution/host/solution.sh`. Run it on a fresh lab with:
+
+```bash
+docker exec -i clab-linux-bridge-by-hand-host sh < solution/host/solution.sh
+```
+
+```bash
+ip link add br0 type bridge
+ip addr add 192.168.10.1/24 dev br0
+ip link set br0 up
+
+for i in 1 2 3; do
+  ip netns add ns$i
+  ip link add veth-ns$i type veth peer name eth0 netns ns$i
+  ip link set veth-ns$i master br0
+  ip link set veth-ns$i up
+  ip -n ns$i addr add 192.168.10.1$i/24 dev eth0
+  ip -n ns$i link set lo up
+  ip -n ns$i link set eth0 up
+  ip -n ns$i route add default via 192.168.10.1
+done
+```
+
+## Why each piece matters
+
+- **`ip link add veth-nsN type veth peer name eth0 netns nsN`** creates the host end in the node and the `eth0` end directly inside the namespace.
+- **`master br0`** makes the host end a bridge port. Ports carry frames and hold no IP address.
+- **Both ends up.** The bridge only reports `UP` once at least one port has carrier.
+- **The gateway address on `br0`** is what lets the namespaces reach the host, and later (Module 3 and the challenge) everything beyond it.
+- **Default routes** point at 192.168.10.1. They aren't needed for namespace-to-namespace traffic on the same /24, but they are what a container uses to leave its network.

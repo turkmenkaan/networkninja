@@ -1,0 +1,50 @@
+# Solution: rebuild docker0 by hand
+
+The solution is two scripts, one per node. Run them on a fresh lab with:
+
+```bash
+docker exec -i clab-linux-build-docker0-h1 sh < solution/h1/solution.sh
+docker exec -i clab-linux-build-docker0-h2 sh < solution/h2/solution.sh
+```
+
+## h1
+
+```bash
+ip link add docker0 type bridge
+ip addr add 172.17.0.1/16 dev docker0
+ip link set docker0 up
+
+for i in 1 2 3; do
+  ip netns add c$i
+  ip link add veth-c$i type veth peer name eth0 netns c$i
+  ip link set veth-c$i master docker0
+  ip link set veth-c$i up
+  ip -n c$i addr add 172.17.0.$((i + 1))/16 dev eth0
+  ip -n c$i link set lo up
+  ip -n c$i link set eth0 up
+  ip -n c$i route add default via 172.17.0.1
+done
+
+sysctl -w net.ipv4.ip_forward=1
+```
+
+## h2
+
+```bash
+ip route add 172.17.0.0/16 via 10.0.0.1
+```
+
+## Why each piece matters
+
+Follow one ping from c1 to h2:
+
+1. **c1** has no route for 10.0.0.2 except its default, so it sends the packet to `172.17.0.1`, the bridge address on h1.
+2. **h1** receives it on `docker0`. It isn't addressed to h1, so the routing decision says forward. With `ip_forward=0` the packet is dropped right here, silently; with `1` it goes out `eth1` over h1's connected route to 10.0.0.0/24.
+3. **h2** receives a packet from `172.17.0.2`. To reply it needs a route to that address. Without `172.17.0.0/16 via 10.0.0.1` it has none (and no default route either), so the reply can't be sent.
+4. The reply goes back through h1 to `docker0`, and the bridge delivers it to c1's port.
+
+During verification, each piece was removed on its own from a working lab:
+- **Forwarding off:** only the forwarding objective and the c1-to-h2 ping failed.
+- **h2's route removed:** only the route objective and the c1-to-h2 ping failed.
+
+The container-to-container objectives never depend on h1 forwarding: c1 and c3 are on the same bridge, so their traffic is switched, not routed.

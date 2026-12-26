@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-26T00:48:34.026Z",
+  "generatedAt": "2026-12-26T01:10:14.881Z",
   "paths": [
     {
       "id": "bgp-fundamentals",
@@ -520,6 +520,36 @@
       ]
     },
     {
+      "id": "linux-bridge-by-hand",
+      "title": "Build a Switch Out of a Linux Bridge",
+      "type": "lab",
+      "mode": "guided",
+      "difficulty": "intermediate",
+      "estimated_minutes": 30,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "linux-networking",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "linux-build-docker0",
+      "title": "Challenge: Rebuild docker0 by Hand",
+      "type": "lab",
+      "mode": "challenge",
+      "difficulty": "intermediate",
+      "estimated_minutes": 40,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "linux-networking",
+          "status": "published"
+        }
+      ]
+    },
+    {
       "id": "linux-iproute2-model",
       "title": "Links, Addresses, Routes, Neighbours: the Kernel's Objects",
       "type": "lesson",
@@ -550,6 +580,21 @@
       ]
     },
     {
+      "id": "linux-network-namespaces",
+      "title": "Network Namespaces: One Kernel, Many Network Stacks",
+      "type": "lesson",
+      "mode": null,
+      "difficulty": "intermediate",
+      "estimated_minutes": 12,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "linux-networking",
+          "status": "published"
+        }
+      ]
+    },
+    {
       "id": "linux-observe-a-host",
       "title": "Read a Linux Host's Network State",
       "type": "lab",
@@ -571,6 +616,21 @@
       "mode": null,
       "difficulty": "intermediate",
       "estimated_minutes": 14,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "linux-networking",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "linux-veth-pairs",
+      "title": "Wire Two Namespaces with a veth Pair",
+      "type": "lab",
+      "mode": "guided",
+      "difficulty": "intermediate",
+      "estimated_minutes": 25,
       "metaStatus": "published",
       "manifests": [
         {

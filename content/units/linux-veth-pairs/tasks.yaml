@@ -1,0 +1,85 @@
+# GUIDED LAB: the host node boots with no namespaces, so every objective fails
+# until you build them. Checks wrap iproute2's JSON (`ip -j`) in jq to produce
+# {"value": ...}. Confirmed on live deploys (Colima aarch64 and native Linux
+# x86_64): see docs/verification/linux-networking-labs.md.
+
+objectives:
+  - id: namespaces-exist
+    description: "The host has two named network namespaces, red and blue."
+    display_command: "docker exec -it clab-linux-veth-pairs-host ip netns list"
+    check:
+      node: host
+      command: "ip -j netns list | jq '{value: ([.[].name] | sort | join(\",\"))}'"
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "blue,red"
+    hint: "`ip netns add red` and `ip netns add blue`. Names are case-sensitive."
+
+  - id: red-address
+    description: "Inside red, veth-red holds 10.0.0.1/24 and is up."
+    display_command: "docker exec -it clab-linux-veth-pairs-host ip -n red -br addr"
+    check:
+      node: host
+      command: >-
+        ip -n red -j addr show veth-red |
+        jq '{value: "\(.[0].operstate) \([.[0].addr_info[] | select(.family == "inet") | "\(.local)/\(.prefixlen)"][0])"}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "UP 10.0.0.1/24"
+    hint: "Create the veth with each end inside its namespace, then use `ip -n red addr add ...` and `ip -n red link set veth-red up`. A veth only shows UP once both ends are up."
+
+  - id: blue-address
+    description: "Inside blue, veth-blue holds 10.0.0.2/24 and is up."
+    display_command: "docker exec -it clab-linux-veth-pairs-host ip -n blue -br addr"
+    check:
+      node: host
+      command: >-
+        ip -n blue -j addr show veth-blue |
+        jq '{value: "\(.[0].operstate) \([.[0].addr_info[] | select(.family == "inet") | "\(.local)/\(.prefixlen)"][0])"}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "UP 10.0.0.2/24"
+    hint: "Same as red, with ip -n blue and 10.0.0.2/24."
+
+  - id: red-loopback-up
+    description: "red's own loopback interface is up."
+    display_command: "docker exec -it clab-linux-veth-pairs-host ip -n red link show lo"
+    check:
+      node: host
+      command: "ip -n red -j link show lo | jq '{value: (.[0].flags | index(\"UP\") != null)}'"
+      parse: json
+      assert:
+        path: "$.value"
+        equals: true
+    hint: "Every new namespace gets its own lo, and it starts DOWN. `ip -n red link set lo up`."
+
+  - id: red-pings-blue
+    description: "From inside red, 10.0.0.2 (blue) answers a ping."
+    display_command: "docker exec -it clab-linux-veth-pairs-host ip netns exec red ping -c 3 10.0.0.2"
+    check:
+      node: host
+      command: >-
+        ip netns exec red ping -c1 -W2 10.0.0.2 >/dev/null 2>&1 &&
+        echo '{"value":"reachable"}' || echo '{"value":"unreachable"}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "reachable"
+    hint: "Both ends need an address in the same /24 and both must be up. Check each side with `ip -n <ns> -br addr`."
+
+  - id: blue-learned-red-ipv6
+    description: "blue has an IPv6 neighbour entry for red's link-local address (neighbour discovery happened)."
+    display_command: "docker exec -it clab-linux-veth-pairs-host ip -n blue -6 neigh"
+    check:
+      node: host
+      command: >-
+        ip -n blue -6 -j neigh show dev veth-blue |
+        jq '{value: ([.[] | select(.dst | startswith("fe80:"))] | length)}'
+      parse: json
+      assert:
+        path: "$.value"
+        greater_than: 0
+    hint: "Send IPv6 traffic first: `ip netns exec red ping -6 -c 2 -I veth-red ff02::1`. Entries go STALE but stay listed."
