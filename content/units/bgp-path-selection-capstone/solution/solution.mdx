@@ -36,7 +36,7 @@ r1# clear ip bgp * out
 ## What you should observe
 
 - On `r1`, `show ip bgp 100.64.0.0/24` picks the path with AS_PATH `65002 65004` (through A), carrying LocPrf 200.
-- On `r4`, `show ip bgp 1.1.1.1/32` picks AS_PATH `65002 65001` (through A). The path through B reads `65003 65001 65001 65001`, longer because of your prepend, so `r4` rejects it.
+- On `r4`, `show ip bgp 1.1.1.1/32` picks AS_PATH `65002 65001` (through A). The path through B reads `65003 65001 65001 65001`, longer because of your prepend, so `r4` rejects it. `r4` may also list only the path through A: `r3` then has two equal-length routes to you, and if it picks the one through `r4` it does not advertise its own.
 - The session from `r1` to `10.0.12.2` is **Established** (as is the one to B).
 
 The lesson that sticks: a route-map is **directional**. `... in` shapes what you accept and drives *outbound* traffic; `... out` shapes what you announce and drives *inbound* traffic. Mixing those up is the classic dual-homing mistake.

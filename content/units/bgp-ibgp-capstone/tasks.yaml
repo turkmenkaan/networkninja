@@ -3,18 +3,12 @@
 # Tier 1 renders these as a self-verify checklist (commands shown to the learner).
 # Tier 2 executes the identical checks against the live nodes to auto-grade.
 #
-# HONESTY / TO-CONFIRM: every JSON path below
-# ($.ipv4Unicast.peers['<loopback>'].state, $.paths[0].aspath.string,
-# $.paths[0].nexthops[0].ip) and every exact AS_PATH string ("65000 65001",
-# "65000 65002") and next-hop ("1.1.1.1") are SCHEMA-DERIVED from FRR's BGP JSON
-# output (bgp_route.c / bgp_show_summary), NOT yet observed on a live deploy.
-# Confirm each path, AS_PATH string, and next-hop on a real `containerlab deploy`
-# before treating them as verified. iBGP peer keys are LOOPBACKS (update-source lo),
-# so the summary peer key is the loopback IP, not an interface address. AS_PATH
-# assertions use `contains` (not `equals`) to stay robust to ordering/prepending.
-# Objective 3 (internal-router-valid-path) asserts the exact next-hop IP and is
-# especially worth confirming live: it is the proof that next-hop-self on the edge
-# rewrote the external next-hop to r1's loopback.
+# Commands, JSON paths and values below were confirmed on a live FRR 10.2.1 deploy.
+# iBGP peer keys are LOOPBACKS (update-source lo), so the summary peer key is the
+# loopback IP, not an interface address. AS_PATH assertions use `contains` (not
+# `equals`) to stay robust to ordering/prepending. Objective 3
+# (internal-router-valid-path) asserts the exact next-hop IP: it is the proof that
+# next-hop-self on the edge rewrote the external next-hop to r1's loopback.
 
 objectives:
   - id: ibgp-fullmesh-nonadjacent
@@ -59,11 +53,10 @@ objectives:
       node: r2
       command: "vtysh -c 'show ip bgp 4.4.4.4/32 json'"
       parse: json
-      # TO-CONFIRM: next-hop should be r1's LOOPBACK (1.1.1.1) because r1 applied
+      # The next-hop should be r1's LOOPBACK (1.1.1.1) because r1 applied
       # next-hop-self toward its iBGP peers. Without next-hop-self the next-hop
       # would be the external 10.0.14.4, which r2 cannot reach (not in OSPF), and
-      # the path would be INVALID. Confirm $.paths[0].nexthops[0].ip on a real
-      # deploy: the JSON shape (paths[].nexthops[].ip) is schema-derived.
+      # the path would be INVALID.
       assert:
         path: "$.paths[0].nexthops[0].ip"
         equals: "1.1.1.1"

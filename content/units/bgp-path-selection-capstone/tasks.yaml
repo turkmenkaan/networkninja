@@ -3,14 +3,9 @@
 # Tier 1 renders these as a self-verify checklist (commands shown to the learner).
 # Tier 2 executes the identical checks against the live nodes to auto-grade.
 #
-# HONESTY / TO-CONFIRM: the JSON paths below ($.ipv4Unicast.peers['<ip>'].state,
-# $.paths[0].aspath.string), the exact AS_PATH strings ("65002 65004",
-# "65002 65001"), and the best-path-first ordering of the paths[] array are all
-# SCHEMA-DERIVED from FRR's BGP JSON output (bgp_route.c / bgp_show_summary),
-# NOT yet observed on a live deploy. paths[0] is assumed to be the BEST path;
-# confirm each path, AS_PATH string, and ordering on a real `containerlab deploy`
-# before treating them as verified. These objectives use `equals` to assert the
-# exact engineered best path, so a wrong-direction policy fails loudly.
+# Commands, JSON paths and values below were confirmed on a live FRR 10.2.1 deploy.
+# paths[0] is the BEST path. These objectives use `equals` to assert the exact
+# engineered best path, so a wrong-direction policy fails loudly.
 
 objectives:
   - id: outbound-prefers-primary

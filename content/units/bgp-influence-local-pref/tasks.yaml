@@ -3,9 +3,7 @@
 # Tier 1 renders these as a self-verify checklist (commands shown to the learner).
 # Tier 2 executes the identical checks against the live nodes to auto-grade.
 #
-# HONESTY: the JSON paths below are schema-derived from FRR's `show ip bgp <prefix>
-# json` output, NOT yet run through a live FRR for this lab. Confirm them on a real
-# deploy before relying on the Tier-2 grader (see the TO-CONFIRM note on objective 2).
+# Commands, JSON paths and values below were confirmed on a live FRR 10.2.1 deploy.
 
 objectives:
   - id: prefix-learned-from-both
@@ -38,11 +36,10 @@ objectives:
       assert:
         path: "$.paths[0].aspath.string"
         equals: "65002"
-      # TO-CONFIRM (alternative / additional assertion on a real deploy):
+      # Alternative / additional assertion:
       #   path: "$.paths[0].locPrf"
       #   equals: 200
-      # i.e. the best path also carries the LOCAL_PREF you set. Verify the exact
-      # field name (locPrf) and that it is an integer once you deploy.
+      # i.e. the best path also carries the LOCAL_PREF you set.
     hint: >
       LOCAL_PREF is compared BEFORE AS_PATH length in the best-path algorithm, and
       HIGHER wins. Set local-preference 200 in an inbound route-map on the r2

@@ -3,16 +3,11 @@
 # Tier 1 renders these as a self-verify checklist (commands shown to the learner).
 # Tier 2 executes the identical checks against the live nodes to auto-grade.
 #
-# HONESTY / TO-CONFIRM: the JSON paths below are schema-derived from FRR's
-# `show ip bgp summary json` and `show ip bgp <prefix> json` output and have NOT
-# yet been confirmed against a live v8.4.1 deploy. Confirm on a real deploy:
-#   - the loopback peer key `$.ipv4Unicast.peers['2.2.2.2']` (peering is on the
-#     loopback, so the key is the loopback IP, not an interface IP);
-#   - the next-hop assertion `$.paths[0].nexthops[0].ip` == "1.1.1.1" (best path
-#     first; after next-hop-self the next-hop is r1's loopback). If the exact
-#     shape differs, an acceptable alternative is asserting the path is valid/best,
-#     e.g. `$.paths[0].valid` == true (or `$.paths[0].bestpath.overall` == true).
-#     Both the nexthop-ip and the validity asserts are TO-CONFIRM.
+# Commands, JSON paths and values below were confirmed on a live FRR 10.2.1 deploy.
+#   - the peer key is `$.ipv4Unicast.peers['2.2.2.2']` because the peering is on the
+#     loopback, not an interface IP;
+#   - `$.paths[0]` is the best path; after next-hop-self its next-hop is r1's
+#     loopback, 1.1.1.1.
 
 objectives:
   - id: ibgp-session-up
@@ -40,8 +35,6 @@ objectives:
       node: r2
       command: "vtysh -c 'show ip bgp 3.3.3.3/32 json'"
       parse: json
-      # TO-CONFIRM on a real deploy (see header note). If the nexthop path
-      # differs, fall back to asserting the path is valid/best instead.
       assert:
         path: "$.paths[0].nexthops[0].ip"
         equals: "1.1.1.1"

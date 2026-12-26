@@ -41,4 +41,4 @@ $.paths            exists            (the prefix is learned from both upstreams)
 $.paths[0].aspath.string == "65002"  (best path is via upstream A, r2)
 ```
 
-FRR lists paths best-first, so `paths[0]` is the chosen path; its AS_PATH being just `65002` confirms upstream A won. On a real deploy you can also confirm `$.paths[0].locPrf == 200` to show the best path carries the LOCAL_PREF you set (verify the exact field name when you run it live).
+FRR lists paths best-first, so `paths[0]` is the chosen path; its AS_PATH being just `65002` confirms upstream A won. You can also confirm `$.paths[0].locPrf == 200` to show the best path carries the LOCAL_PREF you set.

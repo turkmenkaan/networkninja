@@ -43,7 +43,7 @@ iBGP on loopbacks only works if the loopbacks are reachable. OSPF is meant to ha
 r1# show ip route 2.2.2.2
 ```
 
-You should see a route to `2.2.2.2/32` learned via **OSPF** (marked with an `O`), with a next hop of `10.0.12.2` out `eth1`. That OSPF route is exactly what makes the loopback peering possible. While you're here, confirm BGP isn't running yet:
+You should see a route to `2.2.2.2/32` learned via **OSPF** (`Known via "ospf"`), with a next hop of `10.0.12.2` out `eth1`. That OSPF route is exactly what makes the loopback peering possible. OSPF needs up to a minute after deploy; until then you only see the default route (`0.0.0.0/0`) out `eth0`, which is Containerlab's management network. While you're here, confirm BGP isn't running yet:
 
 ```
 r1# show ip bgp summary
@@ -101,7 +101,7 @@ Within a few seconds the neighbor `2.2.2.2` (the **loopback**, not the wire addr
 r2# show ip bgp 1.1.1.1/32
 ```
 
-You should see `1.1.1.1/32` in `r2`'s BGP table, learned from `r1`. Its AS_PATH will look **empty**, that's normal: iBGP does not prepend the local AS, so a prefix that never left AS 65001 carries no ASNs in its path.
+You should see `1.1.1.1/32` in `r2`'s BGP table, learned from `r1`. Its AS_PATH is **empty**, which FRR prints as `Local`. That's normal: iBGP does not prepend the local AS, so a prefix that never left AS 65001 carries no ASNs in its path.
 
 ✅ **Objective 1:** the iBGP session from `r1` to `r2`'s loopback (`2.2.2.2`) is **Established**.
 

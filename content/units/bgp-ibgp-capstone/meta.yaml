@@ -16,7 +16,7 @@ tags: [bgp, ibgp, capstone, challenge, ospf, frr]
 runtime:
   nodes: 5
   est_ram_mb: 1280
-  images: [frrouting/frr]
+  images: [quay.io/frrouting/frr]
   est_boot_seconds: 35
 
 status: published
