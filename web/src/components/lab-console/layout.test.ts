@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync, existsSync } from "node:fs";
 import { test } from "node:test";
 import { parse } from "yaml";
-import { autoLayout, cables, fit, positions, roleOf, type Point } from "./layout.ts";
+import { NODE, autoLayout, cables, fit, positions, roleOf, type Point } from "./layout.ts";
 
 type Links = [string, string][];
 const place = (names: string[], links: Links) =>
@@ -48,16 +48,20 @@ test("every lab in the library fits without overlapping nodes", () => {
     const { topology } = parse(readFileSync(file, "utf8"));
     const names = Object.keys(topology.nodes);
     const links: Links = topology.links.map((l: { endpoints: string[] }) => l.endpoints.map((e) => e.split(":")[0]));
-    for (const box of [{ width: 1440, height: 350 }, { width: 390, height: 300 }]) {
-      const { points, width, height } = fit(autoLayout(names, links), box);
+    for (const [box, lines] of [
+      [{ width: 1440, height: 350 }, 1],
+      [{ width: 1056, height: 350 }, 5],
+      [{ width: 390, height: 300 }, 5],
+    ] as const) {
+      const { points, width, height } = fit(autoLayout(names, links), box, lines);
       const all = [...points.values()];
       assert.equal(all.length, names.length, unit);
-      assert.ok(all.every((p) => p.x >= 48 && p.x <= width - 48 && p.y >= 27 && p.y <= height - 61), unit);
+      assert.ok(all.every((p) => p.x >= 60 && p.x <= width - 60 && p.y >= 27 && p.y <= height - NODE.bottom(lines)), unit);
       if (box.width === 1440) assert.ok(width === 1440, `${unit} is ${width} wide`);
-      assert.ok(apart(all, 100, 90), `${unit}: nodes overlap`);
-      const labels = cables(links, points).flatMap((c) => c!.labels);
+      assert.ok(apart(all, 121, NODE.bottom(lines) + 28), `${unit}: nodes overlap`);
+      const labels = cables(links, points, () => lines).flatMap((c) => c!.labels);
       assert.ok(apart(labels, 28, 11), `${unit}: interface names overlap at ${box.width}`);
-      const covered = labels.some((l) => all.some((p) => Math.abs(l.x - p.x) < 62 && l.y > p.y - 33 && l.y < p.y + 66));
+      const covered = labels.some((l) => all.some((p) => Math.abs(l.x - p.x) < 74 && l.y > p.y - 33 && l.y < p.y + NODE.bottom(lines) + 5));
       assert.ok(!covered, `${unit}: a node covers an interface name at ${box.width}`);
     }
   }
@@ -80,7 +84,7 @@ test("parallel cables take different paths, in either direction", () => {
 
 test("a cable bows around a node in its way", () => {
   const points = new Map([["a", { x: 0, y: 0 }], ["b", { x: 200, y: 0 }], ["c", { x: 400, y: 0 }]]);
-  assert.match(cables([["a", "c"]], points)[0]!.path, /Q200 110/);
+  assert.match(cables([["a", "c"]], points)[0]!.path, /Q200 -110/);
   assert.match(cables([["a", "b"]], points)[0]!.path, /Q100 0/);
 });
 

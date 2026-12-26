@@ -11,6 +11,7 @@ import type { Lab, Unit } from "../../../../lab-agent/protocol/protocol";
 import type { Objective } from "../../lib/content/types";
 import { Logo } from "../Logo";
 import { LabConnection, type Phase } from "./connection";
+import { FACTS_COMMAND, managementOf, parseFacts, type NodeFacts } from "./facts";
 import { OperationNotice, StartLab, StopButton } from "./LabLifecycle";
 import { ObjectivesPanel } from "./ObjectivesPanel";
 import { TerminalPane } from "./TerminalPane";
@@ -87,6 +88,7 @@ function Console({ connection, unit: requested }: { connection: LabConnection; u
     if (current) setSaved((s) => (s.lab ? s : { ...s, lab: current }));
   }, [current]);
 
+  const facts = useFacts(connection, phase === "open" ? lab : undefined);
   const situation = `${!!lab} ${operation?.state}`;
   const unit = useFromAgent<Unit>(current && phase === "open" ? connection.unit : null, current, situation);
   const tasks = useFromAgent<Objective[]>(lab && phase === "open" ? connection.objectives : null, current, situation);
@@ -166,7 +168,7 @@ function Console({ connection, unit: requested }: { connection: LabConnection; u
           top={
             lab ? (
               <>
-                <TopologyCanvas lab={lab} selected={tabs.active} opened={tabs.open} onSelect={show} />
+                <TopologyCanvas lab={lab} facts={facts} selected={tabs.active} opened={tabs.open} onSelect={show} />
                 {lab.linksError ? <LinksNotice lab={lab} /> : null}
               </>
             ) : (
@@ -262,6 +264,50 @@ function useFromAgent<T>(ask: ((lab: string) => Promise<T>) | null, lab: string 
     return () => void (stale = true);
   }, [ask, lab, situation]);
   return answer?.lab === lab && answer ? answer : { value: null, error: undefined };
+}
+
+const FACTS_INTERVAL = 5000;
+const NO_FACTS = {};
+
+/**
+ * Keeps the addresses and AS numbers of a lab's running nodes up to date.
+ * Nothing announces such changes, so this asks again and again, but only while
+ * the page is visible.
+ */
+function useFacts(connection: LabConnection, lab: Lab | undefined): Record<string, NodeFacts> {
+  const [answer, setAnswer] = useState<{ lab: string; json: string; facts: Record<string, NodeFacts> } | null>(null);
+  useEffect(() => {
+    if (!lab) return;
+    let stale = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const running = lab.nodes.filter((n) => n.state === "running");
+    async function ask() {
+      if (!document.hidden) {
+        const found = await Promise.all(
+          running.map(async ({ name }) => {
+            try {
+              const { stdout } = await connection.exec(lab!.name, name, FACTS_COMMAND);
+              return [[name, parseFacts(stdout, managementOf(lab!, name))]];
+            } catch {
+              return []; // it stopped, or the agent is gone; the page says so
+            }
+          }),
+        );
+        if (stale) return;
+        const facts = Object.fromEntries(found.flat());
+        const json = JSON.stringify(facts);
+        // The same object while nothing changed, so that nothing is drawn again.
+        setAnswer((a) => (a?.lab === lab!.name && a.json === json ? a : { lab: lab!.name, json, facts }));
+      }
+      timer = setTimeout(() => void ask(), FACTS_INTERVAL);
+    }
+    void ask();
+    return () => {
+      stale = true;
+      clearTimeout(timer);
+    };
+  }, [connection, lab]);
+  return answer && answer.lab === lab?.name ? answer.facts : NO_FACTS;
 }
 
 function isRunning(labs: Lab[], lab: string, node: string): boolean {

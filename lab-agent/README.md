@@ -92,6 +92,10 @@ agent, fonts included: the page loads nothing from the internet.
 - **Layout:** a lab whose nodes all have the labels `graph-posX` and `graph-posY` is
   drawn at those positions. Any other lab is laid out automatically. `graph-icon`
   chooses the glyph; without it the image and name decide.
+- **Under each node:** its AS number (from `router bgp`) and addresses, read from the
+  running node every 5 seconds while the page is visible. They show what is configured
+  now, so an unsolved lab gives nothing away. Containerlab's management address on
+  `eth0` is left out. The tooltip has all addresses with their interfaces.
 - **Copy and paste:** Cmd+C and Cmd+V on a Mac. Elsewhere Ctrl+C copies if text is
   selected and interrupts otherwise, Ctrl+Shift+C always copies, and Ctrl+V pastes.
 - **Lost agent:** the page reconnects by itself. A restarted agent has a new token, so

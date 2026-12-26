@@ -113,10 +113,12 @@ function layOutPart(column: Map<string, number>, neighbours: Map<string, Set<str
   return points;
 }
 
-/** Room one node needs, from the centre of its glyph, labels included. */
-export const NODE_BOX = { left: 56, right: 56, top: 28, bottom: 62 };
+/** A node's box around the centre of its glyph. It grows with the text lines under its name. */
+export const NODE = { halfWidth: 60, top: 27, bottom: (lines: number) => 47 + LINE * Math.max(lines, 1) };
+export const LINE = 14;
 // The smallest gaps leave room for an interface name at both ends of a cable.
-const GAP = { x: { min: 200, max: 300 }, y: { min: 125, max: 170 } };
+const GAP_X = { min: 200, max: 300 };
+const GAP_Y = (lines: number) => ({ min: NODE.bottom(lines) + 64, max: NODE.bottom(lines) + 110 });
 
 export interface Fitted {
   points: Map<string, Point>;
@@ -127,8 +129,9 @@ export interface Fitted {
 /**
  * Maps positions to pixels. Glyphs and text keep their size; only distances
  * stretch. The result can be larger than the box, which then scrolls.
+ * `lines` is the most text lines any node has under its name.
  */
-export function fit(at: Map<string, Point>, box: { width: number; height: number }): Fitted {
+export function fit(at: Map<string, Point>, box: { width: number; height: number }, lines = 1): Fitted {
   const all = [...at.values()];
   const spanX = spread(all.map((p) => p.x));
   const axis = (
@@ -154,8 +157,8 @@ export function fit(at: Map<string, Point>, box: { width: number; height: number
   const sameColumn = (a: Point, b: Point) => Math.abs(a.x - b.x) <= spanX * 0.05;
   const closestX = closestGap(all, (a, b) => (sameColumn(a, b) ? 0 : Math.abs(a.x - b.x)), spanX);
   const closestY = closestGap(all, (a, b) => (sameColumn(a, b) ? Math.abs(a.y - b.y) : 0), spread(all.map((p) => p.y)));
-  const x = axis(all.map((p) => p.x), closestX, box.width, NODE_BOX.left, NODE_BOX.right, GAP.x);
-  const y = axis(all.map((p) => p.y), closestY, box.height, NODE_BOX.top, NODE_BOX.bottom, GAP.y);
+  const x = axis(all.map((p) => p.x), closestX, box.width, NODE.halfWidth + 1, NODE.halfWidth + 1, GAP_X);
+  const y = axis(all.map((p) => p.y), closestY, box.height, NODE.top + 1, NODE.bottom(lines) + 1, GAP_Y(lines));
   return {
     points: new Map([...at].map(([name, p]) => [name, { x: x.place(p.x), y: y.place(p.y) }])),
     width: x.size,
@@ -178,8 +181,15 @@ export interface Cable {
   labels: [Point, Point];
 }
 
-/** Paths for all links; parallel ones and ones that would cross a node bow. */
-export function cables(ends: [string, string][], points: Map<string, Point>): (Cable | null)[] {
+/**
+ * Paths for all links; parallel ones and ones that would cross a node bow.
+ * `lines` gives a node's text lines under its name.
+ */
+export function cables(
+  ends: [string, string][],
+  points: Map<string, Point>,
+  lines: (node: string) => number = () => 1,
+): (Cable | null)[] {
   const pairOf = ([a, b]: [string, string]) => [a, b].sort().join("\n");
   const total = new Map<string, number>();
   for (const e of ends) total.set(pairOf(e), (total.get(pairOf(e)) ?? 0) + 1);
@@ -198,7 +208,8 @@ export function cables(ends: [string, string][], points: Map<string, Point>): (C
     const sign = end[0] < end[1] ? 1 : -1;
     const normal = { x: (-(b.y - a.y) / length) * sign, y: ((b.x - a.x) / length) * sign };
     let bow = (index - (total.get(pair)! - 1) / 2) * 64;
-    if (bow === 0 && passesNode(end, a, b, points)) bow = 110;
+    // Over the node, not behind the text under it.
+    if (bow === 0 && passesNode(end, a, b, points)) bow = normal.y > 0 ? -110 : 110;
     // A quadratic curve reaches half of its control point's distance.
     const control = { x: (a.x + b.x) / 2 + normal.x * bow, y: (a.y + b.y) / 2 + normal.y * bow };
     const at = (t: number): Point => ({
@@ -207,7 +218,7 @@ export function cables(ends: [string, string][], points: Map<string, Point>): (C
     });
     return {
       path: `M${a.x} ${a.y}Q${control.x} ${control.y} ${b.x} ${b.y}`,
-      labels: [leaveNode(at, a, 1), leaveNode(at, b, -1)],
+      labels: [leaveNode(at, a, 1, lines(end[0])), leaveNode(at, b, -1, lines(end[1]))],
     };
   });
 }
@@ -223,12 +234,12 @@ function passesNode(end: [string, string], a: Point, b: Point, points: Map<strin
 }
 
 /** Walks along a cable from one end until a label fits outside the node. */
-function leaveNode(at: (t: number) => Point, node: Point, direction: 1 | -1): Point {
+function leaveNode(at: (t: number) => Point, node: Point, direction: 1 | -1, lines: number): Point {
   for (let step = 1; step < 80; step++) {
     const p = at(direction === 1 ? step / 100 : 1 - step / 100);
     const dx = p.x - node.x;
     const dy = p.y - node.y;
-    if (Math.abs(dx) > 76 || dy < -39 || dy > 72) return p;
+    if (Math.abs(dx) > NODE.halfWidth + 18 || dy < -NODE.top - 12 || dy > NODE.bottom(lines) + 11) return p;
   }
   return at(0.5);
 }

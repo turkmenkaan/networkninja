@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Lab, Node as LabNode, NodeState } from "../../../../lab-agent/protocol/protocol";
 import { Host, Router, Switch } from "../diagrams/glyphs";
-import { cables, fit, positions, roleOf } from "./layout";
+import { addressLines, type NodeFacts } from "./facts";
+import { LINE, NODE, cables, fit, positions, roleOf } from "./layout";
 
 const GLYPHS = { router: Router, switch: Switch, host: Host };
 
@@ -15,13 +16,21 @@ const STATES: Record<NodeState, { text: string; dot: string }> = {
   dead: { text: "stopped", dot: "bg-paper-faint" },
 };
 
+/** The text under a node's name. "running" goes without saying: the dot shows it. */
+function linesOf(node: LabNode, facts?: NodeFacts): { as: string[]; addresses: string[]; state: string[] } {
+  if (node.state !== "running") return { as: [], addresses: [], state: [STATES[node.state].text] };
+  return { as: facts?.asn ? [`AS ${facts.asn}`] : [], addresses: facts ? addressLines(facts) : [], state: [] };
+}
+
 export function TopologyCanvas({
   lab,
+  facts,
   selected,
   opened,
   onSelect,
 }: {
   lab: Lab;
+  facts: Record<string, NodeFacts>;
   selected: string | null;
   /** Nodes that have a terminal tab. */
   opened: string[];
@@ -40,10 +49,13 @@ export function TopologyCanvas({
   const at = useMemo(() => positions(lab), [lab]);
   const view = useMemo(() => {
     if (!box) return null;
-    const fitted = fit(at, box);
+    const count = new Map(
+      lab.nodes.map((n) => [n.name, Object.values(linesOf(n, facts[n.name])).flat().length]),
+    );
+    const fitted = fit(at, box, Math.max(1, ...count.values()));
     const ends = lab.links.map((l): [string, string] => [l.endpoints[0].node, l.endpoints[1].node]);
-    return { ...fitted, cables: cables(ends, fitted.points) };
-  }, [at, box, lab.links]);
+    return { ...fitted, cables: cables(ends, fitted.points, (name) => count.get(name) ?? 1) };
+  }, [at, box, lab, facts]);
 
   return (
     <div ref={frame} className="absolute inset-0 overflow-auto">
@@ -84,6 +96,7 @@ export function TopologyCanvas({
               <NodeButton
                 key={node.name}
                 node={node}
+                facts={facts[node.name]}
                 x={p.x}
                 y={p.y}
                 selected={node.name === selected}
@@ -100,6 +113,7 @@ export function TopologyCanvas({
 
 function NodeButton({
   node,
+  facts,
   x,
   y,
   selected,
@@ -107,6 +121,7 @@ function NodeButton({
   onSelect,
 }: {
   node: LabNode;
+  facts?: NodeFacts;
   x: number;
   y: number;
   selected: boolean;
@@ -115,6 +130,8 @@ function NodeButton({
 }) {
   const running = node.state === "running";
   const state = STATES[node.state];
+  const lines = linesOf(node, facts);
+  const addresses = running ? (facts?.addresses ?? []).map((a) => `\n${a.interface}: ${a.address}`).join("") : "";
   const Glyph = GLYPHS[roleOf(node)];
   return (
     <button
@@ -123,27 +140,41 @@ function NodeButton({
       // A stopped node still leads to the tab with its last output.
       disabled={!running && !hasTab}
       aria-current={selected || undefined}
-      title={`${node.kind}, ${node.image}`}
-      className={`absolute flex flex-col items-center rounded-xl border px-1 pt-1 transition-colors duration-150 ${
+      title={`${node.kind}, ${node.image}${addresses}`}
+      className={`absolute flex flex-col items-center rounded-xl border pt-1 transition-colors duration-150 ${
         selected
           ? "border-blade bg-blade-deep"
           : "border-transparent bg-ink enabled:hover:border-blade-dim enabled:hover:bg-ink-glow"
       } disabled:cursor-not-allowed`}
       style={{
-        left: x - 48,
-        top: y - 27, // puts the glyph's centre on the point the cables meet
-        width: 96,
-        height: 88,
+        left: x - NODE.halfWidth,
+        top: y - NODE.top, // puts the glyph's centre on the point the cables meet
+        width: 2 * NODE.halfWidth,
+        height: NODE.top + NODE.bottom(Object.values(lines).flat().length),
       }}
     >
       <svg width="88" height="44" viewBox="0 0 88 44" aria-hidden className={`shrink-0 ${running ? "" : "opacity-40 grayscale"}`}>
         <Glyph cx={44} my={22} />
       </svg>
-      <span className="max-w-full shrink-0 truncate text-sm font-semibold leading-tight text-paper">{node.name}</span>
-      <span className="mt-0.5 flex items-center gap-1.5 text-xs leading-tight text-paper-muted">
-        <span className={`h-1.5 w-1.5 rounded-full ${state.dot}`} aria-hidden />
-        {state.text}
+      <span className="flex max-w-full shrink-0 items-center gap-1.5 px-1 text-sm font-semibold leading-tight text-paper">
+        <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${state.dot}`} aria-hidden />
+        <span className="truncate">{node.name}</span>
+        {running ? <span className="sr-only">running</span> : null}
       </span>
+      {[...lines.state, ...lines.as].map((text) => (
+        <span key={text} className="text-xs text-paper-muted" style={{ lineHeight: `${LINE}px` }}>
+          {text}
+        </span>
+      ))}
+      {lines.addresses.map((text) => (
+        <span
+          key={text}
+          className="max-w-full shrink-0 truncate font-mono text-[11px] text-paper-muted"
+          style={{ lineHeight: `${LINE}px` }}
+        >
+          {text}
+        </span>
+      ))}
     </button>
   );
 }
