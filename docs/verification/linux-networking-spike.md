@@ -4,7 +4,14 @@
 
 **Environment:** containerlab 0.83.0 (run from `ghcr.io/srl-labs/clab`), Docker 27.4, Colima 0.8.1 VM, Ubuntu 24.04, kernel `6.8.0-50-generic`, aarch64. Two `alpine:3.22` linux nodes, `h1` (10.0.0.1) and `h2` (10.0.0.2), one link on eth1. Packages installed at boot: `iproute2 iproute2-tc nftables conntrack-tools wireguard-tools iperf3 tcpdump jq ethtool iputils`. The resulting versions were iproute2 6.15.0, nftables 1.1.3, conntrack-tools 1.4.8 and wireguard-tools 1.0.20250521.
 
-**Scope:** ONE platform only. Docker Desktop for Mac, WSL2 and native x86_64 Linux are untested.
+**Platforms tested:**
+
+| Platform | Kernel | Docker | containerlab |
+|---|---|---|---|
+| Colima 0.8.1 VM on macOS (Ubuntu 24.04), aarch64 | 6.8.0-50-generic | 27.4 | 0.83.0 (from the `ghcr.io/srl-labs/clab` image) |
+| Native Linux (Ubuntu 24.04.3 server), x86_64 | 6.8.0-147-generic | 29.10.0 (snap) | 0.76.0 |
+
+Docker Desktop for Mac and WSL2 are still untested. Both platforms ran the same two-node topology, package set and scripts (below). The tables show Colima results; the native Linux section lists only where it differs.
 
 ## Node privileges
 
@@ -50,19 +57,29 @@ The vxlan, wireguard and sch_netem modules were loaded on demand in the VM when 
 | `ip rule from 192.168.50.0/24 lookup 100` | `ip route get ... from 192.168.50.2 iif br0` returns `table 100`, as expected |
 | IPv6 ULA ping and neighbour discovery | ping OK, neighbour `REACHABLE` |
 
+## Native Linux (x86_64) results
+
+The same creation script and functional tests ran on 2026-12-26. Everything that passed on Colima passed here too, with these differences:
+
+- **VRF works.** `modinfo vrf` finds the module, `ip link add vrf-blue type vrf table 10` succeeds, and a dummy interface enslaved to the VRF gives `ip route get 172.16.1.5 vrf vrf-blue` → `dev dum0 table 10`.
+- **The management route did not mask anything.** A ping to a nonexistent address got no answer, unlike on Colima. The eth0 default route via the containerlab management network (`172.20.20.1`) is still present, so traffic to non-lab destinations still leaves through eth0. The convention to remove it stands.
+- **Same failures as Colima:** `nf_conntrack_max` is `Permission denied` and drop-reason tracing is unavailable, so these are container limits, not Colima quirks.
+- **LACP negotiates.** Inside h1, two veth pairs joined an 802.3ad bond in the node to one in a namespace (`lacp_rate fast`). Both members joined aggregator 1, the partner MAC was learned, ping worked, and ping still worked after one member went down. `ip -j -d link show bondA` exposes `linkinfo.info_data.ad_info` (aggregator, num_ports, partner_mac), so LACP state can be graded. This was not tested on Colima.
+- Measured details matched Colima: vx0 MTU 9450 on eth1 MTU 9500, netem 100 ms → avg rtt 100.08 ms, masquerade visible in `conntrack -L` (reply addressed to `10.0.0.1`), and 3 `nft monitor trace` lines per traced packet.
+
 ## Findings that change the outline
 
-1. **VRF is not available on this platform.** It stays conceptual in 3.3 unless the other platforms have it.
+1. **VRF works on native Linux but not on Colima** (no `vrf` module in that kernel). A VRF lab would therefore have to be "Linux host only", or VRF stays conceptual in 3.3. Docker Desktop and WSL2 are unknown.
 2. **A "conntrack table full" fault cannot be planted,** because `nf_conntrack_max` is read-only inside a node. It was dropped from the troubleshooting gauntlet and is taught conceptually in 4.2.
 3. **Drop-reason tracing is not available in nodes.** 6.3 is conceptual.
-4. **The management default route masks mistakes.** Before vx0 existed, `ping 10.9.9.2` from h1 still got replies: the request left through eth0, the containerlab management network, and conntrack recorded `src=172.31.99.2 dst=10.9.9.2`. Labs must delete the eth0 default route after `apk add`, and checks must ping with `-I <interface>`.
+4. **The management default route can mask mistakes (seen on Colima only).** Before vx0 existed, `ping 10.9.9.2` from h1 still got replies: the request left through eth0, the containerlab management network, and conntrack recorded `src=172.31.99.2 dst=10.9.9.2`. Labs must delete the eth0 default route after `apk add`, and checks must ping with `-I <interface>`.
 5. **containerlab links default to MTU 9500.** MTU and tunnel labs must set 1500 explicitly.
 6. **The policy-routing trap is real and reproducible.** With `ip rule from 192.168.50.0/24 lookup 100` and table 100 holding only a default route, NATed pings from the namespace failed. Removing the rule fixed them, and `tcpdump` showed the full path working. Setting `net.ipv4.conf.all.rp_filter=0` alone did not help, because the kernel uses the stricter of `all` and the per-interface value. Root cause as reasoned, not isolated step by step: the reverse-path check on br0 resolves the source through table 100, which has no route back to the LAN. This is now the core of 3.4 and one gauntlet fault, but confirm the exact mechanism when authoring 3.4.
 
 ## Not tested
 
-- An LACP bond actually negotiating between two nodes (needs two links).
-- Any platform other than Colima.
+- An LACP bond negotiating *between two nodes* over two containerlab links. It was tested between a node and a namespace inside it, on native Linux only.
+- Docker Desktop for Mac and WSL2.
 - XDP program attach (out of scope; conceptual).
 
 ## To re-run on another platform
