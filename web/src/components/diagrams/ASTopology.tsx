@@ -437,7 +437,7 @@ export function ASTopology({
                     textAnchor="middle"
                     fontFamily="var(--font-mono)"
                     fontSize={9}
-                    fill="#5d6675"
+                    fill="#7f8998"
                   >
                     {line}
                   </text>
@@ -481,7 +481,7 @@ export function ASTopology({
                     textAnchor="middle"
                     fontFamily="var(--font-mono)"
                     fontSize={9}
-                    fill="#5d6675"
+                    fill="#7f8998"
                   >
                     {line}
                   </text>
@@ -533,7 +533,7 @@ export function ASTopology({
                   textAnchor="middle"
                   fontFamily="var(--font-mono)"
                   fontSize={9}
-                  fill="#5d6675"
+                  fill="#7f8998"
                 >
                   {line}
                 </text>

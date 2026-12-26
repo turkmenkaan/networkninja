@@ -51,8 +51,10 @@ function childText(node: ReactNode): string {
 // Custom element renderers — the canonical next-mdx-remote `components` map.
 // `MDXComponents` comes from `@types/mdx`, a dependency of next-mdx-remote.
 const components: MDXComponents = {
+  // Every page that renders MDX has its own <h1>, so a `#` heading (solutions
+  // open with one) keeps its size but sits one level down in the outline.
   h1: (props: ComponentPropsWithoutRef<"h1">) => (
-    <h1
+    <h2
       {...props}
       className="mt-0 scroll-mt-24 font-display text-3xl font-bold tracking-tight text-paper sm:text-[2.1rem]"
     />

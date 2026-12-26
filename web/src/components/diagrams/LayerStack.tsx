@@ -59,7 +59,7 @@ export interface LayerStackProps {
 const BLADE = "#4fe0c4";
 const SAKURA = "#ff7a8a";
 const MUTED = "#9aa3af";
-const FAINT = "#5d6675";
+const FAINT = "#7f8998";
 const PAPER = "#e6e9ee";
 const PANEL = "#11161d";
 
