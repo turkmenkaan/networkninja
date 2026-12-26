@@ -70,13 +70,13 @@ r2# write memory
 
 Two permits, no explicit deny. You do not need one: every prefix-list ends with an **implicit deny-all**, so any prefix that does not match a permit entry (like `10.0.0.0/8`) is silently rejected.
 
-Applying a filter does not retroactively reach into routes you already accepted. Tell BGP to re-evaluate what the neighbor already sent by doing an inbound soft-clear:
+FRR notices the new filter and asks the neighbor to resend its routes, so the bogon usually disappears within seconds. Not every router does this for you, so it is a good habit to request it yourself with an inbound soft-clear:
 
 ```
 r2# clear ip bgp 10.0.12.1 in
 ```
 
-This re-runs inbound policy against the stored updates without tearing the session down.
+This re-runs inbound policy on the neighbor's routes without tearing the session down.
 
 ## Step 3: Verify only the legit prefixes remain
 
@@ -96,7 +96,7 @@ r2# show ip bgp 10.0.0.0/8
 The first returns a valid path. The second now reports that the network is **not in the table**, because your prefix-list dropped it on the way in. You can also inspect the list and its hit counters:
 
 ```
-r2# show ip prefix-list CUSTOMER-IN
+r2# show ip prefix-list detail CUSTOMER-IN
 ```
 
 ✅ **Objective:** `r2` accepts `203.0.113.0/24` (a legitimate customer prefix).
@@ -105,7 +105,7 @@ r2# show ip prefix-list CUSTOMER-IN
 
 ## Troubleshooting
 
-- **Still seeing all three prefixes?** You probably applied the filter but did not soft-clear the session. Run `clear ip bgp 10.0.12.1 in` to re-evaluate the routes already received.
+- **Still seeing all three prefixes?** Check that the list is applied to the neighbor, inbound (`show running-config`), then run `clear ip bgp 10.0.12.1 in` to re-evaluate its routes.
 - **Direction matters: `in` vs `out`.** You are filtering routes the customer sends *to you*, so the filter is applied `in`. An `out` filter would instead control what you advertise to them, which is not the goal here.
 - **Order matters: first match wins.** Prefix-list entries are evaluated in ascending `seq` order and stop at the first match. Leave gaps (5, 10, 15) so you can insert rules later without renumbering.
 - **Do not forget the implicit deny.** There is a hidden `deny any` at the end of every prefix-list. If you only ever write permits, everything you did not name is dropped, which is exactly what filters the bogon here.
@@ -122,6 +122,6 @@ containerlab destroy -t topology.clab.yml
 - A **prefix-list** is an ordered, first-match list of permit/deny rules matched against route prefixes, with an **implicit deny-all** at the end.
 - Applying it **inbound** (`neighbor <ip> prefix-list <name> in`) filters routes a neighbor sends you; `out` would filter what you advertise.
 - Naming only the prefixes you trust and letting the implicit deny drop the rest is a clean, safe way to filter a customer, including bogons like `10.0.0.0/8`.
-- After changing inbound policy you must **soft-clear** the session (`clear ip bgp <ip> in`) for it to apply to already-received routes.
+- An inbound **soft-clear** (`clear ip bgp <ip> in`) re-applies policy to a neighbor's routes without dropping the session. FRR does it for you when you attach a filter; other routers may not.
 
 **Next:** shape routing decisions with richer policy in `bgp-route-maps-and-communities`.

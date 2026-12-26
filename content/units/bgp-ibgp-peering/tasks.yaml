@@ -3,9 +3,7 @@
 # Tier 1 renders these as a self-verify checklist (commands shown to the learner).
 # Tier 2 executes the identical checks against the live nodes to auto-grade.
 #
-# HONESTY / TO-CONFIRM: the JSON paths below are schema-derived and have NOT yet
-# been run through a live FRR deploy. Confirm them on a real deploy before
-# relying on them, in particular:
+# Commands, JSON paths and values below were confirmed on a live FRR 10.2.1 deploy.
 #   - the peer key in `show ip bgp summary json` is the LOOPBACK address
 #     (2.2.2.2), not an interface address, because iBGP peers on the loopback.
 #   - iBGP within a single AS produces an EMPTY AS_PATH, so the route check

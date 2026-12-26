@@ -20,9 +20,9 @@ r1# show bgp neighbors 10.0.12.2
 ```
 
 - **FSM:** `BGP state = Established`.
-- **Negotiated timers:** `Hold time is 180, keepalive interval is 60 seconds` (the agreed-on values from the OPEN exchange; keepalive is one-third of hold).
+- **Negotiated timers:** `Hold time is 180 seconds, keepalive interval is 60 seconds` (the agreed-on values from the OPEN exchange; keepalive is one-third of hold).
 - **Capabilities:** the `Neighbor capabilities:` block lists items such as `4 Byte AS`, `Route refresh`, and `Address Family IPv4 Unicast` each as **`advertised and received`**: i.e. negotiated by both sides.
-- **Message counters:** the `Message statistics` table shows `Opens: 1/1`, some `Updates` and a growing number of `Keepalives`, and `Notifications: 0/0` (zero is healthy, Notifications only appear when a session is torn down with an error).
+- **Message counters:** the `Message statistics` table shows `Opens: 1/1`, some `Updates` and a growing number of `Keepalives`, and `Notifications: 0/0` (zero is healthy, Notifications only appear when a session is torn down with an error). An extra Open and a Notification or two from boot are also fine: both routers connected at once and BGP closed the duplicate.
 
 ## The learned route and its AS_PATH
 
@@ -31,9 +31,9 @@ r1# show ip bgp
 ```
 
 ```
-   Network          Next Hop            Metric LocPrf Weight Path
-*> 1.1.1.1/32       0.0.0.0                  0         32768 i
-*> 2.2.2.2/32       10.0.12.2                0             0 65002 i
+     Network          Next Hop            Metric LocPrf Weight Path
+ *>  1.1.1.1/32       0.0.0.0                  0         32768 i
+ *>  2.2.2.2/32       10.0.12.2                0             0 65002 i
 ```
 
 - `2.2.2.2/32` is the route **learned from r2**: best-path marked `*>`, **next-hop `10.0.12.2`** (the advertising eBGP neighbor), **AS_PATH `65002`**, origin `i`.

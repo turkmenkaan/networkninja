@@ -23,19 +23,19 @@ The complete resulting configs are in `solution/r2/frr.conf` (and the unchanged 
 
 ## The soft-reset note
 
-A prefix-list applied after the session is already up does not retroactively scrub routes you already accepted. FRR keeps a copy of the neighbor's received updates, so you re-run inbound policy against them with an inbound soft-clear:
+When you attach a prefix-list to a session that is already up, FRR asks the neighbor to resend its routes and runs them through the new filter. You can request the same thing yourself with an inbound soft-clear:
 
 ```
 r2# clear ip bgp 10.0.12.1 in
 ```
 
-This re-evaluates the stored updates and removes the now-filtered `10.0.0.0/8` without bouncing the session. (Because the configs in this lab ship the prefix-list from boot, a freshly deployed lab applies it on the first exchange; the soft-clear matters when you add or change the filter on a live session, as you do in Step 2.)
+This re-evaluates the neighbor's routes and removes the now-filtered `10.0.0.0/8` without bouncing the session. (Because the configs in this lab ship the prefix-list from boot, a freshly deployed lab applies it on the first exchange; the soft-clear is for filters you add or change on a live session, as you do in Step 2.)
 
 ## Verifying
 
 ```
 r2# show ip bgp 203.0.113.0/24 json
-r2# show ip bgp json
+r2# show ip bgp summary json
 ```
 
-The checks assert that `203.0.113.0/24` is present (its `paths` array exists) and that `r2`'s table holds exactly the two legitimate prefixes, so `10.0.0.0/8` is absent.
+The checks assert that `203.0.113.0/24` is present (its `paths` array exists) and that `r2` accepts exactly two prefixes from the customer (`pfxRcd` is 2), so `10.0.0.0/8` is absent.

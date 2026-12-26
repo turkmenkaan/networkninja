@@ -100,7 +100,7 @@ Now the two paths are no longer equal:
 - via `r2`: `65002 65001` (still two hops)
 - via `r3`: `65003 65001 65001 65001` (four hops, your two prepends plus the originals)
 
-BGP prefers the **shorter** AS_PATH, so `r4` now marks the path via `r2` as best (look for the `>` best-path marker on the `r2` line). You changed inbound path selection on a router you do not even control, just by editing one outbound policy on your own edge.
+BGP prefers the **shorter** AS_PATH, so `r4` now marks the path via `r2` as best (look for `best (AS Path)` on the `r2` entry). You changed inbound path selection on a router you do not even control, just by editing one outbound policy on your own edge.
 
 ✅ **Objective:** on `r4`, `show ip bgp 1.1.1.1/32` lists a path for the prefix.
 

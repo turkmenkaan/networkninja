@@ -47,7 +47,7 @@ On `r2`, look at what it knows about `1.1.1.1/32`:
 r2# show ip bgp 1.1.1.1/32
 ```
 
-You should see **two** paths, one with a next hop of `10.0.12.1` (link1) and one with `10.0.34.1` (link2). Both have AS_PATH `65001`. Neither carries a MED yet, so r2 falls all the way down the tie-breaker ladder to decide, and the `>` marker (best path) lands on whichever entry won by router-id or arrival order. That is arbitrary, and arbitrary is exactly what we want to replace with intent.
+You should see **two** paths, one with a next hop of `10.0.12.1` (link1) and one with `10.0.34.1` (link2). Both have AS_PATH `65001`. Both show `metric 0` because you have not set a MED yet, so r2 falls all the way down the tie-breaker ladder to decide. It marks link1 `best (Neighbor IP)`, only because `10.0.12.1` is the lower address. That is arbitrary, and arbitrary is exactly what we want to replace with intent.
 
 ## Step 2: Set a low MED on link1, a high MED on link2
 
@@ -90,7 +90,7 @@ Back on `r2`, look again:
 r2# show ip bgp 1.1.1.1/32
 ```
 
-Both paths are still there, but now the link1 entry carries a metric of `50` and the link2 entry carries `200`. Because lower MED wins, the best-path marker `>` should sit on the `10.0.12.1` (link1) entry. You can confirm what r2 will actually use for forwarding:
+Both paths are still there, but now the link1 entry carries a metric of `50` and the link2 entry carries `200`. Because lower MED wins, the `10.0.12.1` (link1) entry should read `best (MED)`. The winner is the same link as before, but now it wins because of your policy. You can confirm what r2 will actually use for forwarding:
 
 ```
 r2# show ip route 1.1.1.1/32

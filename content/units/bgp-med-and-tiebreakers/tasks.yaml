@@ -3,9 +3,7 @@
 # Tier 1 renders these as a self-verify checklist (commands shown to the learner).
 # Tier 2 executes the identical checks against the live nodes to auto-grade.
 #
-# HONESTY: the JSON paths below (paths[], nexthops[].ip, metric) are
-# schema-derived from `show ip bgp <prefix> json` and have NOT been run through
-# a live FRR yet. Confirm them on deploy before relying on the auto-grader.
+# Commands, JSON paths and values below were confirmed on a live FRR 10.2.1 deploy.
 
 objectives:
   - id: both-paths-present
@@ -18,7 +16,7 @@ objectives:
       command: "vtysh -c 'show ip bgp 1.1.1.1/32 json'"
       parse: json
       assert:
-        # TO-CONFIRM: paths[] array exists when the prefix is known via >=1 path.
+        # paths[] array exists when the prefix is known via >=1 path.
         path: "$.paths"
         exists: true
     hint: >
@@ -37,12 +35,11 @@ objectives:
       assert:
         # paths[0] is the best path (best-path-first ordering). Its next hop
         # should be 10.0.12.1 (link1), the entry r1 tagged with the lower MED.
-        # TO-CONFIRM next-hop field: $.paths[0].nexthops[0].ip
-        # Alternative assertion (also TO-CONFIRM): $.paths[0].metric == 50
+        # Alternative assertion: $.paths[0].metric == 50
         path: "$.paths[0].nexthops[0].ip"
         equals: "10.0.12.1"
     hint: >
       MED (the BGP metric) is a tie-breaker where LOWER wins. On r1, advertise
       a low metric out the 10.0.12.2 neighbor and a high metric out 10.0.34.2,
       using two outbound route-maps. After `clear bgp * out` on r1 (or a soft
-      refresh), r2's best path should flip to the 10.0.12.1 next hop.
+      refresh), r2 should mark the 10.0.12.1 path `best (MED)`.

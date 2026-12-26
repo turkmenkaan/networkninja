@@ -16,7 +16,7 @@ tags: [bgp, path-selection, traffic-engineering, capstone, challenge, frr]
 runtime:
   nodes: 4
   est_ram_mb: 1024
-  images: [frrouting/frr]
+  images: [quay.io/frrouting/frr]
   est_boot_seconds: 30
 
 status: published

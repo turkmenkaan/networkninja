@@ -36,7 +36,7 @@ Download the lab and unzip it (the download includes the topology and the router
 containerlab deploy -t topology.clab.yml
 ```
 
-That boots all three routers. The route is already flowing, so head straight for the router where the symptom shows up, `r2`:
+That boots all three routers. Give OSPF and the iBGP session about a minute to come up (until then, `r2` says `% Network not in table`). Then head for the router where the symptom shows up, `r2`:
 
 ```bash
 docker exec -it clab-bgp-next-hop-self-r2 vtysh
@@ -62,7 +62,7 @@ Now ask `r2` whether it can actually reach that next-hop:
 r2# show ip route 10.0.13.3
 ```
 
-You get nothing, the address is **unreachable**. `r2` has no route to `10.0.13.0/24`, because that eBGP edge subnet was deliberately left out of OSPF. BGP's rule is strict: **if the next-hop is not resolvable in the routing table, the path is invalid and cannot be best.** That is exactly what you are seeing. The route exists, but `r2` cannot tell where to send the packets, so it refuses to use it.
+The only match is the default route (`0.0.0.0/0`) out `eth0`. That is Containerlab's management network, not a path to `r3`, and `r2` is configured not to use it for BGP next-hops (`no ip nht resolve-via-default`). So the address is **unreachable**: `r2` has no route to `10.0.13.0/24`, because that eBGP edge subnet was deliberately left out of OSPF. BGP's rule is strict: **if the next-hop is not resolvable in the routing table, the path is invalid and cannot be best.** That is exactly what you are seeing. The route exists, but `r2` cannot tell where to send the packets, so it refuses to use it.
 
 The fix is not on `r2`. `r2` is doing the right thing. The fix belongs on `r1`, the router that handed over a next-hop its peer can never reach.
 
@@ -102,7 +102,7 @@ Back on `r2`, look at the prefix again:
 r2# show ip bgp 3.3.3.3/32
 ```
 
-This time the **next-hop is `1.1.1.1`** and the path is marked best with a **`>`**. Confirm `r2` can resolve it and that the route is now installed in the table:
+This time the **next-hop is `1.1.1.1`** and the path is marked **`best`**. Confirm `r2` can resolve it and that the route is now installed in the table:
 
 ```
 r2# show ip route 1.1.1.1

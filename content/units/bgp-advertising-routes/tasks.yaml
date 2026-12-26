@@ -3,11 +3,10 @@
 # Tier 1 renders these as a self-verify checklist (commands shown to the learner).
 # Tier 2 executes the identical checks against the live nodes to auto-grade.
 #
-# HONESTY NOTE: the JSON paths below are derived from FRR's BGP JSON schema
-# (bgp_route.c, route_vty_out_detail) - `show ip bgp <prefix> json` returns a
-# top-level object with a "paths" array (best-path first), each path carrying an
-# "aspath" object whose "string" is the AS_PATH. These have NOT yet been run on a
-# live FRR for this lab; confirm them on a real deploy before relying on them.
+# Commands, JSON paths and values below were confirmed on a live FRR 10.2.1 deploy.
+# `show ip bgp <prefix> json` returns a top-level object with a "paths" array
+# (best-path first), each path carrying an "aspath" object whose "string" is the
+# AS_PATH.
 
 objectives:
   - id: r2-learns-r1-loopback
@@ -26,7 +25,7 @@ objectives:
         contains: "65001"
     hint: >
       What to look for: in `show ip bgp 1.1.1.1/32` on r2 you should see the
-      prefix with a `>` best-path marker, a next-hop of 10.0.12.1 (r1's interface
+      path marked `best`, a next-hop of 10.0.12.1 (r1's interface
       address, since it's the advertising neighbor on an eBGP session), and an
       AS_PATH of 65001 (the single origin ASN). If the prefix is missing, check
       that r1 actually has `network 1.1.1.1/32` under `router bgp 65001` and that
@@ -44,7 +43,7 @@ objectives:
         contains: "65002"
     hint: >
       What to look for: in `show ip bgp 2.2.2.2/32` on r1 you should see the
-      prefix with a `>` best-path marker, a next-hop of 10.0.12.2 (r2's interface
+      path marked `best`, a next-hop of 10.0.12.2 (r2's interface
       address, the advertising neighbor on eBGP), and an AS_PATH of 65002 (the
       single origin ASN). If it's missing, confirm r2 has `network 2.2.2.2/32`
       under `router bgp 65002` and that the session is Established.

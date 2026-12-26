@@ -73,7 +73,7 @@ This is the finite-state machine from the lesson. The session walked `Idle → C
 
 **The negotiated timers.**
 ```
-Hold time is 180, keepalive interval is 60 seconds
+Hold time is 180 seconds, keepalive interval is 60 seconds
 ```
 These are the values the two routers *agreed on* in their OPEN messages (BGP uses the lower of the two proposed hold times). The keepalive interval is one-third of the hold time. Keepalives are the heartbeat; miss enough of them and the hold timer expires and the session drops.
 
@@ -90,15 +90,15 @@ Each capability that reads **`advertised and received`** was offered by *both* s
                          Sent       Rcvd
     Opens:                  1          1
     Notifications:          0          0
-    Updates:                2          2
+    Updates:                3          3
     Keepalives:            12         12
     ...
 ```
 These are exactly the **four message types** from `bgp-sessions-and-messages`:
-- **Opens: 1 / 1**: one OPEN each way to start the session.
-- **Updates**: the route advertisements (each side sent its loopback).
+- **Opens: 1 / 1**: one OPEN each way to start the session. You may see a `2` here: both routers boot together, so they can each open a connection at the same moment, and BGP keeps only one of them (connection collision resolution).
+- **Updates**: the route advertisements (each side sent its loopback). The count can be higher than the number of routes; the End-of-RIB marker, for example, is also sent as an Update.
 - **Keepalives**: the heartbeat, climbing roughly once per keepalive interval. Watch this number grow if you leave the session up.
-- **Notifications: 0 / 0**: zero is good. A Notification is only ever sent to *tear a session down* with an error. None here means nothing has gone wrong.
+- **Notifications: 0 / 0**: zero is good. A Notification is only ever sent to *tear a session down* with an error. None here means nothing has gone wrong. The harmless exception is a `1` or `2` left over from closing that duplicate connection at boot.
 
 > What you just read: every abstract idea from the messages lesson (the FSM, OPEN-time negotiation of timers and capabilities, and the four message types) printed live on a real router.
 
@@ -113,9 +113,9 @@ r1# show ip bgp
 You'll see something like:
 
 ```
-   Network          Next Hop            Metric LocPrf Weight Path
-*> 1.1.1.1/32       0.0.0.0                  0         32768 i
-*> 2.2.2.2/32       10.0.12.2                0             0 65002 i
+     Network          Next Hop            Metric LocPrf Weight Path
+ *>  1.1.1.1/32       0.0.0.0                  0         32768 i
+ *>  2.2.2.2/32       10.0.12.2                0             0 65002 i
 ```
 
 Read the `2.2.2.2/32` row, the route you *learned* from r2:

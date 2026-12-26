@@ -3,15 +3,7 @@
 # Tier 1 renders these as a self-verify checklist (commands shown to the learner).
 # Tier 2 executes the identical checks against the live nodes to auto-grade.
 #
-# HONESTY / TO-CONFIRM: the JSON paths below are schema-derived from FRR 8.4's
-# `show ip bgp <prefix> json` output and have NOT yet been run through a live
-# FRR deploy. Confirm them on a real deploy before relying on them. In
-# particular, verify the exact shape of:
-#   - the community field: assumed `$.paths[0].community.string` holding a
-#     space-separated list like "65001:100".
-#   - the local-preference field: assumed `$.paths[0].locPrf` (an integer).
-#   - the presence-of-path field: assumed `$.paths` array exists when a prefix
-#     is in the table (and the whole object is empty/absent when it is not).
+# Commands, JSON paths and values below were confirmed on a live FRR 10.2.1 deploy.
 
 objectives:
   - id: community-tag-applied
@@ -23,15 +15,14 @@ objectives:
       node: r2
       command: "vtysh -c 'show ip bgp 172.16.10.0/24 json'"
       parse: json
-      # TO-CONFIRM: community.string shape is schema-derived; confirm on a real deploy.
       assert:
         path: "$.paths[0].community.string"
         contains: "65001:100"
     hint: >
       The community only appears on r2 if r1 both SETS it (set community
       65001:100 in the TAG route-map, matched via prefix-list P10) AND sends it
-      (neighbor 10.0.12.2 send-community). Missing send-community is the classic
-      cause of a tag that never leaves r1. After editing r1, run
+      (neighbor 10.0.12.2 send-community). FRR sends communities by default, so if
+      the tag is missing, check first that TAG is applied outbound to r2. After editing r1, run
       `clear ip bgp 10.0.12.2 out` so the policy is re-applied to the session.
 
   - id: community-drove-localpref
@@ -41,7 +32,6 @@ objectives:
       node: r2
       command: "vtysh -c 'show ip bgp 172.16.10.0/24 json'"
       parse: json
-      # TO-CONFIRM: locPrf field name/shape is schema-derived; confirm on a real deploy.
       assert:
         path: "$.paths[0].locPrf"
         equals: 300
@@ -49,7 +39,7 @@ objectives:
       r2's inbound route-map FROM-R1 matches community-list CUST-100 (65001:100)
       and sets local-preference 300. So LocPrf 300 on r2 is downstream proof
       that your tag arrived intact. If LocPrf is the default 100, the community
-      did not reach r2 (re-check send-community and the TAG route-map on r1).
+      did not reach r2 (re-check the TAG route-map on r1 and that it is applied outbound).
 
   - id: no-export-stopped-at-as65002
     description: "172.16.20.0/24 (tagged no-export) is ABSENT on r3, while the exportable 172.16.10.0/24 DID reach r3."
@@ -61,7 +51,6 @@ objectives:
       # We assert on the EXPORTABLE prefix reaching r3: that proves the r2->r3
       # session works, so the absence of 172.16.20.0/24 is genuinely the
       # no-export community at work, not a broken session.
-      # TO-CONFIRM: paths-exists shape is schema-derived; confirm on a real deploy.
       assert:
         path: "$.paths"
         exists: true
