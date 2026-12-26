@@ -1,6 +1,6 @@
 # Plan: Lab Console (interactive UI for running Containerlab labs)
 
-> **Status: APPROVED. Phases 0 and 1 are built in [`lab-agent/`](../../lab-agent/README.md); phase 2 is next.** Decisions locked 2026-12-25: Go agent, shipped as a
+> **Status: APPROVED. Phases 0 to 2 are built in [`lab-agent/`](../../lab-agent/README.md) and `web/src/components/lab-console/`; phase 3 is next.** Decisions locked 2026-12-25: Go agent, shipped as a
 > Docker container, FRR nodes open straight into `vtysh`, free for local labs. Local-only first; designed so the same UI
 > becomes the front end of the Tier 2 hosted labs
 > ([`docs/architecture/tier2-cloud-labs.md`](../architecture/tier2-cloud-labs.md)).
@@ -115,14 +115,16 @@ authenticated socket per session is simpler to authorize and meter.
   state (running, stopped, starting) and the selected node is highlighted.
 - **Layout:** containerlab's own node labels (`graph-icon`, `graph-posX`, `graph-posY`)
   as the source of truth, so positions live in `topology.clab.yml`; automatic layout as
-  a fallback for labs without them. Add the labels to existing labs gradually.
+  a fallback for labs without them. The fallback already draws all current labs without
+  overlaps, so add labels only where a lab needs a particular picture.
 - **Terminal pane:** `xterm.js` with the fit addon; tabs mirror the canvas selection;
   copy and paste, resize, reconnect banner if the agent drops.
 - **Side panel (phase 3):** the unit's objectives from `tasks.yaml` with a "Check" button
   that calls agent `exec`. In local mode results stay in the browser (and can feed the
   existing client-side progress write); in Tier 2 they become server-authoritative.
 
-**Where the UI is served from:** in v1 the agent serves the built UI at
+**Where the UI is served from:** `npm run build:console` in `web/` bundles the components
+into the agent, and in v1 the agent serves the built UI at
 `http://localhost:<port>`. Reason: an `https://` site talking to `localhost` runs into
 browsers' Private Network Access and mixed-content rules, which differ by browser. Same
 React components, mounted later inside the website for Tier 2 (where the agent is
