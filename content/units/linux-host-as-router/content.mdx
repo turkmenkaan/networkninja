@@ -1,0 +1,218 @@
+# Turn a Linux host into a router
+
+## Scenario
+
+Every Linux machine with two interfaces looks like a router. It isn't one until you say so. In this lab you'll take a host sitting between two networks and make it route between them, then prove the path. After that you'll break things on purpose: send replies back by a different path from the one the requests took, and watch the kernel's **reverse-path filter** silently drop the traffic.
+
+## Topology
+
+<ASTopology
+  nodeShape="router"
+  eyebrow="Lab topology"
+  nodes={[
+    { id: "client", name: "client", shape: "host", sublabel: ["eth1 10.1.0.10/24", "eth2 10.9.0.1/24"], col: 0, row: 1 },
+    { id: "router", name: "router", sublabel: ["eth1 10.1.0.1/24", "eth2 10.2.0.1/24"], col: 1, row: 0 },
+    { id: "server", name: "server", shape: "host", sublabel: ["eth1 10.2.0.10/24", "eth2 10.9.0.2/24"], col: 2, row: 1 },
+  ]}
+  links={[
+    { from: "client", to: "router", label: "LAN A 10.1.0.0/24" },
+    { from: "router", to: "server", label: "LAN B 10.2.0.0/24" },
+    { from: "client", to: "server", label: "backup 10.9.0.0/24", faint: true },
+  ]}
+  legend="LAN A and LAN B meet at router. A backup link (faint) joins client and server directly."
+  caption={<>All three nodes boot with their addresses and nothing else: no routes to other networks, forwarding <strong>off</strong> on router, and <strong>strict</strong> reverse-path filtering on server. The backup link only matters in Part 2.</>}
+/>
+
+## Deploy the lab
+
+```bash
+containerlab deploy -t topology.clab.yml
+```
+
+After about 15 seconds, open a shell on each node in its own terminal:
+
+```bash
+docker exec -it clab-linux-host-as-router-client sh
+docker exec -it clab-linux-host-as-router-router sh
+docker exec -it clab-linux-host-as-router-server sh
+```
+
+Each step says which node a command runs on.
+
+## Part 1: Route through router
+
+### Step 1: client needs a route
+
+On **client**, ask the kernel how it would reach server:
+
+```bash
+ip route get 10.2.0.10
+```
+
+```
+RTNETLINK answers: Network unreachable
+```
+
+client only knows its connected networks, so 10.2.0.0/24 is unknown. Tell it that router is the way there:
+
+```bash
+ip route add 10.2.0.0/24 via 10.1.0.1
+ip route get 10.2.0.10
+```
+
+✅ **Objective: client sends 10.2.0.0/24 to 10.1.0.1 out eth1.**
+
+### Step 2: router won't forward
+
+Still on **client**:
+
+```bash
+ping -c 2 -W 1 10.2.0.10
+```
+
+Nothing comes back. On **router**, read the counter that explains it:
+
+```bash
+nstat -az IpInAddrErrors
+```
+
+```
+IpInAddrErrors                  2                  0.0
+```
+
+Both pings arrived at router, addressed to someone else. With forwarding off, the routing decision has nowhere to send it, so the kernel counts it as an address error and drops it. Turn forwarding on:
+
+```bash
+sysctl -w net.ipv4.ip_forward=1
+```
+
+✅ **Objective: router forwards IPv4.**
+
+### Step 3: server drops the request
+
+Ping from **client** again. Still nothing. On **server**:
+
+```bash
+ip route get 10.1.0.10
+nstat -az TcpExtIPReversePathFilter
+```
+
+```
+RTNETLINK answers: Network unreachable
+TcpExtIPReversePathFilter       2                  0.0
+```
+
+You might expect server to receive the ping and fail to reply. It doesn't get that far. server runs **strict reverse-path filtering** (`rp_filter=1`): for every incoming packet, the kernel asks "if I sent a packet back to this source, would it leave by the interface this one arrived on?" server has no route to 10.1.0.10 at all, so the answer is no, and the request is dropped on arrival. That's what the `TcpExtIPReversePathFilter` counter counts, one per dropped request (it lives in the TCP section of `nstat`, but it counts every protocol).
+
+Give server its route back:
+
+```bash
+ip route add 10.1.0.0/24 via 10.2.0.1
+```
+
+### Step 4: prove the path
+
+On **client**:
+
+```bash
+ping -c 2 10.2.0.10
+traceroute -n 10.2.0.10
+```
+
+```
+traceroute to 10.2.0.10 (10.2.0.10), 30 hops max, 46 byte packets
+ 1  10.1.0.1  0.014 ms  0.004 ms  0.002 ms
+ 2  10.2.0.10  0.003 ms  0.005 ms  0.004 ms
+```
+
+Hop 1 is router, hop 2 is server. A routed path needs all three pieces: a route out, forwarding in the middle, and a route back.
+
+## Part 2: Asymmetric routing
+
+### Step 5: a "shortcut" for the replies
+
+Someone notices the backup link and decides server should reply over it, because it's one hop shorter. On **server**:
+
+```bash
+ip route replace 10.1.0.0/24 via 10.9.0.1
+ip route get 10.1.0.10
+```
+
+```
+10.1.0.10 via 10.9.0.1 dev eth2 src 10.9.0.2 uid 0
+    cache
+```
+
+Now requests from client arrive on server's **eth1** (through router), but replies would leave by **eth2**. That's **asymmetric routing**, and it's common in real networks with more than one path. Ping from **client**:
+
+```bash
+ping -c 3 -W 1 10.2.0.10
+```
+
+```
+3 packets transmitted, 0 received, 100% packet loss
+```
+
+On **server**, the counter has climbed by three:
+
+```bash
+nstat -az TcpExtIPReversePathFilter
+```
+
+Strict mode demands that a packet arrive on the interface the kernel would use to reply. Under asymmetric routing that's never true, so every request is dropped. Strict filtering is a cheap anti-spoofing defence, and the price is that it breaks asymmetric paths.
+
+### Step 6: loosen it, only where needed
+
+`rp_filter` has three values: `0` off, `1` strict, `2` **loose**. Loose only asks "do I have *any* route back to this source?" It still drops traffic from addresses you can't reach at all, but it accepts asymmetric paths.
+
+There's a catch in how the setting is read. The kernel uses the **higher** of `net.ipv4.conf.all.rp_filter` and the interface's own value. server has `all=1`, so setting eth1 to `0` does nothing. It's still strict. Setting eth1 to `2` works, because 2 is higher than 1:
+
+```bash
+sysctl -w net.ipv4.conf.eth1.rp_filter=2
+```
+
+Ping from **client**, and it works. Everything else on server stays strict.
+
+✅ **Objective: server keeps all=1 and uses loose mode on eth1.**
+✅ **Objective: server's replies to LAN A leave via the backup link.**
+✅ **Objective: client can ping server.**
+
+One more thing to try on **client**:
+
+```bash
+ping -c 1 -W 1 -I eth1 10.2.0.10
+```
+
+It fails, even though plain `ping` works. `-I eth1` binds the socket to eth1, and the replies now arrive on eth2, so the socket never sees them. That's asymmetric routing biting from the other end.
+
+## Verify
+
+- ✅ router forwards IPv4.
+- ✅ client routes 10.2.0.0/24 via 10.1.0.1 out eth1.
+- ✅ server replies to 10.1.0.0/24 via 10.9.0.1 out eth2.
+- ✅ server has `all=1` and `eth1=2`.
+- ✅ client can ping 10.2.0.10.
+
+## Troubleshooting
+
+- **Which box drops it?** Read the counters: `IpInAddrErrors` on router means forwarding is off; `TcpExtIPReversePathFilter` on server means reverse-path filtering is dropping it.
+- **`sysctl` changes have no effect on rp_filter.** Remember the higher of `all` and the interface value wins. Check both: `sysctl net.ipv4.conf.all.rp_filter net.ipv4.conf.eth1.rp_filter`.
+- **`RTNETLINK answers: File exists`** when adding server's route in Step 5: use `ip route replace`, which swaps an existing route instead of adding a second one.
+- **Kernel modules:** none beyond what every Docker host has.
+
+## Tear down
+
+```bash
+containerlab destroy -t topology.clab.yml
+```
+
+## What you learned
+
+- A Linux host routes only when **`net.ipv4.ip_forward=1`**. Without it, forwarded packets are dropped and counted in `IpInAddrErrors`.
+- A working path needs a route out, forwarding in the middle and a **route back**.
+- **Strict reverse-path filtering** drops packets that arrive on an interface the host wouldn't reply through, including all traffic on asymmetric paths. Watch `TcpExtIPReversePathFilter`.
+- **Loose mode** (`2`) accepts asymmetric paths. The kernel uses the higher of the `all` and per-interface values.
+
+## Next
+
+So far every decision has been "where is the destination?". In `linux-policy-routing` you'll see how the kernel can choose a route based on the source, the incoming interface and more, using multiple routing tables.

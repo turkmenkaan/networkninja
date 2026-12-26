@@ -1,0 +1,12 @@
+id: linux-policy-routing
+type: lesson
+title: "Policy Routing: More Than One Routing Table"
+summary: "The routing policy database: rules, priorities and selectors, why every policy table needs its own LAN routes, and VRFs as the bigger version of the same idea."
+path: linux-networking
+module: linux-kernel-routing
+difficulty: intermediate
+estimated_minutes: 14
+prerequisites: [linux-host-as-router]
+tags: [linux, routing, policy-routing, ip-rule, vrf]
+status: published
+version: 1

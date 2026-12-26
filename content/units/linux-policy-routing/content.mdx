@@ -1,0 +1,135 @@
+# Policy routing: more than one routing table
+
+A normal routing table answers one question: **where is this destination?** But sometimes the right answer depends on something else. Traffic from the guest Wi-Fi should leave through the cheap ISP, while the same destination from the office LAN uses the business line. Replies should go back out the uplink the request came in on. Management traffic should never touch the production network.
+
+A single table can't do any of that, because it only looks at the destination. **Policy routing** fixes this by letting the kernel choose *which table* to use based on other properties of the packet.
+
+## The routing policy database
+
+You've already seen the rules every host starts with:
+
+```
+0:	from all lookup local
+32766:	from all lookup main
+32767:	from all lookup default
+```
+
+This list is the **routing policy database** (RPDB). For each packet, the kernel walks the rules in priority order, lowest number first. When a rule's selector matches the packet, the kernel performs its action, which is usually "look up this table". If that table has a matching route, the search is over. If it doesn't, the kernel moves on to the next rule.
+
+<StateMachine
+  eyebrow="How the kernel walks the RPDB"
+  states={[
+    { id: "pkt", label: "Packet to route", row: 0 },
+    { id: "r0", label: "0: lookup local", row: 1, note: "your own addresses, always first" },
+    { id: "r1", label: "32765: lookup isp_b", row: 2, highlight: true, note: "a rule you add: from 192.168.2.0/24" },
+    { id: "r2", label: "32766: lookup main", row: 3, note: "ip route, as usual" },
+    { id: "r3", label: "32767: lookup default", row: 4 },
+    { id: "none", label: "Network unreachable", row: 5 },
+  ]}
+  transitions={[
+    { from: "pkt", to: "r0" },
+    { from: "r0", to: "r1", label: "no route found" },
+    { from: "r1", to: "r2", label: "no match, or no route" },
+    { from: "r2", to: "r3", label: "no route found" },
+    { from: "r3", to: "none", label: "no route found" },
+  ]}
+  caption={<>Rules are tried from the lowest priority number up. The first rule whose selector matches <strong>and</strong> whose table holds a matching route wins. A packet from the guest LAN that finds a route in <code>isp_b</code> never reaches <code>main</code>.</>}
+/>
+
+## Writing rules
+
+A rule has a selector and an action:
+
+```bash
+ip rule add from 192.168.2.0/24 lookup isp_b
+```
+
+Common selectors:
+
+| Selector | Matches packets... |
+|----------|--------------------|
+| `from 192.168.2.0/24` | with this source address |
+| `to 10.0.0.0/8` | with this destination address |
+| `iif eth2` | arriving on this interface |
+| `oif eth3` | sent by a local socket bound to this interface |
+| `fwmark 0x1` | carrying this firewall mark (set by nftables, Module 4) |
+| `ipproto tcp dport 443` | of this protocol and port |
+
+Selectors can be combined, and the action doesn't have to be a lookup: `blackhole`, `unreachable` and `prohibit` work as rule actions too. Rules added without a priority are placed just above `main`, counting down from 32765. Set one explicitly with `priority 100` when the order matters.
+
+## Tables need names (or numbers)
+
+A table is just a number from 1 to 2^32-1, with 253-255 reserved. Names are optional and come from a plain text file. On most distributions that's `/etc/iproute2/rt_tables`; Alpine keeps the defaults in `/usr/share/iproute2/rt_tables`. In both cases iproute2 also reads extra names from `/etc/iproute2/rt_tables.d/*.conf`:
+
+```bash
+mkdir -p /etc/iproute2/rt_tables.d
+echo "200 isp_b" > /etc/iproute2/rt_tables.d/lab.conf
+ip route add default via 100.64.2.1 table isp_b
+```
+
+Until you add the name, `ip route ... table isp_b` fails with `table id value is invalid`, and `ip rule` shows the bare number.
+
+## The classic trap: policy tables are empty
+
+Here's the mistake almost everyone makes once. You create `isp_b` with just a default route, and a rule sending the guest LAN to it. Internet access from the guest LAN works perfectly. Then someone on the guest LAN tries to reach the staff LAN, and fails.
+
+Why: the rule matches **every** packet from the guest LAN, not just internet-bound ones. The kernel looks up the staff address in `isp_b`, finds only the default route, and sends the packet to the ISP. Connected routes are added to `main`, not to your new table, so as far as `isp_b` knows, the staff LAN doesn't exist.
+
+What happens next depends on the gateway's reverse-path filter. The ISP routes the packet back. With `rp_filter` off, the gateway sends it to the ISP again, round and round until the TTL runs out. With strict `rp_filter`, the gateway drops the returning packet silently. Either way, guest can't reach staff.
+
+Two fixes, and both are common:
+
+```bash
+# 1. Give the policy table the routes it needs
+ip route add 192.168.1.0/24 dev eth1 table isp_b
+ip route add 192.168.2.0/24 dev eth2 table isp_b
+
+# 2. Or send internal destinations to main before the policy rule runs
+ip rule add to 192.168.0.0/16 lookup main priority 100
+```
+
+You'll hit this trap deliberately in the next lab.
+
+## Policy routing and reverse-path filtering
+
+In the last lab, reverse-path filtering dropped packets that arrived on an interface the host wouldn't use to reply. With policy routing that check gets more interesting, because the kernel answers "how would I reply?" with a route lookup that goes through the rules too. A rule matching on `from <LAN>` takes part in that check, so replies to a policy-routed LAN that arrive on its own uplink pass, even under strict filtering. You'll prove that in the module's capstone, where strict filtering has to stay on.
+
+## VRFs: the bigger version of the same idea
+
+Policy routing chooses a table packet by packet. A **VRF** (Virtual Routing and Forwarding) binds whole interfaces to a table instead. It's the Linux version of the VRFs on routers and switches, and a lighter-weight alternative to a full namespace when you only need separate routing.
+
+> This path teaches VRFs as a concept only. The `vrf` kernel module isn't available on every Docker host (it's missing on Colima, for example), so there's no VRF lab. The output below was captured on a native Linux host.
+
+A VRF is a special device tied to a table. Interfaces enslaved to it have their connected and other routes placed in that table:
+
+```bash
+ip link add vrf-blue type vrf table 10
+ip link set vrf-blue up
+ip link set dum0 master vrf-blue
+```
+
+Creating the first VRF adds a rule of its own, which sends traffic belonging to a VRF to that VRF's table:
+
+```
+0:	from all lookup local
+1000:	from all lookup [l3mdev-table]
+32766:	from all lookup main
+32767:	from all lookup default
+```
+
+The isolation shows when you ask about the same address inside and outside the VRF:
+
+```bash
+$ ip route get 172.16.1.5 vrf vrf-blue
+172.16.1.5 dev dum0 table 10 src 172.16.1.1 uid 0
+$ ip route get 172.16.1.5
+172.16.1.5 via 172.17.0.1 dev eth0 src 172.17.0.2 uid 0
+```
+
+Inside the VRF, `172.16.1.5` is directly connected on `dum0`. Outside it, the main table has never heard of that network and uses its default route. Programs can be run inside a VRF with `ip vrf exec vrf-blue <command>`. Routing daemons like FRR use Linux VRFs to keep customer or tenant routing tables apart on one box.
+
+Compared with namespaces, a VRF separates **routing only**: interfaces, sockets and firewall rules are still shared with the rest of the host. That makes VRFs lighter than namespaces and easier to manage at scale, which is why network operating systems use them.
+
+## What's next
+
+Time to build it. In `linux-source-based-routing` you'll give a site gateway a second uplink, route the guest LAN out of it, walk straight into the trap above, and fix it.

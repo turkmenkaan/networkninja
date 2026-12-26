@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-26T01:10:14.881Z",
+  "generatedAt": "2026-12-26T02:50:53.361Z",
   "paths": [
     {
       "id": "bgp-fundamentals",
@@ -550,6 +550,21 @@
       ]
     },
     {
+      "id": "linux-host-as-router",
+      "title": "Turn a Linux Host into a Router",
+      "type": "lab",
+      "mode": "guided",
+      "difficulty": "intermediate",
+      "estimated_minutes": 35,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "linux-networking",
+          "status": "published"
+        }
+      ]
+    },
+    {
       "id": "linux-iproute2-model",
       "title": "Links, Addresses, Routes, Neighbours: the Kernel's Objects",
       "type": "lesson",
@@ -616,6 +631,66 @@
       "mode": null,
       "difficulty": "intermediate",
       "estimated_minutes": 14,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "linux-networking",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "linux-policy-routing",
+      "title": "Policy Routing: More Than One Routing Table",
+      "type": "lesson",
+      "mode": null,
+      "difficulty": "intermediate",
+      "estimated_minutes": 14,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "linux-networking",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "linux-routing-capstone",
+      "title": "Challenge: Route a Dual-Homed Site",
+      "type": "lab",
+      "mode": "challenge",
+      "difficulty": "intermediate",
+      "estimated_minutes": 40,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "linux-networking",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "linux-routing-tables",
+      "title": "How the Kernel Picks a Route",
+      "type": "lesson",
+      "mode": null,
+      "difficulty": "intermediate",
+      "estimated_minutes": 14,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "linux-networking",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "linux-source-based-routing",
+      "title": "Route Each LAN Out Its Own Uplink",
+      "type": "lab",
+      "mode": "guided",
+      "difficulty": "intermediate",
+      "estimated_minutes": 35,
       "metaStatus": "published",
       "manifests": [
         {

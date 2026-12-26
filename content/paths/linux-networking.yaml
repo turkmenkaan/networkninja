@@ -3,7 +3,7 @@
 # Units are referenced by id; their content lives in content/units/<id>/.
 # `status` lets the app render unbuilt units as "coming soon".
 #
-# NOTE: Modules 1-2 are authored and published; their labs were verified on
+# NOTE: Modules 1-3 are authored and published; their labs were verified on
 # Colima (aarch64) and native Linux (x86_64). Every other unit is `planned`.
 # Flip a lab to published only after a real containerlab deploy
 # in which its checks fail on the starting state and pass on the solution.
@@ -43,11 +43,11 @@ modules:
   - id: linux-kernel-routing
     title: "Routing in the Kernel"
     units:
-      - { id: linux-routing-tables,        status: planned }
-      - { id: linux-host-as-router,        status: planned }
-      - { id: linux-policy-routing,        status: planned }
-      - { id: linux-source-based-routing,  status: planned }
-      - { id: linux-routing-capstone,      status: planned }
+      - { id: linux-routing-tables,        status: published }
+      - { id: linux-host-as-router,        status: published }
+      - { id: linux-policy-routing,        status: published }
+      - { id: linux-source-based-routing,  status: published }
+      - { id: linux-routing-capstone,      status: published }
 
   - id: linux-netfilter-and-nat
     title: "Netfilter, Conntrack and NAT"

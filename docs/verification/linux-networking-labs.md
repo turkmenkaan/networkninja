@@ -69,3 +69,37 @@ The lesson `linux-network-namespaces` has no lab. Its outputs were captured in a
 - Native Linux has `br_netfilter` loaded (Docker loads it), and `/proc/sys/net/bridge` exists inside the nodes. Colima has neither.
 - Bridged traffic worked on both, because the nodes have no iptables rules.
 - Namespaces created inside a node inherit `net.ipv4.ip_forward=1`. That is why the challenge's setup script sets it to 0.
+
+## Module 3
+
+Same procedure as Module 2 on both platforms: deploy, run every check on the starting state, apply `solution/<node>/solution.sh`, then run every check again.
+
+| Lab | Colima start | Colima solution | Native start | Native solution |
+|---|---|---|---|---|
+| linux-host-as-router | 5/5 FAIL | 5/5 PASS | 5/5 FAIL | 5/5 PASS |
+| linux-source-based-routing | 3 FAIL + guard PASS | 4/4 PASS | 3 FAIL + guard PASS | 4/4 PASS |
+| linux-routing-capstone (challenge) | 7/7 FAIL | 7/7 PASS | 7/7 FAIL | 7/7 PASS |
+
+The guard objective `guest-reaches-staff` passes on the starting state by design ("still works").
+
+**Negative tests (native Linux):**
+- `linux-source-based-routing` trap state: the rule and isp_b's default route are present, but the LAN routes are not. Only the guard fails, and gw's `TcpExtIPReversePathFilter` counts the drops.
+- `linux-routing-capstone`, "lazy" solution: both policy tables built without the LAN routes. Only `guest-reaches-staff` fails.
+
+**Behaviour confirmed on live nodes (Colima unless noted):**
+- With forwarding off, a router drops transit packets and counts them in `IpInAddrErrors` (one per ping).
+- Under strict `rp_filter`, a host with no route back to a source drops the incoming request itself (`TcpExtIPReversePathFilter`). It never tries to reply.
+- Asymmetric return path (server replies via the backup link): strict mode drops every request. Setting `conf.eth1.rp_filter=2` with `all=1` fixes it. With `eth1=0` and `all=1`, drops continue; with `all=0` they stop. The effective value is the higher of the two.
+- In the asymmetric state, `ping -I eth1` fails while plain `ping` works, because the bound socket never sees replies arriving on eth2. That's why this path's reachability checks use plain ping (the management default route is deleted at boot).
+- Policy-routing trap: guest's traffic to staff exits via isp-b (traceroute hop 2 = 100.64.2.1). With strict rp_filter it is dropped silently on return. With `rp_filter=0` it loops between gw and isp-b until TTL expiry (`From 100.64.2.1 ... Time to live exceeded`; traceroute alternates 192.168.2.1 / 100.64.2.1).
+- Both fixes work: LAN routes copied into the table, or `ip rule add to 192.168.0.0/16 lookup main priority 100`.
+- Strict rp_filter passes replies to a policy-routed LAN arriving on its own uplink (capstone: guest via isp-b with `all.rp_filter=1`).
+- Alpine keeps table names in `/usr/share/iproute2/rt_tables`, and `/etc/iproute2/rt_tables.d/*.conf` adds names. An unknown name fails with `table id value is invalid`.
+
+**Lesson outputs** (`linux-routing-tables`, `linux-policy-routing`): captured in throwaway privileged `alpine:3.22` containers.
+- Longest-prefix match, metrics, `scope`/`src`, `ip -6 route`, and `Nexthop has invalid gateway`.
+- Route types, locally: blackhole → `connect: Invalid argument`, unreachable → `Host is unreachable`, prohibit → `Permission denied` from `ip route get`, but ping prints `Do you want to ping broadcast?`.
+- Route types, forwarded through a router namespace: blackhole is silent, unreachable gives `Destination Host Unreachable`, prohibit gives `Packet filtered`.
+- The VRF example (`[l3mdev-table]` rule at 1000, and the same address resolving differently inside and outside the VRF) was captured on the native Linux host. VRF stays concept-only.
+
+**Walkthroughs** for `linux-host-as-router` and `linux-source-based-routing` were re-run verbatim on fresh Colima deploys. Every output in the text matches, apart from per-host values (MACs, timings, counter totals); the two counter values in the router lab were corrected to what two pings produce.

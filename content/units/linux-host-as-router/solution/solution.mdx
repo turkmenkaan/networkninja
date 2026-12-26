@@ -1,0 +1,28 @@
+# Solution: turn a Linux host into a router
+
+The solution is one script per node, describing the **final** state after Part 2. Run them on a fresh lab with:
+
+```bash
+docker exec -i clab-linux-host-as-router-client sh < solution/client/solution.sh
+docker exec -i clab-linux-host-as-router-router sh < solution/router/solution.sh
+docker exec -i clab-linux-host-as-router-server sh < solution/server/solution.sh
+```
+
+```bash
+# client
+ip route add 10.2.0.0/24 via 10.1.0.1
+
+# router
+sysctl -w net.ipv4.ip_forward=1
+
+# server (final state: replies over the backup link)
+ip route replace 10.1.0.0/24 via 10.9.0.1
+sysctl -w net.ipv4.conf.eth1.rp_filter=2
+```
+
+## Why each piece matters
+
+- **client's route** sends LAN B traffic to router instead of failing with `Network unreachable`.
+- **Forwarding on router**: without it, router drops packets that aren't addressed to it, and counts them in `IpInAddrErrors`.
+- **server's return route**: Part 1 uses `via 10.2.0.1` (symmetric). Part 2 replaces it with `via 10.9.0.1`, so replies take the backup link.
+- **Loose filtering on eth1 only**: requests arrive on eth1, replies leave by eth2. Strict mode drops every request (`TcpExtIPReversePathFilter`). Setting eth1 to `2` accepts them. `all` stays `1`, so the kernel still uses the higher value, 2, on eth1, and strict mode everywhere else. Setting eth1 to `0` would not work, because `all=1` would win.

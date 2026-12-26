@@ -1,0 +1,25 @@
+id: linux-host-as-router
+type: lab
+title: "Turn a Linux Host into a Router"
+summary: "Enable forwarding, add static routes and trace the path, then break it with asymmetric routing and watch reverse-path filtering drop the replies."
+path: linux-networking
+module: linux-kernel-routing
+difficulty: intermediate
+estimated_minutes: 35
+prerequisites: [linux-routing-tables, lab-environment-setup]
+tags: [linux, lab, routing, ip_forward, rp_filter]
+mode: guided
+
+# Ignored in Tier 1; consumed by the Tier 2 runner for scheduling/sizing.
+runtime:
+  nodes: 3
+  est_ram_mb: 192
+  images: [alpine]
+  est_boot_seconds: 15
+
+# Keep in agreement with paths/linux-networking.yaml. Published after real
+# containerlab deploys (Colima aarch64 and native Linux x86_64) in which the
+# objectives failed on the starting state and passed on the solution:
+# see docs/verification/linux-networking-labs.md.
+status: published
+version: 1

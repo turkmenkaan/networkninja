@@ -1,0 +1,135 @@
+# How the kernel picks a route
+
+In Module 2 you added a default route to each namespace without thinking twice. In this module you'll find out exactly what the kernel does with it, because "a list of routes" turns out to be a richer structure than it looks: there's more than one table, routes have types, and the answer to "where does this packet go?" depends on more than its destination.
+
+## The FIB and longest-prefix match
+
+The kernel keeps its routes in the **FIB**, the Forwarding Information Base. For every packet that needs routing, it looks up the destination address and picks the matching route with the **longest prefix**: the most specific one wins.
+
+Here's a host with two overlapping routes:
+
+```bash
+$ ip route
+10.5.0.0/24 dev d0 proto kernel scope link src 10.5.0.1
+10.10.0.0/16 via 10.5.0.254 dev d0
+10.10.20.0/24 via 10.5.0.253 dev d0
+```
+
+Ask the kernel about two destinations inside `10.10.0.0/16`:
+
+```bash
+$ ip route get 10.10.20.7
+10.10.20.7 via 10.5.0.253 dev d0 src 10.5.0.1 uid 0
+    cache
+$ ip route get 10.10.99.7
+10.10.99.7 via 10.5.0.254 dev d0 src 10.5.0.1 uid 0
+    cache
+```
+
+`10.10.20.7` matches both routes, and the `/24` beats the `/16`. `10.10.99.7` matches only the `/16`. The default route, `0.0.0.0/0`, is simply the shortest possible prefix: it matches everything and loses to anything more specific.
+
+**Order doesn't matter.** The kernel doesn't read the table top to bottom and take the first match, so you can add routes in any order.
+
+## Every route has a type
+
+Most routes are `unicast`: forward the packet towards a next hop or out of an interface. Plain `ip route` hides that word, but other types exist and are genuinely useful:
+
+| Type | What happens to matching packets | Locally generated traffic sees |
+|------|----------------------------------|--------------------------------|
+| `unicast` | Forwarded normally | Normal delivery |
+| `local` | Delivered to this host | (This is your own address) |
+| `blackhole` | Dropped silently | `connect: Invalid argument` |
+| `unreachable` | Dropped, ICMP "host unreachable" sent back | `connect: Host is unreachable` |
+| `prohibit` | Dropped, ICMP "administratively prohibited" sent back | `connect: Permission denied` |
+
+```bash
+ip route add blackhole 10.66.0.0/16
+ip route add unreachable 10.67.0.0/16
+ip route add prohibit 10.68.0.0/16
+```
+
+When a host forwards traffic into these routes, the sender sees the difference: nothing at all for `blackhole`, `Destination Host Unreachable` for `unreachable`, and `Packet filtered` for `prohibit`. Blackhole routes are a classic way to drop traffic to a network without touching the firewall. One warning: for locally generated pings to a `prohibit` route, `ping` reports the error as `Do you want to ping broadcast? Then -b`, a confusing message that really means "permission denied".
+
+## Two tables you already have
+
+`ip route` shows the **main** table, but it isn't the only one. Every host has at least these:
+
+- **`local`** (table 255): every address the host owns, plus broadcast addresses. The kernel maintains it automatically, and it's consulted **first**. You met it in Module 1: it's how the kernel answers "is this packet for me?".
+- **`main`** (table 254): the routes you add, plus connected routes. This is the table `ip route` shows by default.
+- **`default`** (table 253): empty, and rarely used.
+
+Which tables are consulted, and in which order, is decided by the **routing rules**:
+
+```bash
+$ ip rule
+0:	from all lookup local
+32766:	from all lookup main
+32767:	from all lookup default
+```
+
+Three rules, tried in order of priority: local, then main, then default. That's why your own addresses always win: the local table is checked before your routes are. Adding more rules and tables is **policy routing**, and it gets its own lesson after the next lab.
+
+## Scope and source address
+
+Two more fields appear in connected routes:
+
+```
+10.5.0.0/24 dev d0 proto kernel scope link src 10.5.0.1
+```
+
+- **`scope link`** means the destination is directly reachable on that link: no gateway needed, just ARP for it. Routes via a gateway have the default scope, `global`. Addresses in the local table use `scope host`: valid only inside this machine.
+- **`src`** is the **preferred source address**: when this host *originates* a packet using this route, it puts this address in the source field (unless the application chose one). That's what `ip route get` reports after `src`. You can set it on your own routes too: `ip route add 10.80.0.0/24 dev d0 src 10.5.0.1`.
+
+`proto kernel` records **who** installed the route: `kernel` for automatic ones, `static` for routes added with `ip route add ... proto static`, `dhcp`, `bgp` and so on for routing daemons. It's a label, not a behaviour, but it tells you at a glance where a route came from.
+
+## Metrics: same prefix, different preference
+
+If two routes have the **same** prefix, longest-prefix match can't choose. The **metric** decides, and the lower value wins:
+
+```bash
+$ ip route add 10.70.0.0/24 via 10.5.0.254 metric 100
+$ ip route add 10.70.0.0/24 via 10.5.0.253 metric 50
+$ ip route get 10.70.0.5
+10.70.0.5 via 10.5.0.253 dev d0 src 10.5.0.1 uid 0
+    cache
+```
+
+Metrics are how hosts with Wi-Fi and Ethernet keep two default routes and prefer the wired one. Remove the metric 50 route and the other takes over.
+
+## Next hops must be reachable
+
+The kernel refuses a route whose gateway it can't reach directly:
+
+```bash
+$ ip route add 10.90.0.0/24 via 10.99.0.1
+Error: Nexthop has invalid gateway.
+```
+
+There's no connected route to `10.99.0.1`, so the kernel has no idea which link to send the frame out of. A gateway must sit on a directly connected network. (You saw the same error in Module 2 when you added a default route before addressing the interface.)
+
+## IPv6 works the same way
+
+IPv6 has its own FIB with the same ideas:
+
+```bash
+$ ip -6 route
+2001:db8:5::/64 dev d0 proto kernel metric 256 pref medium
+fe80::/64 dev d0 proto kernel metric 256 pref medium
+```
+
+Every IPv6-enabled link gets an `fe80::/64` route for link-local addresses, and IPv6 routes show their metric (`256` is the kernel default). `ip -6 route get`, `ip -6 route add` and the route types all work as they do for IPv4.
+
+## The one command to remember
+
+When you're unsure what the kernel will do, don't read the tables and reason it out. Ask:
+
+```bash
+ip route get <destination>
+ip route get <destination> from <source> iif <interface>
+```
+
+The second form asks about a packet **arriving** on an interface from a given source: exactly the question a router answers for forwarded traffic. You'll lean on it heavily in this module.
+
+## What's next
+
+Everything so far has been about one host choosing a route for its own traffic. In `linux-host-as-router` you'll make a host forward other people's packets, and run into the check that makes Linux routers drop traffic arriving from unexpected directions: reverse-path filtering.

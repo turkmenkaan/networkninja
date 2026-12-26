@@ -1,0 +1,12 @@
+id: linux-routing-tables
+type: lesson
+title: "How the Kernel Picks a Route"
+summary: "The FIB and longest-prefix match, the local and main tables, route types, scope, source addresses and metrics, and how to ask the kernel directly with ip route get."
+path: linux-networking
+module: linux-kernel-routing
+difficulty: intermediate
+estimated_minutes: 14
+prerequisites: [linux-build-docker0]
+tags: [linux, routing, fib, iproute2]
+status: published
+version: 1
