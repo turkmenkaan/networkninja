@@ -3,9 +3,9 @@
 # Units are referenced by id; their content lives in content/units/<id>/.
 # `status` lets the app render unbuilt units as "coming soon".
 #
-# NOTE: every unit below is `planned` except the shared lab-environment-setup.
-# None are authored yet; this manifest exists so the site can advertise the path
-# as coming soon. Flip a lab to published only after a real containerlab deploy
+# NOTE: Module 1 is authored and published; its lab was verified on Colima
+# (aarch64) and native Linux (x86_64). Every other unit is `planned`.
+# Flip a lab to published only after a real containerlab deploy
 # in which its checks fail on the starting state and pass on the solution.
 #
 # NOTE: labs run on the learner's own Docker host kernel (alpine:3.22 nodes with
@@ -26,11 +26,11 @@ modules:
   - id: linux-packet-path-foundations
     title: "How Linux Moves a Packet"
     units:
-      - { id: linux-kernel-as-network-os,  status: planned }
-      - { id: linux-packet-path,           status: planned }
-      - { id: linux-iproute2-model,        status: planned }
+      - { id: linux-kernel-as-network-os,  status: published }
+      - { id: linux-packet-path,           status: published }
+      - { id: linux-iproute2-model,        status: published }
       - { id: lab-environment-setup,       status: published }
-      - { id: linux-observe-a-host,        status: planned }
+      - { id: linux-observe-a-host,        status: published }
 
   - id: linux-namespaces-and-virtual-links
     title: "Namespaces and Virtual Links"

@@ -1,0 +1,252 @@
+# Read a Linux host's network state
+
+## Scenario
+
+You've just been handed SSH access to two Linux machines you've never seen before. Someone says "h1 can reach the 10.20 network through h2" and walks off. Before you change anything on a machine you don't know, you read it: what interfaces does it have, what addresses, what routes, who are its neighbours, and what is listening?
+
+This is an **observation lab**. Both hosts boot fully configured, and nothing here is yours to change. You'll tour each kernel object from `linux-iproute2-model` on a real host, and find out how much a few read-only commands can tell you.
+
+## Topology
+
+<ASTopology
+  nodeShape="router"
+  eyebrow="Lab topology"
+  nodes={[
+    { id: "h1", name: "h1", sublabel: ["host", "eth1 10.0.0.1/24"], col: 0, row: 0 },
+    { id: "h2", name: "h2", sublabel: ["host + LAN", "eth1 10.0.0.2/24", "lan0 10.20.0.1/24"], col: 1, row: 0 },
+  ]}
+  links={[{ from: "h1", to: "h2", label: "10.0.0.0/24" }]}
+  legend="Lab link 10.0.0.0/24 on eth1 (h1 .1, h2 .2). h2 also owns 10.20.0.0/24 on a dummy interface, lan0."
+  caption={<><strong>h1</strong> has a static route to <code>10.20.0.0/24</code> via <strong>h2</strong>. <strong>h2</strong> holds that network on <code>lan0</code>, a dummy interface standing in for a LAN, and runs an <code>iperf3</code> server on TCP 5201.</>}
+/>
+
+Both nodes run Alpine Linux with the full `iproute2` package. Each also has an `eth0` that containerlab uses for management; the lab ignores it, and you'll see why in Step 3.
+
+## Deploy the lab
+
+Download the lab and unzip it. From inside the unzipped folder, run:
+
+```bash
+containerlab deploy -t topology.clab.yml
+```
+
+On first boot each node installs its tools from the Alpine package repos, then runs its setup script. Give it about 15 seconds. Then open a shell on h1:
+
+```bash
+docker exec -it clab-linux-observe-a-host-h1 sh
+```
+
+Commands below without a `docker exec` prefix run inside that shell. When a step moves to h2, it says so.
+
+## Step 1: Links
+
+```bash
+ip -br link
+```
+
+```
+lo               UNKNOWN        00:00:00:00:00:00 <LOOPBACK,UP,LOWER_UP>
+eth0@if1904      UP             02:42:ac:1f:63:02 <BROADCAST,MULTICAST,UP,LOWER_UP>
+eth1@if1905      UP             aa:c1:ab:3f:b8:60 <BROADCAST,MULTICAST,UP,LOWER_UP>
+```
+
+Your interface numbers and MACs will differ. Three things to notice:
+
+- **`lo`** is the loopback. Its state is `UNKNOWN` because a loopback has no carrier to detect; that's normal.
+- **`eth1@if1905`**: the `@if` suffix means eth1 is one end of a veth pair, and the other end is interface 1905 in another namespace. Containerlab built this "cable" between h1 and h2. You'll build these yourself in Module 2.
+- **`UP` and `LOWER_UP`**: up administratively, and with the other end present.
+
+You may also see `gre0`, `tunl0`, `gretap0` or `erspan0` in state `DOWN`. They appear automatically in every namespace once the host kernel has loaded its GRE or IPIP module, and they're harmless. Whether you see them depends on your Docker host.
+
+Now look at one link in detail, including counters:
+
+```bash
+ip -s link show eth1
+```
+
+The `RX` and `TX` lines count bytes, packets, errors and drops in each direction. When you're hunting a lost packet, these are the first numbers to watch: run the command, send traffic, run it again.
+
+## Step 2: Addresses
+
+```bash
+ip -br addr
+```
+
+```
+lo               UNKNOWN        127.0.0.1/8 ::1/128
+eth0@if1904      UP             172.31.99.2/24 3fff:172:31:99::2/64 fe80::42:acff:fe1f:6302/64
+eth1@if1905      UP             10.0.0.1/24 fe80::a8c1:abff:fe3f:b860/64
+```
+
+`eth1` holds `10.0.0.1/24`, as the topology says. It also has an IPv6 address starting `fe80::` that nobody configured: the kernel gives every IPv6-capable link a **link-local** address. Your eth0 addresses will be different; they belong to the containerlab management network.
+
+✅ **Objective: h1's lab interface eth1 holds 10.0.0.1/24.**
+
+## Step 3: Routes, and the one that's missing
+
+```bash
+ip route
+```
+
+```
+10.0.0.0/24 dev eth1 proto kernel scope link src 10.0.0.1
+10.20.0.0/24 via 10.0.0.2 dev eth1
+172.31.99.0/24 dev eth0 proto kernel scope link src 172.31.99.2
+```
+
+- The two `proto kernel` routes are **connected routes**: the kernel added them when the addresses were assigned.
+- `10.20.0.0/24 via 10.0.0.2` is the **static route** that lets h1 reach h2's LAN.
+- There is **no `default` route**. A container normally gets a default route out of eth0 to its management network. This lab deletes it at boot, after installing packages, so that the only paths that work are the lab's own. Otherwise a mistake in a later lab could be hidden by traffic quietly leaving through the management network.
+
+✅ **Objective: h1 has no default route.**
+
+Now ask the kernel what it would actually do with a packet:
+
+```bash
+ip route get 10.20.0.1
+ip route get 8.8.8.8
+```
+
+```
+10.20.0.1 via 10.0.0.2 dev eth1 src 10.0.0.1 uid 0
+    cache
+RTNETLINK answers: Network unreachable
+```
+
+For 10.20.0.1 the kernel picks next hop 10.0.0.2, out eth1, with source address 10.0.0.1. For 8.8.8.8 there's no matching route and no default, so the kernel refuses outright: no packet is even sent.
+
+✅ **Objective: h1's kernel routes 10.20.0.1 via 10.0.0.2 out eth1.**
+
+The same answer in JSON, which is what the lab's checks read:
+
+```bash
+ip -j -p route get 10.20.0.1
+```
+
+## Step 4: The table you don't usually see
+
+`ip route` shows the **main** table. The kernel keeps another one, the **local** table, holding every address this host owns. It's consulted first, and it's how the routing decision on the packet-path map answers "is this mine?". Look at it on h2:
+
+```bash
+docker exec -it clab-linux-observe-a-host-h2 ip route show table local
+```
+
+```
+local 10.0.0.2 dev eth1 proto kernel scope host src 10.0.0.2
+broadcast 10.0.0.255 dev eth1 proto kernel scope link src 10.0.0.2
+local 10.20.0.1 dev lan0 proto kernel scope host src 10.20.0.1
+broadcast 10.20.0.255 dev lan0 proto kernel scope link src 10.20.0.1
+local 127.0.0.0/8 dev lo proto kernel scope host src 127.0.0.1
+...
+```
+
+`10.20.0.1` is a `local` route on h2. So when h1 sends a packet to 10.20.0.1, h2 isn't forwarding it anywhere: the destination is h2's own address, and the packet goes up the input path to h2 itself.
+
+✅ **Objective: on h2, 10.20.0.1 is in the local table.**
+
+## Step 5: Neighbours
+
+Back on h1, send some traffic to h2's LAN, then read the neighbour table:
+
+```bash
+ping -c 3 -I eth1 10.20.0.1
+ip neigh
+```
+
+```
+10.0.0.2 dev eth1 lladdr aa:c1:ab:4b:1e:74 REACHABLE
+```
+
+To deliver a packet to 10.20.0.1, h1 sends it to the next hop, 10.0.0.2. To put that on the wire it needs 10.0.0.2's MAC address, so it ARPed for it and cached the answer here. Notice there is **no** entry for 10.20.0.1 itself: it isn't on h1's link, so h1 never needs its MAC. Only next hops and directly connected hosts appear in the neighbour table.
+
+The `-I eth1` on ping forces the packet out the lab interface. It's a good habit in these labs, and the checks use it too.
+
+✅ **Objective: h1 can ping 10.20.0.1 out eth1.**
+
+Now the IPv6 side. Ping the all-nodes multicast address on eth1, then look at the IPv6 neighbours:
+
+```bash
+ping -6 -c 2 -I eth1 ff02::1
+ip -6 neigh
+```
+
+h2 answers from its own link-local address, and the entry appears in the IPv6 neighbour table. That's neighbour discovery, IPv6's replacement for ARP, at work. (Ping may print a warning about link-local addresses and source selection; the reply still arrives.)
+
+## Step 6: Sockets
+
+Switch to h2 and ask what's listening:
+
+```bash
+docker exec -it clab-linux-observe-a-host-h2 ss -tlnp
+```
+
+```
+State  Recv-Q Send-Q Local Address:Port  Peer Address:Port Process
+LISTEN 0      4096      127.0.0.11:34267      0.0.0.0:*
+LISTEN 0      4096               *:5201             *:*    users:(("iperf3",pid=24,fd=3))
+```
+
+`-t` TCP, `-l` listening only, `-n` numeric, `-p` show the process. The `iperf3` server listens on port 5201 on every address (`*`). The listener on `127.0.0.11` is Docker's embedded DNS resolver; it's part of every container, not of the lab.
+
+✅ **Objective: h2 has a TCP listener on port 5201.**
+
+Try `ss -tuna` to see all TCP and UDP sockets, including established connections.
+
+## Step 7: Kernel counters and knobs
+
+Two more places hold network state.
+
+**Protocol counters.** `nstat` reads the kernel's IP, ICMP, TCP and UDP counters. With `-a` and `-z` it shows absolute values, zeros included:
+
+```bash
+nstat -az | grep -E 'IpInReceives|IpOutRequests|IcmpOutEchos|IpOutNoRoutes'
+```
+
+`IpOutNoRoutes` counts packets the kernel couldn't route. Run `ping -c 1 8.8.8.8` and check it again: it goes up. Counters like this tell you *where* packets die even when nothing is logged.
+
+**Sysctls.** Kernel network settings live under `/proc/sys/net`:
+
+```bash
+cat /proc/sys/net/ipv4/ip_forward
+cat /proc/sys/net/ipv4/conf/eth1/rp_filter
+```
+
+`ip_forward` decides whether this host forwards packets that aren't addressed to it: the "is forwarding on?" box on the packet-path map. In these lab nodes it reads `1`, because each container's namespace typically inherits it from your Docker host, which needs forwarding for its own containers. On a typical server it's `0`. `rp_filter` controls reverse-path filtering, which you'll meet (and be bitten by) in Module 3.
+
+## Verify
+
+Every objective should already be true, because this lab boots configured:
+
+- ✅ h1's eth1 holds 10.0.0.1/24.
+- ✅ h1 has no default route.
+- ✅ h1 routes 10.20.0.1 via 10.0.0.2 out eth1.
+- ✅ 10.20.0.1 is in h2's local table.
+- ✅ h1 can ping 10.20.0.1 out eth1.
+- ✅ h2 is listening on TCP 5201.
+
+## Troubleshooting
+
+- **`ip -j` prints a usage message or `ip -br` fails.** You're running BusyBox `ip`, which means the full iproute2 package didn't install. Check `docker logs clab-linux-observe-a-host-h1` for `apk` errors; the nodes need internet access on first boot.
+- **You see `default via ... dev eth0`.** The boot script stopped before deleting the management default route. Check the same logs for an error, then destroy and redeploy.
+- **The logs say `FATAL: /lab/setup.sh is not a regular file`.** The setup scripts weren't mounted into the node. On macOS this happens when the lab folder sits outside the paths your Docker VM shares, which is usually only your home directory. Move the folder under your home directory and redeploy.
+- **The ping fails.** Wait a few more seconds: h2 creates `lan0` at the end of its setup. Then check both sides: `ip route` on h1, and `ip -br addr show lan0` on h2.
+- **Kernel modules.** This lab needs only the `dummy` link type (for `lan0`), which every common Docker host kernel includes.
+
+## Tear down
+
+```bash
+containerlab destroy -t topology.clab.yml
+```
+
+## What you learned
+
+- **Links** carry state (`UP`, `LOWER_UP`) and counters; an `@if` suffix marks one end of a veth pair.
+- **Addresses** include IPv6 link-local ones the kernel creates on its own.
+- **Connected routes** appear automatically; `ip route get` asks the kernel for its real decision.
+- The **local table** lists every address the host owns, and decides "is this packet for me?".
+- The **neighbour table** holds MAC addresses for next hops and directly connected hosts only.
+- `ss`, `nstat` and `/proc/sys/net` show sockets, counters and kernel settings.
+
+## Next
+
+Module 2 starts building. In `linux-network-namespaces` you'll learn what a network namespace isolates, and discover that each of these lab hosts is itself one.

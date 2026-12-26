@@ -1,0 +1,12 @@
+id: linux-packet-path
+type: lesson
+title: "The Life of a Packet in Linux"
+summary: "Follow one packet from the network card through XDP, tc, netfilter and the routing decision to an application, or back out the other side."
+path: linux-networking
+module: linux-packet-path-foundations
+difficulty: intermediate
+estimated_minutes: 14
+prerequisites: [linux-kernel-as-network-os]
+tags: [linux, fundamentals, packet-path, netfilter, routing]
+status: published
+version: 1

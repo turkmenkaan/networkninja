@@ -1,0 +1,12 @@
+id: linux-kernel-as-network-os
+type: lesson
+title: "Your Kernel Is Already a Router"
+summary: "Why Linux sits underneath containers, clouds and even switches, and how its kernel splits the network into a data plane and the tools that program it."
+path: linux-networking
+module: linux-packet-path-foundations
+difficulty: intermediate
+estimated_minutes: 10
+prerequisites: []
+tags: [linux, fundamentals, kernel, data-plane]
+status: published
+version: 1

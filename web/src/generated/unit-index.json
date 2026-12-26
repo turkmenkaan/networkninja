@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-26T00:31:33.709Z",
+  "generatedAt": "2026-12-26T00:48:34.026Z",
   "paths": [
     {
       "id": "bgp-fundamentals",
@@ -515,6 +515,66 @@
         },
         {
           "pathId": "snmp-fundamentals",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "linux-iproute2-model",
+      "title": "Links, Addresses, Routes, Neighbours: the Kernel's Objects",
+      "type": "lesson",
+      "mode": null,
+      "difficulty": "intermediate",
+      "estimated_minutes": 14,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "linux-networking",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "linux-kernel-as-network-os",
+      "title": "Your Kernel Is Already a Router",
+      "type": "lesson",
+      "mode": null,
+      "difficulty": "intermediate",
+      "estimated_minutes": 10,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "linux-networking",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "linux-observe-a-host",
+      "title": "Read a Linux Host's Network State",
+      "type": "lab",
+      "mode": "guided",
+      "difficulty": "intermediate",
+      "estimated_minutes": 25,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "linux-networking",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "linux-packet-path",
+      "title": "The Life of a Packet in Linux",
+      "type": "lesson",
+      "mode": null,
+      "difficulty": "intermediate",
+      "estimated_minutes": 14,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "linux-networking",
           "status": "published"
         }
       ]

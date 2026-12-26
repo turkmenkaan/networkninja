@@ -1,0 +1,49 @@
+# Reference: what you should have seen
+
+This is an **observation lab**: the hosts boot with their complete, final configuration (`configs/h1/setup.sh` and `configs/h2/setup.sh`), so there's nothing to solve. This page summarises the key readings so you can compare.
+
+> Captured from a real `containerlab deploy` of this lab. Interface numbers, MAC addresses, management (eth0) addresses and process IDs will differ on your machine.
+
+## h1
+
+```bash
+$ ip -br addr show eth1
+eth1@if1905      UP             10.0.0.1/24 fe80::a8c1:abff:fe3f:b860/64
+
+$ ip route
+10.0.0.0/24 dev eth1 proto kernel scope link src 10.0.0.1
+10.20.0.0/24 via 10.0.0.2 dev eth1
+172.31.99.0/24 dev eth0 proto kernel scope link src 172.31.99.2
+
+$ ip route get 10.20.0.1
+10.20.0.1 via 10.0.0.2 dev eth1 src 10.0.0.1 uid 0
+    cache
+
+$ ip route get 8.8.8.8
+RTNETLINK answers: Network unreachable
+
+$ ip neigh            # after pinging 10.20.0.1
+10.0.0.2 dev eth1 lladdr aa:c1:ab:4b:1e:74 REACHABLE
+```
+
+- No `default` route: the lab deleted the management default at boot.
+- The neighbour table has 10.0.0.2 (the next hop), not 10.20.0.1 (not on h1's link).
+
+## h2
+
+```bash
+$ ip -br addr show lan0
+lan0             UNKNOWN        10.20.0.1/24 fe80::ec6c:26ff:fe43:2ad2/64
+
+$ ip route show table local 10.20.0.1
+local 10.20.0.1 dev lan0 proto kernel scope host src 10.20.0.1
+
+$ ss -tlnp
+State  Recv-Q Send-Q Local Address:Port  Peer Address:Port Process
+LISTEN 0      4096      127.0.0.11:34267      0.0.0.0:*
+LISTEN 0      4096               *:5201             *:*    users:(("iperf3",pid=24,fd=3))
+```
+
+- `lan0` is a dummy interface, so its state is `UNKNOWN` (no carrier to detect), like `lo`.
+- 10.20.0.1 is local to h2, so traffic from h1 to it is delivered to h2 itself, not forwarded.
+- The 127.0.0.11 listener is Docker's embedded DNS, present in every container.

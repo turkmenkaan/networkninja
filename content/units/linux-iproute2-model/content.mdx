@@ -1,0 +1,124 @@
+# Links, addresses, routes, neighbours: the kernel's objects
+
+In the last lesson you followed a packet through the kernel. Every box on that map made its decision by looking something up: which interface is this, is this address mine, where does this destination go, what's the MAC address of the next hop? Those lookups all hit a small set of **kernel objects**, and almost everything you do with `ip` is reading or changing one of them.
+
+Learn the objects and the command structure stops being something to memorise. It becomes something you can predict.
+
+## Five objects
+
+| Object | What it is | `ip` command |
+|--------|-----------|--------------|
+| **Link** | A network interface, physical or virtual: `eth1`, `lo`, a bridge, a veth, a tunnel | `ip link` |
+| **Address** | An IP address assigned to a link, with its prefix length | `ip addr` |
+| **Route** | An entry in a routing table: destination prefix, next hop, outgoing link | `ip route` |
+| **Neighbour** | A mapping from an IP on a directly connected network to a MAC address (ARP for IPv4, neighbour discovery for IPv6) | `ip neigh` |
+| **Rule** | A policy that picks *which* routing table to consult | `ip rule` |
+
+They depend on each other in a clear order. An address belongs to a link. A route points out of a link, usually via a next hop. Reaching that next hop needs a neighbour entry. And rules choose which table of routes is used at all (that's Module 3).
+
+## The pattern: `ip <object> <verb>`
+
+Every `ip` command has the same shape:
+
+```bash
+ip link show                          # list links
+ip addr add 10.0.0.1/24 dev eth1      # add an address to a link
+ip route add 10.20.0.0/24 via 10.0.0.2  # add a route
+ip neigh show                         # list neighbour entries
+ip rule show                          # list routing rules
+```
+
+The verbs are consistent too: `show` (the default, so `ip route` alone works), `add`, `del`, `change`, `replace`, `flush`, `get`. Objects can be abbreviated as far as they stay unambiguous: `ip a`, `ip r`, `ip n`. You'll see both styles in the wild; this path spells them out.
+
+## Reading the objects
+
+Here's a real lab host. Links first, in the brief format:
+
+```bash
+$ ip -br link
+lo               UNKNOWN        00:00:00:00:00:00 <LOOPBACK,UP,LOWER_UP>
+eth0@if1904      UP             02:42:ac:1f:63:02 <BROADCAST,MULTICAST,UP,LOWER_UP>
+eth1@if1905      UP             aa:c1:ab:3f:b8:60 <BROADCAST,MULTICAST,UP,LOWER_UP>
+```
+
+Each link has a state and flags. `UP` means an administrator brought it up; `LOWER_UP` means there's a carrier, a cable in it (or for virtual links, the other end exists). The `@if1905` suffix tells you this link is one end of a pair whose other end is interface number 1905, in some other namespace. That's a veth pair, and you'll build them yourself in Module 2.
+
+Addresses hang off links:
+
+```bash
+$ ip -br addr show eth1
+eth1@if1905      UP             10.0.0.1/24 fe80::a8c1:abff:fe3f:b860/64
+```
+
+Notice the `fe80::` address. You didn't configure it: the kernel gives every IPv6-capable link a **link-local** address automatically, derived here from the MAC address. It's only valid on that one link, and IPv6 neighbour discovery uses it.
+
+Routes live in tables:
+
+```bash
+$ ip route
+10.0.0.0/24 dev eth1 proto kernel scope link src 10.0.0.1
+10.20.0.0/24 via 10.0.0.2 dev eth1
+```
+
+The first route has `proto kernel`: you never typed it. When you add `10.0.0.1/24` to eth1, the kernel automatically adds a **connected route** for the whole `/24` out of eth1. The second route was added by hand: to reach `10.20.0.0/24`, send packets to `10.0.0.2`, out eth1.
+
+And neighbours are the kernel's ARP cache:
+
+```bash
+$ ip neigh
+10.0.0.2 dev eth1 lladdr aa:c1:ab:4b:1e:74 REACHABLE
+```
+
+`REACHABLE` means the kernel recently confirmed this neighbour answers. Entries age to `STALE`, get re-checked through `DELAY` and `PROBE` when used again, and end up `FAILED` if nobody answers.
+
+## Ask the kernel, don't guess: `ip route get`
+
+Reading a routing table and working out longest-prefix match in your head is error-prone. `ip route get` asks the kernel to do the lookup for a destination and tell you the result:
+
+```bash
+$ ip route get 10.20.0.1
+10.20.0.1 via 10.0.0.2 dev eth1 src 10.0.0.1 uid 0
+    cache
+
+$ ip route get 8.8.8.8
+RTNETLINK answers: Network unreachable
+```
+
+The first answer tells you the next hop, the outgoing link and the source address the kernel would pick. The second tells you this host has no default route, so the internet is unreachable from here. It's the single most useful debugging command in this path, and you'll use it constantly.
+
+## JSON: `ip -j`
+
+Add `-j` (and `-p` for pretty-printing) and `ip` emits JSON instead of text:
+
+```bash
+$ ip -j route get 10.20.0.1
+[{"dst":"10.20.0.1","gateway":"10.0.0.2","dev":"eth1","prefsrc":"10.0.0.1","flags":[],"uid":0,"cache":[]}]
+```
+
+The fields map one-to-one onto the text output (`via` becomes `gateway`, `src` becomes `prefsrc`). JSON makes scripts robust: you can pipe it into `jq` instead of parsing columns with `awk`. It's also how the labs in this path check your work. `bridge`, `tc` and `nft` support JSON output too.
+
+## Netlink: what `ip` actually talks to
+
+None of these objects live in a file. When you run `ip route add`, the `ip` tool sends a **netlink** message to the kernel, the kernel updates its routing table, and that's it. Nothing is written to disk, which is why runtime changes disappear on reboot (making them stick is the job of your distribution's network configuration, which this path doesn't cover).
+
+Netlink is also a broadcast channel. Run `ip monitor` in one terminal and change something in another, and you'll see every link, address, route and neighbour change as it happens, no matter which program made it. Docker, a DHCP client and a routing daemon like FRR all speak netlink to the same kernel, so `ip monitor` shows their changes too.
+
+## The old tools
+
+You'll still meet the older **net-tools** commands in tutorials and on old systems:
+
+| Old (net-tools) | Modern (iproute2) |
+|-----------------|-------------------|
+| `ifconfig` | `ip link`, `ip addr` |
+| `route -n` | `ip route` |
+| `arp -n` | `ip neigh` |
+| `netstat -tlnp` | `ss -tlnp` |
+| `brctl` | `ip link` (type bridge), `bridge` |
+
+The old tools use an older kernel interface and can't see everything: `ifconfig` doesn't show secondary addresses reliably, `route` knows nothing about multiple routing tables, and none of them speak JSON. They're deprecated, so this path uses iproute2 throughout.
+
+One more trap: minimal images like Alpine ship a **BusyBox** `ip` applet by default. It looks like iproute2 but supports only a subset: no `-j`, no `tc`, and missing link types. The labs in this path install the full `iproute2` package for that reason. If `ip -j` ever answers with a usage error, check `ip -V`.
+
+## What's next
+
+Time to look at a real host. After setting up your lab environment, `linux-observe-a-host` boots two hosts, already configured, and gives you a guided tour of their links, addresses, routes, neighbours and sockets. You won't change anything: just read the kernel's state with the commands from this lesson.
