@@ -19,6 +19,8 @@ import type { ComponentPropsWithoutRef, ReactNode } from "react";
 import remarkGfm from "remark-gfm";
 import rehypeSlug from "rehype-slug";
 import rehypePrettyCode, { type Options as PrettyCodeOptions } from "rehype-pretty-code";
+import { copyableCommands } from "@/lib/content/commands";
+import { CopyButton } from "./CopyButton";
 import { ASTopology } from "./diagrams/ASTopology";
 import { MessageTimeline } from "./diagrams/MessageTimeline";
 import { HierarchyTree } from "./diagrams/HierarchyTree";
@@ -143,12 +145,24 @@ const components: MDXComponents = {
   // examples) get tagged with the defaultLang ("plaintext"); we lift those out
   // of the highlighter into a dedicated `.nn-cli` terminal well.
   pre: (props: ComponentPropsWithoutRef<"pre">) => {
-    const lang = (props as Record<string, unknown>)["data-language"];
-    if (lang === "plaintext" || lang === "text" || lang === "ascii") {
-      const text = childText(props.children).replace(/\n$/, "");
-      return <div className="nn-cli">{text}</div>;
-    }
-    return <pre {...props} />;
+    const lang = (props as Record<string, string | undefined>)["data-language"];
+    const text = childText(props.children).replace(/\n$/, "");
+    const commands = copyableCommands(text, lang);
+    const isCli = lang === "plaintext" || lang === "text" || lang === "ascii";
+    const block = isCli ? (
+      <div className="nn-cli">{text}</div>
+    ) : (
+      <pre {...props} />
+    );
+    if (!commands) return block;
+    // The button sits outside the scrolling block so it stays put; the extra
+    // end padding lets a long line scroll clear of it.
+    return (
+      <div className="relative [&_.nn-cli]:pr-14 [&_[data-line]]:pr-14">
+        {block}
+        <CopyButton text={commands} className="absolute right-2 top-2" />
+      </div>
+    );
   },
   code: (props: ComponentPropsWithoutRef<"code">) => <code {...props} />,
   // Curriculum diagram primitives — authors use these in MDX instead of

@@ -15,6 +15,7 @@ import posthog from "posthog-js";
 import type { Objective } from "@/lib/content/types";
 import { useProgress } from "@/lib/progress/useProgress";
 import { objectiveChecked } from "@/lib/progress/store";
+import { CopyButton } from "@/components/CopyButton";
 import { CheckIcon } from "@/components/ui";
 
 export function ObjectivesChecklist({
@@ -101,6 +102,7 @@ function ObjectiveRow({
           type="button"
           role="checkbox"
           aria-checked={checked}
+          aria-label={`Verified: ${objective.description}`}
           onClick={() => onToggle(!checked)}
           className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-md border transition-colors ${
             checked
@@ -121,9 +123,12 @@ function ObjectiveRow({
           </p>
 
           {cmd && (
-            <div className="mt-2.5 overflow-x-auto rounded-lg border border-ink-line bg-ink-inset px-3 py-2 font-mono text-[0.78rem] text-paper-muted">
-              <span className="select-none text-blade-dim">$ </span>
-              <span className="text-paper">{cmd}</span>
+            <div className="mt-2.5 flex items-start gap-2 rounded-lg border border-ink-line bg-ink-inset p-1.5 pl-3">
+              <div className="min-w-0 flex-1 overflow-x-auto py-1.5 font-mono text-[0.78rem] text-paper-muted">
+                <span className="select-none text-blade-dim">$ </span>
+                <span className="text-paper">{cmd}</span>
+              </div>
+              <CopyButton text={cmd} />
             </div>
           )}
 

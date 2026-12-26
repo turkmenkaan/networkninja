@@ -6,6 +6,7 @@ import {
   loadPath,
   flattenPath,
   pathStats,
+  pathLabel,
 } from "@/lib/content/paths";
 import { isLive } from "@/lib/content/types";
 import type { PathModule, PathUnitRef } from "@/lib/content/types";
@@ -190,7 +191,7 @@ export default function PathPage({ params }: { params: { pathId: string } }) {
       <header className="grid gap-8 lg:grid-cols-[1fr_22rem] lg:items-start">
         <div className="animate-fade-up">
           <span className="font-mono text-xs uppercase tracking-[0.18em] text-blade-dim">
-            Learning path · {path.status}
+            {pathLabel(stats)}
           </span>
           <h1 className="mt-3 font-display text-4xl font-extrabold tracking-tight text-paper sm:text-5xl">
             {path.title}
