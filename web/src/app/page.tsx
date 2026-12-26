@@ -1,16 +1,25 @@
 import Link from "next/link";
 import {
+  listPathIds,
   loadPath,
   pathStats,
-  listPathIds,
 } from "@/lib/content/paths";
 import { Logo } from "@/components/Logo";
-import { ArrowIcon, FlaskIcon, BookIcon } from "@/components/ui";
+import { ArrowIcon, BookIcon, FlaskIcon } from "@/components/ui";
 import { AvailablePathCard, ComingSoonPathCard } from "@/components/PathCard";
 import { NotifySignup } from "@/components/NotifySignup";
 import { JsonLd } from "@/components/JsonLd";
 import { Faq } from "@/components/Faq";
+import { LinkCutBench } from "@/components/landing/LinkCutBench";
 import { SITE_URL, SITE_NAME, SITE_ALTERNATE_NAMES } from "@/lib/site";
+
+/** The lab the hero replays and its button opens. */
+const FIRST_LAB = "bgp-observe-a-session";
+
+const H2 =
+  "text-balance font-display text-3xl font-bold tracking-tight text-paper sm:text-4xl";
+const PRIMARY =
+  "group inline-flex min-h-12 items-center justify-center gap-2 rounded-xl bg-blade px-6 py-3 font-semibold text-ink transition-colors hover:bg-[#7debd5]";
 
 const HOME_FAQ = [
   {
@@ -83,69 +92,42 @@ export default function HomePage() {
   return (
     <div className="mx-auto max-w-shell px-5 sm:px-8">
       <JsonLd data={structuredData} />
-      {/* ───────────────────────── Hero ───────────────────────── */}
-      <section className="relative overflow-hidden pb-16 pt-16 sm:pt-24">
-        {/* atmospheric blade sweep behind the headline */}
-        <div
-          aria-hidden
-          className="pointer-events-none absolute -top-10 right-0 hidden h-72 w-72 rounded-full bg-blade/10 blur-3xl lg:block"
-        />
 
-        <div className="relative grid items-center gap-12 lg:grid-cols-[1.15fr_0.85fr]">
-          <div className="min-w-0 animate-fade-up">
-            <span className="inline-flex items-center gap-2 rounded-full border border-ink-line bg-ink-raised/70 px-3 py-1 font-mono text-xs text-paper-muted">
-              <span className="h-1.5 w-1.5 animate-pulse-dot rounded-full bg-blade" />
-              hands-on networking · FRR + Containerlab
-            </span>
-
-            <h1 className="mt-6 font-display text-[2.1rem] font-extrabold leading-[1.05] tracking-tight text-paper break-words min-[400px]:text-[2.6rem] sm:text-6xl">
-              Stop reading
-              <br />
-              about networks.
-              <br />
-              <span className="relative inline-block text-blade">
-                Run them.
-                <span
-                  aria-hidden
-                  className="absolute -bottom-1 left-0 h-[3px] w-full bg-gradient-to-r from-blade to-transparent"
-                />
-              </span>
-            </h1>
-
-            <p className="mt-6 max-w-xl text-lg leading-relaxed text-paper-muted">
-              NetworkNinjas pairs sharp, no-fluff theory with{" "}
-              <span className="text-paper">real labs you boot yourself</span>:
-              actual FRRouting routers wired up with Containerlab. Read it,
-              break it, fix it. Master BGP the way operators actually work.
+      {/* ── Hero: the pitch, then the bench that proves it ── */}
+      <section className="pt-12 sm:pt-16">
+        <div className="grid gap-7 lg:grid-cols-[1.35fr_1fr] lg:items-end lg:gap-14">
+          <h1 className="text-balance font-display text-[2.6rem] font-extrabold leading-[1.02] tracking-[-0.03em] text-paper sm:text-6xl lg:text-[4.6rem]">
+            Stop reading about networks.{" "}
+            <span className="text-blade">Run them.</span>
+          </h1>
+          <div>
+            <p className="max-w-xl text-lg leading-relaxed text-paper-muted">
+              If you can run containers, you can run routers. Start two on your
+              laptop, break the link between them, and learn BGP, the protocol
+              that connects the internet&apos;s networks, from what they do next.
             </p>
-
-            <div className="mt-8 flex flex-wrap items-center gap-3">
-              <Link
-                href="/paths/bgp-fundamentals"
-                className="group inline-flex items-center gap-2 rounded-xl border border-blade/40 bg-blade/15 px-5 py-3 font-medium text-blade transition-all hover:border-blade/70 hover:bg-blade/20"
-              >
-                Start the BGP path
+            <div className="mt-6 flex flex-wrap items-center gap-x-6 gap-y-4">
+              <Link href={`/units/${FIRST_LAB}`} className={PRIMARY}>
+                Run your first lab
                 <ArrowIcon className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
               </Link>
-              <Link
-                href="/paths"
-                className="inline-flex items-center gap-2 rounded-xl border border-ink-line bg-ink-raised px-5 py-3 font-medium text-paper transition-colors hover:bg-ink-glow"
-              >
-                See Learning Paths
-              </Link>
+              <span className="text-sm leading-snug text-paper-muted">
+                Free, no account.
+                <br />
+                Needs Docker and Containerlab.
+              </span>
             </div>
           </div>
+        </div>
 
-          {/* terminal vignette */}
-          <div className="min-w-0 animate-fade-up [animation-delay:120ms]">
-            <TerminalCard />
-          </div>
+        <div className="mt-10 sm:mt-12">
+          <LinkCutBench />
         </div>
       </section>
 
       {/* ───────────────────── Live stats strip ───────────────────── */}
       {stats && (
-        <section className="grid grid-cols-2 gap-px overflow-hidden rounded-2xl border border-ink-line bg-ink-line sm:grid-cols-4">
+        <section className="mt-10 grid grid-cols-2 gap-px overflow-hidden rounded-2xl border border-ink-line bg-ink-line sm:grid-cols-4">
           <Stat label="Modules" value={moduleCount} />
           <Stat label="Live units" value={stats.live} />
           <Stat label="Hands-on labs" value={stats.labs} accent />
@@ -155,7 +137,7 @@ export default function HomePage() {
 
       {/* ───────────────────── How it works ───────────────────── */}
       <section className="py-20">
-        <h2 className="font-display text-sm font-semibold uppercase tracking-[0.2em] text-blade-dim">
+        <h2 className={H2}>
           The loop
         </h2>
         <div className="mt-8 grid gap-5 md:grid-cols-3">
@@ -182,25 +164,26 @@ export default function HomePage() {
 
       {/* ───────────────────── Hero path card ───────────────────── */}
       {path && stats && (
-        <section id="paths" className="scroll-mt-20 pb-8">
+        <section id="paths" className="scroll-mt-20 pb-20">
           <Link
             href={`/paths/${path.id}`}
-            className="group block overflow-hidden rounded-3xl border border-ink-line bg-ink-raised/60 shadow-panel transition-colors hover:border-blade/40"
+            className="group block overflow-hidden rounded-2xl border border-ink-line bg-ink-raised shadow-panel transition-colors hover:border-blade/40"
           >
             <div className="grid gap-8 p-7 sm:p-10 lg:grid-cols-[1fr_auto] lg:items-center">
               <div>
                 <span className="font-mono text-xs uppercase tracking-[0.18em] text-blade-dim">
-                  Featured path · {path.status}
+                  Featured path
                 </span>
-                <h3 className="mt-3 font-display text-3xl font-bold tracking-tight text-paper">
+                <h3 className="mt-3 font-display text-3xl font-bold sm:text-4xl tracking-tight text-paper">
                   {path.title}
                 </h3>
                 <p className="mt-3 max-w-2xl leading-relaxed text-paper-muted">
                   {path.summary}
                 </p>
-                <div className="mt-5 flex flex-wrap gap-2 font-mono text-xs text-paper-faint">
+                <div className="mt-5 flex flex-wrap gap-2 font-mono text-xs text-paper-muted">
                   <span className="rounded-full border border-ink-line px-2.5 py-1">
-                    {stats.live} live · {stats.planned} coming
+                    {stats.live} live units
+                    {stats.planned > 0 ? ` · ${stats.planned} coming` : ""}
                   </span>
                   <span className="rounded-full border border-ink-line px-2.5 py-1">
                     {stats.labs} labs
@@ -213,7 +196,7 @@ export default function HomePage() {
 
               <div className="flex items-center gap-3 self-start lg:self-center">
                 <Logo className="h-16 w-16 text-blade/80 transition-transform duration-700 group-hover:rotate-[135deg]" />
-                <ArrowIcon className="h-6 w-6 text-paper-faint transition-all group-hover:translate-x-1 group-hover:text-blade" />
+                <ArrowIcon className="h-6 w-6 text-paper-muted transition-all group-hover:translate-x-1 group-hover:text-blade" />
               </div>
             </div>
           </Link>
@@ -222,11 +205,13 @@ export default function HomePage() {
 
       {/* ───────────────────── Also available ───────────────────── */}
       {alsoAvailable.length > 0 && (
-        <section className="pb-8">
-          <h2 className="font-display text-sm font-semibold uppercase tracking-[0.2em] text-blade-dim">
+        <section className="pb-20">
+          <h2 className={H2}>
             Also available
           </h2>
-          <div className="mt-8 grid gap-5 md:grid-cols-2">
+          <div
+            className={`mt-8 grid gap-5 ${alsoAvailable.length > 1 ? "md:grid-cols-2" : ""}`}
+          >
             {alsoAvailable.map(({ path: p, stats: s }) => (
               <AvailablePathCard key={p.id} path={p} stats={s} />
             ))}
@@ -236,8 +221,8 @@ export default function HomePage() {
 
       {/* ───────────────────── Upcoming paths ───────────────────── */}
       {upcomingPaths.length > 0 && (
-        <section className="pb-8">
-          <h2 className="font-display text-sm font-semibold uppercase tracking-[0.2em] text-blade-dim">
+        <section className="pb-20">
+          <h2 className={H2}>
             More paths landing soon
           </h2>
           <div className="mt-8 grid gap-5 md:grid-cols-2">
@@ -249,11 +234,16 @@ export default function HomePage() {
       )}
 
       {/* ───────────────────────── FAQ ───────────────────────── */}
-      <Faq items={HOME_FAQ} heading="Frequently asked" className="pb-8" />
+      <Faq
+        items={HOME_FAQ}
+        heading="Frequently asked"
+        headingClassName={H2}
+        className="pb-20"
+      />
 
       {/* ───────────────────── Notify signup ───────────────────── */}
       <section className="pb-20">
-        <div className="overflow-hidden rounded-3xl border border-ink-line bg-ink-raised/60 p-8 shadow-panel sm:p-10">
+        <div className="overflow-hidden rounded-2xl border border-ink-line bg-ink-raised p-8 shadow-panel sm:p-10">
           <div className="grid gap-8 lg:grid-cols-[1fr_auto] lg:items-center">
             <div>
               <span className="font-mono text-xs uppercase tracking-[0.18em] text-blade-dim">
@@ -263,9 +253,8 @@ export default function HomePage() {
                 Get pinged when new lessons &amp; labs land
               </h2>
               <p className="mt-3 max-w-xl leading-relaxed text-paper-muted">
-                The BGP path is filling in module by module, with more paths on
-                the way. Drop your email and we&apos;ll let you know when fresh
-                content drops.
+                More paths are on the way. Drop your email and we&apos;ll let you
+                know when fresh content drops.
               </p>
             </div>
             <NotifySignup source="landing" className="w-full lg:w-[24rem]" />
@@ -294,7 +283,7 @@ function Stat({
       >
         {value}
       </div>
-      <div className="mt-1 font-mono text-[0.68rem] uppercase tracking-[0.14em] text-paper-faint">
+      <div className="mt-1 font-mono text-[0.68rem] uppercase tracking-[0.14em] text-paper-muted">
         {label}
       </div>
     </div>
@@ -313,50 +302,17 @@ function Step({
   body: string;
 }) {
   return (
-    <div className="rounded-2xl border border-ink-line bg-ink-raised/50 p-6 transition-colors hover:border-ink-line hover:bg-ink-glow/50">
+    <div className="rounded-2xl border border-ink-line bg-ink-raised p-6 transition-colors hover:border-ink-line hover:bg-ink-glow/50">
       <div className="flex items-center justify-between">
         <span className="flex h-10 w-10 items-center justify-center rounded-xl border border-blade/25 bg-blade/10 text-blade">
           {icon}
         </span>
-        <span className="font-mono text-sm text-paper-faint">{n}</span>
+        <span className="font-mono text-sm text-paper-muted">{n}</span>
       </div>
-      <h3 className="mt-4 font-display text-lg font-semibold text-paper">
+      <h3 className="mt-4 font-display text-xl font-bold text-paper">
         {title}
       </h3>
-      <p className="mt-2 text-sm leading-relaxed text-paper-muted">{body}</p>
-    </div>
-  );
-}
-
-/** A static, decorative terminal showing a BGP session coming up. */
-function TerminalCard() {
-  return (
-    <div className="overflow-hidden rounded-2xl border border-ink-line bg-ink-inset shadow-panel">
-      <div className="flex items-center gap-2 border-b border-ink-line px-4 py-2.5">
-        <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-sakura/60" />
-        <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-ember/60" />
-        <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-blade/60" />
-        <span className="ml-2 truncate font-mono text-[0.7rem] text-paper-faint">
-          clab-bgp-ebgp-peering-r1: vtysh
-        </span>
-      </div>
-      <pre className="!my-0 overflow-x-auto !rounded-none !border-0 !bg-transparent !px-4 !py-4 font-mono text-[0.78rem] leading-relaxed">
-        <code className="block text-paper-muted">
-          <span className="text-blade-dim">r1#</span> show ip bgp summary{"\n"}
-          {"\n"}
-          Neighbor        V    AS   MsgRcvd  Up/Down  State{"\n"}
-          <span className="text-paper">10.0.12.2</span>       4 65002        12{" "}
-          <span className="text-blade">00:00:48 </span>
-          <span className="text-blade">Established</span>
-          {"\n"}
-          {"\n"}
-          <span className="text-blade-dim">r1#</span> show ip bgp 2.2.2.2/32{"\n"}
-          {"  "}<span className="text-ember">2.2.2.2/32</span> via 10.0.12.2,
-          AS_PATH <span className="text-paper">65002</span>
-          {"\n"}
-          <span className="inline-block h-3.5 w-2 translate-y-0.5 animate-pulse-dot bg-blade" />
-        </code>
-      </pre>
+      <p className="mt-2 leading-relaxed text-paper-muted">{body}</p>
     </div>
   );
 }

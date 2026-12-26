@@ -15,10 +15,13 @@ export function Faq({
   items,
   heading = "Frequently asked",
   className = "",
+  headingClassName = "font-display text-sm font-semibold uppercase tracking-[0.2em] text-blade-dim",
 }: {
   items: FaqItem[];
   heading?: string;
   className?: string;
+  /** Override the default small heading, e.g. where the FAQ is a main section. */
+  headingClassName?: string;
 }) {
   const data = {
     "@context": "https://schema.org",
@@ -33,9 +36,7 @@ export function Faq({
   return (
     <section className={className}>
       <JsonLd data={data} />
-      <h2 className="font-display text-sm font-semibold uppercase tracking-[0.2em] text-blade-dim">
-        {heading}
-      </h2>
+      <h2 className={headingClassName}>{heading}</h2>
       <div className="mt-8 space-y-3">
         {items.map((it) => (
           <details
