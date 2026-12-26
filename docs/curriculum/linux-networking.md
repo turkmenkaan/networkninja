@@ -124,6 +124,6 @@ These are the deltas from the FRR lab pattern in `.claude/skills/network-ninja-m
 
 ## Open questions
 
-- **Platform coverage.** The spike passed on Colima (kernel 6.8.0-50, aarch64) and native Linux (Ubuntu 24.04, kernel 6.8.0-147, x86_64). Re-run it on Docker Desktop for Mac (LinuxKit kernel) and WSL2 before Module 1 ships, and adjust which labs are promised.
+- **Platform coverage.** The spike passed on Colima (kernel 6.8.0-50, aarch64) and native Linux (Ubuntu 24.04, kernel 6.8.0-147, x86_64). **Deferred by decision:** Docker Desktop for Mac (LinuxKit kernel) and WSL2 are not being tested for now, so labs are built against the two verified platforms. Until those platforms are tested, a learner on them may hit a missing kernel feature. Lab troubleshooting sections should name the kernel module a lab depends on, so such a failure is recognizable. Revisit if learners report problems.
 - **Bonding.** LACP negotiated and failed over on native Linux, between a node and a namespace inside it. Confirm it between two containerlab nodes, and on Colima, when authoring 5.2.
 - **Phasing.** About 28 units. Ship Modules 1-3 first, then 4-6.
