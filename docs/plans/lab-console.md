@@ -1,6 +1,6 @@
 # Plan: Lab Console (interactive UI for running Containerlab labs)
 
-> **Status: APPROVED. Phases 0 to 2 are built in [`lab-agent/`](../../lab-agent/README.md) and `web/src/components/lab-console/`; phase 3 is next.** Decisions locked 2026-12-25: Go agent, shipped as a
+> **Status: APPROVED. Phases 0 to 3 are built in [`lab-agent/`](../../lab-agent/README.md) and `web/src/components/lab-console/`; the agent image is not published yet, and phase 4 is next.** Decisions locked 2026-12-25: Go agent, shipped as a
 > Docker container, FRR nodes open straight into `vtysh`, free for local labs. Local-only first; designed so the same UI
 > becomes the front end of the Tier 2 hosted labs
 > ([`docs/architecture/tier2-cloud-labs.md`](../architecture/tier2-cloud-labs.md)).
@@ -101,10 +101,11 @@ Security (it can `docker exec`, which is effectively root):
 ### 2. Agent protocol (`lab-agent/protocol/`; the web app consumes it from phase 2)
 
 REST: `GET /labs`, `GET /labs/:lab` (nodes, kinds, images, state, links, positions),
-later `POST /labs` (deploy unit) and `DELETE /labs/:lab`.
+`POST /labs` (deploy unit), `DELETE /labs/:lab`, `GET /labs/:lab/tasks`, `POST
+/labs/:lab/nodes/:node/exec`.
 
 WebSocket: **one multiplexed connection** with channel ids (`term.open {lab,node}`,
-`term.data`, `term.resize`, `term.takeover`, `term.close`, `term.status`, `term.closed`, `lab.state`). One connection, not one per
+`term.data`, `term.resize`, `term.takeover`, `term.close`, `term.status`, `term.closed`, `lab.state`, `lab.operation`). One connection, not one per
 node, because Tier 2 traffic passes through the control-plane proxy and one
 authenticated socket per session is simpler to authorize and meter.
 
@@ -120,8 +121,8 @@ authenticated socket per session is simpler to authorize and meter.
 - **Terminal pane:** `xterm.js` with the fit addon; tabs mirror the canvas selection;
   copy and paste, resize, reconnect banner if the agent drops.
 - **Side panel (phase 3):** the unit's objectives from `tasks.yaml` with a "Check" button
-  that calls agent `exec`. In local mode results stay in the browser (and can feed the
-  existing client-side progress write); in Tier 2 they become server-authoritative.
+  that calls agent `exec`. In local mode results stay in the page: it is
+  another origin than the website, so it cannot write the progress there. In Tier 2 they become server-authoritative.
 
 **Where the UI is served from:** `npm run build:console` in `web/` bundles the components
 into the agent, and in v1 the agent serves the built UI at

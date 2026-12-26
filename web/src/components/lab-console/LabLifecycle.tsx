@@ -141,14 +141,13 @@ export function StopButton({
       <span className="text-paper-muted">Changes you did not save on the nodes are lost.</span>
       <button
         type="button"
-        autoFocus
         className="rounded-lg bg-sakura px-3 py-1.5 font-semibold text-ink hover:bg-sakura/85"
         disabled={busy}
         onClick={() => void send(() => connection.destroy(lab)).then(() => setAsking(false))}
       >
         Stop lab
       </button>
-      <button type="button" className={secondary} onClick={() => setAsking(false)}>
+      <button type="button" autoFocus className={secondary} onClick={() => setAsking(false)}>
         Cancel
       </button>
     </div>

@@ -26,7 +26,7 @@ Lab Console (served by the local lab agent, see `../lab-agent/README.md`):
 
 ```bash
 npm run build:console  # bundle src/components/lab-console into ../lab-agent
-npm test               # its layout and connection tests (Node 22.19+)
+npm test               # its tests, and those of the lab checks (Node 22.19+)
 ```
 
 ## Where content comes from

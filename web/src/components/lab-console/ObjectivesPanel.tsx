@@ -1,5 +1,5 @@
 /** The lab's objectives, and a button that checks them on the running nodes. */
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { evaluate, type Verdict } from "../../lib/grading/check";
 import type { Objective } from "../../lib/content/types";
 import type { LabConnection } from "./connection";
@@ -22,10 +22,6 @@ export function ObjectivesPanel({
   disabled?: string;
 }) {
   const [results, setResults] = useState<Record<string, Result>>({});
-  // A stopped lab's results say nothing about the next one.
-  useEffect(() => {
-    if (disabled) setResults({});
-  }, [disabled]);
 
   async function check(objective: Objective) {
     const report = (result: Result) => setResults((r) => ({ ...r, [objective.id]: result }));

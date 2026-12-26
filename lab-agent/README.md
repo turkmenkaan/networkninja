@@ -1,8 +1,9 @@
 # lab-agent
 
-A small Go server that lists the containerlab labs running on a machine and puts
-browser terminals into their nodes. It serves the Lab Console: the lab's topology,
-where a click on a node opens its terminal. These are phases 1 and 2 of
+A small Go server that starts, stops and lists containerlab labs on a machine and puts
+browser terminals into their nodes. It serves the Lab Console: the lab's topology, where
+a click on a node opens its terminal, and its objectives, which it can check. These are
+phases 1 to 3 of
 [`docs/plans/lab-console.md`](../docs/plans/lab-console.md).
 
 Access to the Docker socket is effectively root on the machine that runs Docker.
@@ -13,7 +14,7 @@ Run this only on your own machine, and treat the URL it prints like a password.
 From the repository root, with only Docker installed:
 
 ```sh
-docker build -f lab-agent/Dockerfile -t networkninja/lab-agent:phase2 .
+docker build -f lab-agent/Dockerfile -t networkninja/lab-agent:phase3 .
 ```
 
 This compiles the page and the agent. The Go compiler alone needs roughly 300 MB of
@@ -24,34 +25,43 @@ Go 1.26 or later, and package the result. Set `GOARCH` to the VM's architecture
 ```sh
 (cd web && npm ci && npm run build:console)
 (cd lab-agent && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o dist/lab-agent .)
-docker build -f lab-agent/Dockerfile.prebuilt -t networkninja/lab-agent:phase2 .
+docker build -f lab-agent/Dockerfile.prebuilt -t networkninja/lab-agent:phase3 .
 ```
 
 ## Run
 
-From the directory that holds your labs (any parent of the `topology.clab.yml`
-files):
+In the directory where you keep your labs, or want to (on a Mac, inside your home
+directory):
+
+```sh
+docker run --rm --name lab-agent --privileged --network host --pid host \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  -v /var/run/netns:/var/run/netns \
+  -v "$PWD":"$PWD" -w "$PWD" \
+  networkninja/lab-agent:phase3
+```
+
+Open the URL it prints. Stop the agent with Ctrl-C or `docker stop lab-agent`; labs
+keep running without it.
+
+The directory must have the same path inside and outside, because Docker mounts the
+labs' files from it. `--privileged` and the netns mount are what containerlab needs to
+start and stop labs. Without them everything else works, also with a read-only
+directory, and labs you deploy yourself appear by themselves:
 
 ```sh
 docker run --rm --name lab-agent --network host \
   --read-only --cap-drop ALL --security-opt no-new-privileges \
   -v /var/run/docker.sock:/var/run/docker.sock \
   -v "$PWD":"$PWD":ro \
-  networkninja/lab-agent:phase2
+  networkninja/lab-agent:phase3
 ```
-
-Open the URL it prints. Labs may be deployed or destroyed while it runs. Stop it
-with Ctrl-C or `docker stop lab-agent`.
-
-The second mount is for links only: containerlab records them in the topology file
-and nowhere on the containers. The path must be the same inside and outside.
-Without the mount everything else works, and each lab says why its links are
-missing.
 
 Options go after the image name:
 
 - `-port 7690`: another port
 - `-session-timeout 10m`: how long a terminal lives with no browser attached
+- `-site https://networkninjas.app`: website that labs are downloaded from
 
 ## Reach it
 
@@ -88,6 +98,27 @@ agent, fonts included: the page loads nothing from the internet.
   the page asks you to open the new URL; doing that in any window of the same browser is
   enough.
 
+## Starting, stopping and checking labs
+
+- **Start:** a lab page links to `/?unit=<id>`, which only shows that lab. Starting it
+  takes a click, so no website can start one. The agent downloads the lab from the
+  website to `<directory>/<id>` and runs `containerlab deploy`.
+- **Your files stay.** Starting again uses the files that are there. "Start with fresh
+  files" downloads them again and renames the old folder to `<id>.old-<time>`.
+- **Stop** runs `containerlab destroy`. It deletes no files, but whatever was changed on
+  the nodes and not saved is gone. This works for any containerlab lab, not only the
+  website's.
+- **One at a time:** the agent runs one deploy or destroy at once.
+- **Objectives** come from the `tasks.yaml` beside the topology file. A check runs its
+  command on the node; the page compares the answer
+  (`web/src/lib/grading/check.ts`, to be shared with the Tier 2 grader). Results stay in
+  the page. They do not reach the learner's progress on the website, which is another
+  origin.
+
+On a Mac, `write memory` in vtysh prints "can't chown configuration file" and
+"Configuration write failed", because the VM's shared folders refuse `chown`. The
+configuration is saved all the same.
+
 ## How terminals behave
 
 - **One session per node.** FRR images open `vtysh`, all others `sh`. After a reload or
@@ -122,15 +153,21 @@ test compares the schema with the Go types.
 |---|---|
 | `GET /labs` | `LabList`: every lab with nodes, links, state, icons and positions |
 | `GET /labs/{lab}` | `Lab`, or 404 |
-| `GET /ws` | WebSocket for everything else, one JSON message per text frame |
+| `POST /labs` | Starts a unit (`DeployRequest`). 202, 409 if it runs or the agent is busy, 501 without privileges |
+| `DELETE /labs/{lab}` | Stops a lab. Same answers |
+| `GET /labs/{lab}/tasks` | The lab's `tasks.yaml` as JSON, or `{"objectives":[]}` |
+| `POST /labs/{lab}/nodes/{node}/exec` | Runs a shell command (`ExecRequest`), at most 40 seconds: `ExecResult` |
+| `GET /units/{unit}` | `Unit`: whether its files are here and whether the agent can deploy |
+| `GET /ws` | WebSocket for terminals and changes, one JSON message per text frame |
 
 | UI sends | Agent sends |
 |---|---|
-| `term.open`, `term.data`, `term.resize`, `term.takeover`, `term.close` | `term.status`, `term.data`, `term.closed`, `lab.state` |
+| `term.open`, `term.data`, `term.resize`, `term.takeover`, `term.close` | `term.status`, `term.data`, `term.closed`, `lab.state`, `lab.operation` |
 
 The UI picks a channel number in `term.open`. The agent answers with `term.status`
 (may this channel type, and at what size), then the replay, then live output.
-`lab.state` carries all labs, on connect and after each change.
+`lab.state` carries all labs, on connect and after each change. `lab.operation` reports a
+start or stop, with containerlab's output.
 
 A UI must not send what its terminal emulator produces while it renders a message
 with `replay: true`. Shells ask the terminal questions (BusyBox `sh` asks for the
@@ -148,13 +185,18 @@ Every request, including those for the page's scripts, passes all of these:
 
 - The agent listens on `127.0.0.1` only, and there is no option to change that.
 - `Host` must be `127.0.0.1:<port>` or `localhost:<port>` (blocks DNS rebinding).
-- `Origin` must match exactly if present. It is mandatory on the WebSocket.
+- `Origin` must match exactly if present. It is mandatory on the WebSocket and on
+  every request that is not a GET.
 - Authentication: the browser's cookie, or `Authorization: Bearer <token>` for other
   clients. The token is accepted in a URL only on `/`, which trades it for an
-  `HttpOnly`, `SameSite=Strict` cookie and redirects to a clean address. Token and
+  `HttpOnly`, `SameSite=Lax` cookie and redirects to a clean address. Lax, not Strict,
+  so that a link on the website can open the console. Token and
   cookie are random and change at every start.
 - Terminals open only in running containers that carry the labels `containerlab` and
-  `clab-node-name`. This is checked again on every `term.open`.
+  `clab-node-name`. This is checked again on every `term.open`, and for
+  every command of a check.
+- Labs come only from the `-site` website. Unit names, archive paths, file types and
+  sizes are checked before anything is written.
 
 Known limits: browsers send cookies to every port of a host, so another web server
 on your `127.0.0.1` that you visit in the same browser can see the cookie. The token
@@ -172,14 +214,13 @@ and connection logic have their own: `cd web && npm test` (Node 22.19 or later).
 ## Third-party files
 
 The page contains React, xterm.js, Tailwind's reset and the fonts Hanken Grotesk and
-JetBrains Mono. The build collects their licenses in `/assets/licenses.txt`.
+JetBrains Mono. The build collects their licenses in `/assets/licenses.txt`. The image is
+based on containerlab's own, `ghcr.io/srl-labs/clab`.
 
-## Notes for phase 3
+## Open points
 
-- Deploying from the page needs `--privileged` and more mounts. Everything until now
-  runs with every capability dropped.
-- `vtysh` prints a warning about a missing `/etc/frr/vtysh.conf` on every open. It
-  comes from the lab image. An empty file in the labs would remove it.
+- The image is not published. Until it is, lab pages show no link to the console; set
+  `NEXT_PUBLIC_LAB_CONSOLE=1` when building the website to turn it on.
 - No lab sets the `graph-*` labels yet. The automatic layout draws all labs in
   `content/` without overlaps (a test checks this), so labels are only needed where an
   author wants a different picture.

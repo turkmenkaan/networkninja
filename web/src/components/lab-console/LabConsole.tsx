@@ -75,7 +75,7 @@ function Console({ connection, unit: requested }: { connection: LabConnection; u
       ...Object.keys(saved.tabs).filter((name) => labs && saved.tabs[name].open.length > 0),
       ...(saved.lab ? [saved.lab] : []),
     ]),
-  ];
+  ].sort();
   const current = saved.lab ?? names[0] ?? null;
   const lab = labs?.find((l) => l.name === current);
   const tabs = (current && saved.tabs[current]) || NO_TABS;
@@ -87,10 +87,11 @@ function Console({ connection, unit: requested }: { connection: LabConnection; u
     if (current) setSaved((s) => (s.lab ? s : { ...s, lab: current }));
   }, [current]);
 
-  const unit = useFromAgent<Unit>(current && phase === "open" ? connection.unit : null, current, !!lab);
-  const tasks = useFromAgent<Objective[]>(lab && phase === "open" ? connection.objectives : null, current, !!lab);
+  const situation = `${!!lab} ${operation?.state}`;
+  const unit = useFromAgent<Unit>(current && phase === "open" ? connection.unit : null, current, situation);
+  const tasks = useFromAgent<Objective[]>(lab && phase === "open" ? connection.objectives : null, current, situation);
   const [showPanel, setShowPanel] = useState(() => matchMedia("(min-width: 768px)").matches);
-  const objectives = tasks.value?.length ? tasks.value : null;
+  const objectives = lab && tasks.value?.length ? tasks.value : null;
 
   function setTabs(change: (tabs: Tabs) => Tabs) {
     if (!current) return;
@@ -246,10 +247,10 @@ function Console({ connection, unit: requested }: { connection: LabConnection; u
 }
 
 /**
- * Asks the agent about a lab, again whenever the lab starts or stops. Keeps the
+ * Asks the agent about a lab, again whenever its `situation` changes. Keeps the
  * last answer for the same lab while the agent is away (`ask` is null).
  */
-function useFromAgent<T>(ask: ((lab: string) => Promise<T>) | null, lab: string | null, running: boolean) {
+function useFromAgent<T>(ask: ((lab: string) => Promise<T>) | null, lab: string | null, situation: string) {
   const [answer, setAnswer] = useState<{ lab: string; value: T | null; error?: string } | null>(null);
   useEffect(() => {
     if (!ask || !lab) return;
@@ -259,7 +260,7 @@ function useFromAgent<T>(ask: ((lab: string) => Promise<T>) | null, lab: string 
       (e: Error) => stale || setAnswer({ lab, value: null, error: e.message }),
     );
     return () => void (stale = true);
-  }, [ask, lab, running]);
+  }, [ask, lab, situation]);
   return answer?.lab === lab && answer ? answer : { value: null, error: undefined };
 }
 
