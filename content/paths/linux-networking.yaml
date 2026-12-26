@@ -3,7 +3,7 @@
 # Units are referenced by id; their content lives in content/units/<id>/.
 # `status` lets the app render unbuilt units as "coming soon".
 #
-# NOTE: Modules 1-3 are authored and published; their labs were verified on
+# NOTE: Modules 1-4 are authored and published; their labs were verified on
 # Colima (aarch64) and native Linux (x86_64). Every other unit is `planned`.
 # Flip a lab to published only after a real containerlab deploy
 # in which its checks fail on the starting state and pass on the solution.
@@ -52,11 +52,11 @@ modules:
   - id: linux-netfilter-and-nat
     title: "Netfilter, Conntrack and NAT"
     units:
-      - { id: linux-netfilter-hooks,        status: planned }
-      - { id: linux-conntrack,              status: planned }
-      - { id: linux-stateful-firewall,      status: planned }
-      - { id: linux-snat-and-dnat,          status: planned }
-      - { id: linux-edge-gateway-capstone,  status: planned }
+      - { id: linux-netfilter-hooks,        status: published }
+      - { id: linux-conntrack,              status: published }
+      - { id: linux-stateful-firewall,      status: published }
+      - { id: linux-snat-and-dnat,          status: published }
+      - { id: linux-edge-gateway-capstone,  status: published }
 
   - id: linux-overlays-and-tunnels
     title: "Overlays and Tunnels"

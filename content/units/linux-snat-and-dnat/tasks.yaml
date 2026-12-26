@@ -1,0 +1,64 @@
+# GUIDED LAB. gw starts with no NAT. inet has no route to the private
+# networks, so without masquerade no reply ever comes back, and without the
+# port forward 203.0.113.2:8080 leads nowhere. Every objective fails at start.
+# Reachability uses busybox wget with a 3-second timeout. Confirmed on live
+# deploys (Colima aarch64 and native Linux x86_64): see
+# docs/verification/linux-networking-labs.md.
+
+objectives:
+  - id: masquerade-on-wan
+    description: "gw has a masquerade rule for traffic leaving eth3 (the WAN), in table ip edge_nat."
+    display_command: "docker exec -it clab-linux-snat-and-dnat-gw nft list table ip edge_nat"
+    check:
+      node: gw
+      command: >-
+        nft -j list table ip edge_nat |
+        jq '{value: ([.nftables[] | select(.rule) | .rule.expr
+          | select(any(.[]; has("masquerade")))
+          | select(any(.[]; .match?.right == "eth3"))] | length)}'
+      parse: json
+      assert:
+        path: "$.value"
+        greater_than: 0
+    hint: "A postrouting chain with `type nat hook postrouting priority srcnat;` and the rule `oifname \"eth3\" masquerade`."
+
+  - id: pc-reaches-internet
+    description: "pc can fetch http://203.0.113.10/ from inet."
+    display_command: "docker exec -it clab-linux-snat-and-dnat-pc wget -qO- -T 3 http://203.0.113.10/"
+    check:
+      node: pc
+      command: >-
+        wget -qO- -T 3 http://203.0.113.10/ >/dev/null 2>&1 &&
+        echo '{"value":"allowed"}' || echo '{"value":"blocked"}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "allowed"
+    hint: "inet can't reply to 192.168.1.10. It can reply to 203.0.113.2."
+
+  - id: srv-reaches-internet
+    description: "srv can also fetch http://203.0.113.10/ (the masquerade covers every inside network)."
+    display_command: "docker exec -it clab-linux-snat-and-dnat-srv wget -qO- -T 3 http://203.0.113.10/"
+    check:
+      node: srv
+      command: >-
+        wget -qO- -T 3 http://203.0.113.10/ >/dev/null 2>&1 &&
+        echo '{"value":"allowed"}' || echo '{"value":"blocked"}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "allowed"
+    hint: "Match on the outgoing interface, not on one source subnet."
+
+  - id: port-forward-to-srv
+    description: "inet fetching http://203.0.113.2:8080/ gets srv's page (port forward to 192.168.2.20:80)."
+    display_command: "docker exec -it clab-linux-snat-and-dnat-inet wget -qO- -T 3 http://203.0.113.2:8080/"
+    check:
+      node: inet
+      command: >-
+        wget -qO- -T 3 http://203.0.113.2:8080/ 2>/dev/null | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "srv ok"
+    hint: "A prerouting chain with `type nat hook prerouting priority dstnat;` and `iifname \"eth3\" tcp dport 8080 dnat to 192.168.2.20:80`."

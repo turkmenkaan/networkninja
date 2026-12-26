@@ -1,0 +1,317 @@
+# Build a stateful firewall with nftables
+
+## Scenario
+
+**fw** is a Linux router between the internet and a small server network. Behind it, **web** serves a public website on port 80 and an admin page on port 8080. fw itself has a management page on port 9000. Right now there is no firewall at all: anyone outside can reach everything.
+
+Your brief:
+
+- The outside may reach the website, and nothing else behind fw.
+- Only the inside may reach fw's management page.
+- Inside hosts may start connections to the outside.
+- Everything not explicitly allowed is dropped.
+
+You'll build it as one nftables file, with connection tracking doing the heavy lifting, then trace packets through it rule by rule. (If you've done the Network+ lab `netplus-acls-and-segmentation`, you've already met rule order, the implicit deny and stateful return traffic on a forward chain. This lab goes further: the input hook, a ruleset kept in a file, and packet tracing.)
+
+## Topology
+
+<ASTopology
+  nodeShape="router"
+  eyebrow="Lab topology"
+  nodes={[
+    { id: "client", name: "client", shape: "host", sublabel: ["outside", "eth1 203.0.113.10/24", "httpd :80"], col: 0, row: 0 },
+    { id: "fw", name: "fw", sublabel: ["eth1 203.0.113.1/24", "eth2 10.10.0.1/24", "mgmt httpd :9000"], col: 1, row: 0 },
+    { id: "web", name: "web", shape: "host", sublabel: ["inside", "eth1 10.10.0.10/24", "httpd :80 and :8080"], col: 2, row: 0 },
+  ]}
+  links={[
+    { from: "client", to: "fw", label: "outside" },
+    { from: "fw", to: "web", label: "inside" },
+  ]}
+  legend="Outside 203.0.113.0/24 on fw eth1, inside 10.10.0.0/24 on fw eth2."
+  caption={<>Routing already works in both directions and fw forwards. Every node runs a small web server so you can test reachability with <code>wget</code>. fw starts with an empty ruleset.</>}
+/>
+
+## Deploy the lab
+
+```bash
+containerlab deploy -t topology.clab.yml
+```
+
+Give it about 20 seconds (each node installs nftables and a web server), then open a shell on fw:
+
+```bash
+docker exec -it clab-linux-stateful-firewall-fw sh
+```
+
+Tests run from client and web with `docker exec` from your own terminal.
+
+## Step 1: See how open it is
+
+```bash
+docker exec clab-linux-stateful-firewall-client wget -qO- -T 3 http://10.10.0.10/
+docker exec clab-linux-stateful-firewall-client wget -qO- -T 3 http://10.10.0.10:8080/
+docker exec clab-linux-stateful-firewall-client wget -qO- -T 3 http://203.0.113.1:9000/
+```
+
+```
+web ok
+web admin
+fw admin
+```
+
+The outside can read the admin page and fw's management page. Now look at fw's ruleset:
+
+```bash
+nft list tables
+```
+
+```
+table ip nat
+```
+
+There's already a table, and you didn't create it. Docker adds a small `table ip nat` inside every container on a user-defined network, to redirect DNS queries to its built-in resolver at `127.0.0.11`. It has nothing to do with filtering, but it's a useful lesson: on a real host you'll often share netfilter with Docker, Kubernetes or fail2ban. Your firewall must manage **its own table** and leave theirs alone.
+
+## Step 2: Protect fw itself (the input hook)
+
+Traffic **to** fw passes the input hook. Write the first version of the firewall on **fw**:
+
+```bash
+cat > /root/firewall.nft <<'NFT'
+destroy table inet filter
+
+table inet filter {
+    chain input {
+        type filter hook input priority filter; policy drop;
+
+        ct state established,related accept
+        ct state invalid drop
+        iifname "lo" accept
+        meta l4proto { icmp, ipv6-icmp } accept
+
+        # Management page: inside only.
+        iifname "eth2" tcp dport 9000 accept
+
+        counter comment "input: dropped by policy"
+    }
+}
+NFT
+nft -f /root/firewall.nft
+```
+
+Line by line:
+
+- `destroy table inet filter` deletes your table if it exists (and does nothing if it doesn't), so running the file again replaces your rules instead of adding duplicates. Don't use `flush ruleset` for this: it deletes **every** table, Docker's included.
+- `policy drop`: anything not accepted below is dropped.
+- `ct state established,related accept`: replies to anything fw itself started are let back in. After this line, the chain only sees **new** flows.
+- `iifname "lo" accept`: fw talking to itself.
+- ICMP and ICMPv6 are accepted, so ping keeps working and IPv6 neighbour discovery isn't broken.
+- The management page is accepted only when it arrives on **eth2**, the inside.
+- The last rule has no verdict, just a `counter`: it counts everything about to fall through to the drop policy.
+
+Test from both sides:
+
+```bash
+docker exec clab-linux-stateful-firewall-client wget -qO- -T 3 http://203.0.113.1:9000/
+docker exec clab-linux-stateful-firewall-web wget -qO- -T 3 http://10.10.0.1:9000/
+```
+
+```
+wget: download timed out
+fw admin
+```
+
+Blocked from outside, allowed from inside. The outside attempt **times out** rather than being refused, because `drop` discards the packet without answering. Check the counter on fw:
+
+```bash
+nft list chain inet filter input | grep counter
+```
+
+```
+		counter packets 3 bytes 180 comment "input: dropped by policy"
+```
+
+Several packets for one attempt: the SYN, plus the client's retransmissions while it waited for an answer that never came. (Your exact count depends on retransmission timing.)
+
+✅ **Objective: client can NOT reach fw's management page.**
+✅ **Objective (guard): web can still reach it.**
+
+But the admin page on web is still open, because input never sees forwarded traffic:
+
+```bash
+docker exec clab-linux-stateful-firewall-client wget -qO- -T 3 http://10.10.0.10:8080/
+```
+
+```
+web admin
+```
+
+## Step 3: Protect the inside (the forward hook)
+
+Add a forward chain. On **fw**, rewrite the file with both chains:
+
+```bash
+cat > /root/firewall.nft <<'NFT'
+destroy table inet filter
+
+table inet filter {
+    chain input {
+        type filter hook input priority filter; policy drop;
+
+        ct state established,related accept
+        ct state invalid drop
+        iifname "lo" accept
+        meta l4proto { icmp, ipv6-icmp } accept
+
+        # Management page: inside only.
+        iifname "eth2" tcp dport 9000 accept
+
+        counter comment "input: dropped by policy"
+    }
+
+    chain forward {
+        type filter hook forward priority filter; policy drop;
+
+        ct state established,related accept
+        ct state invalid drop
+
+        # Inside hosts may start connections to the outside.
+        iifname "eth2" oifname "eth1" accept
+
+        # Outside may reach the public website, and ping for diagnostics.
+        iifname "eth1" oifname "eth2" ip daddr 10.10.0.10 tcp dport 80 accept
+        icmp type echo-request accept
+
+        counter comment "forward: dropped by policy"
+    }
+}
+NFT
+nft -f /root/firewall.nft
+```
+
+Now test all three flows through fw:
+
+```bash
+docker exec clab-linux-stateful-firewall-client wget -qO- -T 3 http://10.10.0.10/
+docker exec clab-linux-stateful-firewall-client wget -qO- -T 3 http://10.10.0.10:8080/
+docker exec clab-linux-stateful-firewall-web wget -qO- -T 3 http://203.0.113.10/
+```
+
+```
+web ok
+wget: download timed out
+client ok
+```
+
+✅ **Objective: input and forward both default to drop.**
+✅ **Objective (guard): client can still fetch the website.**
+✅ **Objective: client can NOT reach web's admin page.**
+✅ **Objective (guard): web can still reach the outside.**
+
+## Step 4: Why one line does so much work
+
+Look at the connection table on fw:
+
+```bash
+conntrack -L
+```
+
+```
+tcp      6 72 TIME_WAIT src=203.0.113.10 dst=10.10.0.10 sport=40976 dport=80 src=10.10.0.10 dst=203.0.113.10 sport=80 dport=40976 [ASSURED] mark=0 use=1
+tcp      6 119 TIME_WAIT src=10.10.0.10 dst=203.0.113.10 sport=56710 dport=80 src=203.0.113.10 dst=10.10.0.10 sport=80 dport=56710 [ASSURED] mark=0 use=1
+...
+```
+
+(You may also see an entry to a public address on port 443: that's the node downloading its packages at boot, over the management network.)
+
+There's no rule that accepts web's replies to client, or client's replies to web. They're accepted by `ct state established,related accept`, because conntrack recognises them as the reply direction of a connection it already allowed.
+
+To see what happens without it, open the file with `vi /root/firewall.nft`, comment out the `ct state established,related accept` line in the **forward** chain (put a `#` in front), save, reload with `nft -f /root/firewall.nft`, and retry web's connection to the outside:
+
+```bash
+docker exec clab-linux-stateful-firewall-web wget -qO- -T 3 http://203.0.113.10/
+```
+
+```
+wget: download timed out
+```
+
+web's SYN goes out (inside to outside is allowed), but client's SYN-ACK arrives on eth1 heading for eth2, and nothing accepts it.
+
+Oddly, client can still fetch the website in this broken state. web's replies travel from eth2 to eth1, and the inside-to-outside rule happens to accept them. Firewalls that work by accident like this break the moment someone tightens one rule; the established rule means you never have to reason about reply traffic at all. Restore the line and reload before going on:
+
+```bash
+nft -f /root/firewall.nft
+```
+
+## Step 5: Trace a packet through the rules
+
+Counters tell you *that* something was dropped. Tracing tells you exactly *where*. Mark the packets you care about with `nftrace`, at the top of the forward chain:
+
+```bash
+nft insert rule inet filter forward ip daddr 10.10.0.10 tcp dport 8080 meta nftrace set 1
+```
+
+Add the trace rule **before** you start the monitor. A monitor started first shows rules added afterwards as `unknown rule handle`. Now, in a second terminal, watch the trace:
+
+```bash
+docker exec -it clab-linux-stateful-firewall-fw nft monitor trace
+```
+
+And from client, try the admin page once more:
+
+```bash
+docker exec clab-linux-stateful-firewall-client wget -qO- -T 2 http://10.10.0.10:8080/
+```
+
+The monitor prints each step of each packet's journey:
+
+```
+trace id b9ad2128 inet filter forward packet: iif "eth1" oif "eth2" ... ip saddr 203.0.113.10 ip daddr 10.10.0.10 ... tcp dport 8080 tcp flags == syn ...
+trace id b9ad2128 inet filter forward rule ip daddr 10.10.0.10 tcp dport 8080 meta nftrace set 1 (verdict continue)
+trace id b9ad2128 inet filter forward rule counter packets 0 bytes 0 comment "forward: dropped by policy" (verdict continue)
+trace id b9ad2128 inet filter forward policy drop
+```
+
+The SYN entered forward from eth1 to eth2, matched the trace rule and the counter (both `continue`), reached the end of the chain, and was dropped by the **policy**. Try the same with port 80 (`tcp dport 80` in the trace rule) and you'll see the website rule end it with `(verdict accept)`, while the replies are accepted by the `ct state established,related` rule.
+
+When you're done, reload the file to drop the trace rule:
+
+```bash
+nft -f /root/firewall.nft
+```
+
+## Verify
+
+- ✅ fw's input and forward chains both default to drop.
+- ✅ client can still fetch the website (guard).
+- ✅ client can NOT reach web's admin page on 8080.
+- ✅ client can NOT reach fw's management page on 9000.
+- ✅ web can still reach fw's management page (guard).
+- ✅ web can still reach the outside (guard).
+
+## Troubleshooting
+
+- **Name resolution stopped working in a node.** Something ran `flush ruleset` and deleted Docker's DNS table. Redeploy the lab.
+- **Everything times out after loading the file.** The established rule is missing or in the wrong chain. Each base chain needs its own.
+- **`Error: Could not process rule: No such file or directory`** when inserting the trace rule: the chain name is wrong or the chain doesn't exist yet. A wrong table name gives `Error: No such file or directory; did you mean table 'filter' in family inet?`. Load the firewall file first, and check the names with `nft list tables`.
+- **The trace shows nothing.** Check the trace rule's match (`nft list chain inet filter forward`), and make sure you're running the monitor on fw.
+- **A rule never matches.** Check the interfaces: `iifname` is where the packet came **in**, `oifname` where it will go **out**. For forwarded traffic both are known; in input, `oifname` is empty.
+- **Kernel modules:** this lab needs `nf_tables` and `nf_conntrack`, which every Docker host has (Docker uses them itself).
+
+## Tear down
+
+```bash
+containerlab destroy -t topology.clab.yml
+```
+
+## What you learned
+
+- **input** protects the host; **forward** protects what's behind it. Neither sees the other's traffic.
+- A default-drop firewall is `policy drop` plus a short list of accepted **new** flows.
+- `ct state established,related accept` lets replies through without writing a rule for each.
+- **`drop`** looks like a timeout to the sender; counters show where packets die.
+- `meta nftrace set 1` plus `nft monitor trace` shows every rule a packet touches, and the final verdict.
+
+## Next
+
+The firewall decides *whether* packets pass. In `linux-snat-and-dnat` you'll change *what* they look like: give a private network internet access with masquerade, and publish an inside server with a port forward.

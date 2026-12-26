@@ -103,3 +103,38 @@ The guard objective `guest-reaches-staff` passes on the starting state by design
 - The VRF example (`[l3mdev-table]` rule at 1000, and the same address resolving differently inside and outside the VRF) was captured on the native Linux host. VRF stays concept-only.
 
 **Walkthroughs** for `linux-host-as-router` and `linux-source-based-routing` were re-run verbatim on fresh Colima deploys. Every output in the text matches, apart from per-host values (MACs, timings, counter totals); the two counter values in the router lab were corrected to what two pings produce.
+
+## Module 4
+
+Same procedure on both platforms: deploy, run every check on the starting state, apply `solution/<node>/solution.sh`, then run every check again.
+
+| Lab | Colima start | Colima solution | Native start | Native solution |
+|---|---|---|---|---|
+| linux-stateful-firewall | 3 FAIL + 3 guards PASS | 6/6 PASS | 3 FAIL + 3 guards PASS | 6/6 PASS |
+| linux-snat-and-dnat | 4/4 FAIL | 4/4 PASS | 4/4 FAIL | 4/4 PASS |
+| linux-edge-gateway-capstone (challenge) | 6 FAIL + 2 guards PASS | 8/8 PASS | 6 FAIL + 2 guards PASS | 8/8 PASS |
+
+Guards pass on the starting state by design: with no firewall everything is reachable. In the firewall lab, `outside-reaches-website`, `inside-reaches-fw-mgmt` and `inside-reaches-outside` are guards; in the capstone, `lan-reaches-dmz-admin` and `lan-reaches-gw-mgmt`.
+
+**Negative tests (Colima):**
+- `linux-stateful-firewall` without `ct state established,related accept` in forward: only `inside-reaches-outside` fails. client's fetch of the website still works, because web's replies (eth2 to eth1) are accepted by the inside-to-outside rule. The walkthrough says so.
+- `linux-edge-gateway-capstone` with the published-service forward rule matching the public address (`ip daddr 203.0.113.2`) instead of the translated one: loads cleanly, and only `website-published` fails.
+- `linux-edge-gateway-capstone` without masquerade: only `lan-reaches-internet` and `dmz-reaches-internet` fail.
+
+**Behaviour confirmed on live nodes:**
+- Docker adds a `table ip nat` inside every container on a user-defined network (Colima and native): `DOCKER_OUTPUT`/`DOCKER_POSTROUTING` chains redirecting DNS for 127.0.0.11, headed `# Warning: table ip nat is managed by iptables-nft, do not touch!`. Containers on the default bridge have none. So the labs use `destroy table` for their own tables instead of `flush ruleset`, and NAT lives in `ip edge_nat`; after the firewall solution, both tables exist and name resolution still works.
+- That Docker table also switches conntrack on in the lab nodes: failed attempts before any learner rule appear as `SYN_SENT [UNREPLIED]`. They keep their untranslated reply tuple after masquerade is added, which the NAT lab uses as a teaching point.
+- `drop` shows as `wget: download timed out`; with no DNAT match, `wget` gets `Connection refused` from gw itself.
+- `nft monitor trace`: a monitor started before the trace rule is inserted prints `unknown rule handle 17` for it; inserted first, the rule prints in full. A dropped SYN ends with `policy drop`; an accepted one with the matching rule's `(verdict accept)`; replies match `ct state established,related accept`.
+- The input-chain counter reads `packets 3 bytes 180` after one 3-second wget (SYN plus retransmissions), so the text says the count may differ.
+- Masquerade keeps the source port when there's no collision (tcpdump on eth1 and eth3 shows the same port and sequence number). DNAT keeps the real client source (tcpdump on srv).
+- Error texts: missing chain → `Error: Could not process rule: No such file or directory`; missing table → `Error: No such file or directory; did you mean table 'filter' in family inet?`.
+
+**Lesson outputs** (`linux-netfilter-hooks`, `linux-conntrack`): captured in throwaway privileged `alpine:3.22` containers on the default bridge.
+- `iptables -V` reports `iptables v1.8.11 (nf_tables)`, and an `iptables -A INPUT` rule appears in `nft list ruleset` as `table ip filter` / `chain INPUT`.
+- `conntrack -E` across one HTTP request and one ping: SYN_SENT (120 s), SYN_RECV (60), ESTABLISHED (432000) with `[ASSURED]`, CLOSE_WAIT, LAST_ACK, TIME_WAIT (120); ICMP NEW then UPDATE (30 s). A UDP exchange shows `[UNREPLIED]`.
+- `conntrack -L` stays empty in a fresh namespace until a rule needs tracking (`ct state` loaded).
+- Timeouts: tcp established 432000, tcp time_wait 120, udp 30, udp stream 120, icmp 30. `nf_conntrack_max` = 65536 on both hosts; writing it from a container gives `Permission denied`.
+- `conntrack -L -n` / `-g`, `conntrack -C` and `conntrack -S` outputs were captured on the NAT lab's gw.
+
+**Walkthroughs** for `linux-stateful-firewall` and `linux-snat-and-dnat` were re-run verbatim on fresh Colima deploys (the firewall files were extracted from `content.mdx` and piped to fw unchanged; loading the second file twice works). Outputs match apart from per-run values (ports, sequence numbers, timers, MACs); the walkthrough examples were aligned to those runs.

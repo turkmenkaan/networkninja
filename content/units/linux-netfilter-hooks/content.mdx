@@ -1,0 +1,127 @@
+# Netfilter: where firewalls and NAT live
+
+Every Linux firewall you've used, whether `ufw`, `firewalld`, Docker's port publishing, Kubernetes services or a hand-written `iptables` script, ends up in the same place: **netfilter**, the kernel framework that lets code inspect, change and drop packets at fixed points on the packet path. The tools differ; the hooks don't. Learn the hooks and every firewall becomes readable.
+
+## Five hooks on the packet path
+
+You met these in Module 1's packet map. Here they are on their own:
+
+<StateMachine
+  eyebrow="The five netfilter hooks"
+  states={[
+    { id: "pre", label: "prerouting", row: 0, note: "every arriving packet; DNAT happens here" },
+    { id: "route", label: "Routing decision", row: 1, highlight: true },
+    { id: "input", label: "input", row: 1, lane: 1 },
+    { id: "local", label: "Local process", row: 2, lane: 1 },
+    { id: "fwd", label: "forward", row: 2 },
+    { id: "output", label: "output", row: 3, lane: 1 },
+    { id: "post", label: "postrouting", row: 4 },
+  ]}
+  transitions={[
+    { from: "pre", to: "route" },
+    { from: "route", to: "input", label: "for this host" },
+    { from: "input", to: "local" },
+    { from: "route", to: "fwd", label: "for someone else" },
+    { from: "local", to: "output", label: "replies, new packets" },
+    { from: "fwd", to: "post" },
+    { from: "output", to: "post", label: "after its own routing" },
+  ]}
+  caption={<>Arriving packets pass <strong>prerouting</strong>, then the routing decision sends them to <strong>input</strong> (for this host) or <strong>forward</strong> (passing through). Locally generated packets start at <strong>output</strong>. Everything leaving passes <strong>postrouting</strong>.</>}
+/>
+
+| Hook | Sees | Typical use |
+|------|------|-------------|
+| **prerouting** | Every arriving packet, before routing | DNAT (port forwarding), early drops |
+| **input** | Packets addressed to this host | Protecting the host itself |
+| **forward** | Packets routed through this host | Protecting the networks behind it |
+| **output** | Packets this host generates | Restricting what the host itself sends |
+| **postrouting** | Every leaving packet, after routing | SNAT and masquerade |
+
+The single most important consequence: **a packet passing through a router never touches input or output**. Rules protecting a server behind your firewall belong in forward. Rules protecting the firewall belong in input. Mixing those up is the most common firewall mistake there is.
+
+The order also explains NAT. DNAT runs in prerouting, **before** the routing decision, so the kernel routes the packet to its new destination. By the time the packet reaches forward, its destination address is already the inside server's, which means forward rules must match the **translated** address. SNAT runs in postrouting, **after** routing has picked the outgoing interface, so it can use that interface's address.
+
+## nftables: tables, chains, rules
+
+`nftables` (the `nft` command) is the modern interface to netfilter. Its building blocks:
+
+- A **table** is a container with a **family**: `ip` (IPv4), `ip6`, `inet` (both at once), `arp`, `bridge` or `netdev`. Tables have no meaning of their own; they group chains.
+- A **base chain** attaches to a hook, with a **type**, a **priority** and a **policy**:
+
+  ```
+  chain forward {
+      type filter hook forward priority filter; policy drop;
+  }
+  ```
+
+- A **rule** is a list of matches followed by a **verdict**: `accept`, `drop`, `reject`, `jump`, `return`, or a NAT action. Rules run top to bottom; the first terminal verdict ends the chain.
+
+The **policy** is what happens to a packet that reaches the end of a base chain without a verdict. `policy drop` gives you a default-deny firewall: anything you didn't explicitly accept is dropped.
+
+Chains of type `nat` are special: only the **first packet** of each connection passes through them, and the NAT decision is then applied to the whole connection. That's connection tracking at work, and it's the next lesson.
+
+## Priorities: many chains on one hook
+
+Several base chains can attach to the same hook, in different tables or the same one. They run in order of **priority**, lowest first. nftables has names for the standard values:
+
+| Name | Value | Used for |
+|------|-------|----------|
+| `raw` | -300 | Exempting traffic from connection tracking |
+| `mangle` | -150 | Changing packets (marks, TTL) |
+| `dstnat` | -100 | DNAT in prerouting |
+| `filter` | 0 | Normal filtering |
+| `srcnat` | 100 | SNAT in postrouting |
+
+A packet only survives a hook if **every** chain on it lets it through. An `accept` in one chain doesn't override a `drop` in another, because each chain makes its own verdict and a drop in any of them is final. That's why a Docker host's own rules and yours can interfere with each other even when they live in different tables.
+
+## The `inet` family and IPv6
+
+An `inet` table covers IPv4 and IPv6 with one ruleset. This matters more than it looks: a firewall written only for `ip` leaves IPv6 wide open on any dual-stack host.
+
+It also has a trap. IPv6 uses ICMPv6 for **neighbour discovery**, its version of ARP. A default-drop input chain that doesn't accept ICMPv6 breaks IPv6 neighbour discovery on that host, and with it all IPv6 traffic. That's why firewall templates always include a line like:
+
+```
+meta l4proto { icmp, ipv6-icmp } accept
+```
+
+## And iptables?
+
+`iptables` predates nftables and still appears in countless scripts. On most current distributions, though, the `iptables` command is **iptables-nft**: the old syntax, translated into nftables rules underneath. Alpine's is one of them:
+
+```bash
+$ iptables -V
+iptables v1.8.11 (nf_tables)
+$ iptables -A INPUT -p tcp --dport 9999 -j DROP
+$ nft list ruleset
+table ip filter {
+	chain INPUT {
+		type filter hook input priority filter; policy accept;
+		tcp dport 9999 counter packets 0 bytes 0 drop
+	}
+}
+```
+
+The iptables rule *is* an nftables rule, in a table called `filter` with a chain called `INPUT`. So `nft list ruleset` shows you everything, whichever tool created it. (Older systems run **iptables-legacy**, a separate kernel interface whose rules `nft` can't see. `iptables -V` tells you which you have.)
+
+This path writes nftables directly. Everything you learn maps back onto iptables concepts: tables, chains, hooks and verdicts are the same ideas.
+
+## Reading a ruleset
+
+```bash
+nft list ruleset              # everything, as nft syntax
+nft -a list ruleset           # with rule handles, for deleting single rules
+nft -j list ruleset           # as JSON, for scripts (and this path's checks)
+nft list table inet filter    # just one table
+```
+
+Add a `counter` to a rule and nft shows how many packets and bytes have matched it. Counters are the quickest way to answer "is this rule even being hit?".
+
+## You're rarely alone in there
+
+On a real machine, you share netfilter with other software. Docker publishes ports with NAT rules; Kubernetes, firewalld and fail2ban all add their own tables. Even inside this path's lab nodes there's a table you didn't create: Docker adds a small `table ip nat` to every container on a user-defined network, to send DNS queries to its built-in resolver.
+
+So keep your rules in **your own tables**, and replace them with `destroy table inet filter` followed by the new definition, rather than `flush ruleset`, which deletes everyone's rules at once. (`destroy` is like `delete`, but doesn't fail when the table doesn't exist yet.) The labs in this module follow that pattern.
+
+## What's next
+
+Stateful firewalls and NAT both depend on the kernel remembering every connection. `linux-conntrack` looks at that memory directly: the connection tracking table.

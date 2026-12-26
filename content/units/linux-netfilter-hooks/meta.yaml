@@ -1,0 +1,12 @@
+id: linux-netfilter-hooks
+type: lesson
+title: "Netfilter: Where Firewalls and NAT Live"
+summary: "The five netfilter hooks on the packet path, how nftables tables, chains, priorities and verdicts plug into them, and how iptables fits in today."
+path: linux-networking
+module: linux-netfilter-and-nat
+difficulty: intermediate
+estimated_minutes: 14
+prerequisites: [linux-routing-capstone]
+tags: [linux, netfilter, nftables, iptables, firewall]
+status: published
+version: 1

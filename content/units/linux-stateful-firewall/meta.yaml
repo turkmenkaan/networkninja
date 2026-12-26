@@ -1,0 +1,25 @@
+id: linux-stateful-firewall
+type: lab
+title: "Build a Stateful Firewall with nftables"
+summary: "Protect a router and the server behind it with a default-drop nftables ruleset, connection tracking and counters, then trace exactly which rule each packet hits."
+path: linux-networking
+module: linux-netfilter-and-nat
+difficulty: intermediate
+estimated_minutes: 35
+prerequisites: [linux-conntrack, lab-environment-setup]
+tags: [linux, lab, nftables, firewall, conntrack]
+mode: guided
+
+# Ignored in Tier 1; consumed by the Tier 2 runner for scheduling/sizing.
+runtime:
+  nodes: 3
+  est_ram_mb: 192
+  images: [alpine]
+  est_boot_seconds: 20
+
+# Keep in agreement with paths/linux-networking.yaml. Published after real
+# containerlab deploys (Colima aarch64 and native Linux x86_64) in which the
+# objectives failed on the starting state and passed on the solution:
+# see docs/verification/linux-networking-labs.md.
+status: published
+version: 1

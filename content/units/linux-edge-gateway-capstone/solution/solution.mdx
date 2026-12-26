@@ -1,0 +1,63 @@
+# Solution: build an edge gateway
+
+The full solution is `solution/gw/solution.sh`, which writes `/root/edge.nft` and loads it:
+
+```bash
+docker exec -i clab-linux-edge-gateway-capstone-gw sh < solution/gw/solution.sh
+```
+
+```
+destroy table inet filter
+destroy table ip edge_nat
+
+define LAN = "eth1"
+define DMZ = "eth2"
+define WAN = "eth3"
+
+table inet filter {
+    chain input {
+        type filter hook input priority filter; policy drop;
+        ct state established,related accept
+        ct state invalid drop
+        iifname "lo" accept
+        meta l4proto { icmp, ipv6-icmp } accept
+        iifname $LAN tcp dport 9000 accept
+    }
+
+    chain forward {
+        type filter hook forward priority filter; policy drop;
+        ct state established,related accept
+        ct state invalid drop
+
+        # LAN may go anywhere: the internet and the DMZ (admin page included).
+        iifname $LAN accept
+
+        # The DMZ server may reach the internet, but never start into the LAN.
+        iifname $DMZ oifname $WAN accept
+
+        # The one published service. DNAT has already rewritten the
+        # destination by the time forward runs, so match the inside address.
+        iifname $WAN ip daddr 172.16.0.20 tcp dport 80 ct status dnat accept
+    }
+}
+
+table ip edge_nat {
+    chain prerouting {
+        type nat hook prerouting priority dstnat;
+        iifname $WAN tcp dport 80 dnat to 172.16.0.20:80
+    }
+
+    chain postrouting {
+        type nat hook postrouting priority srcnat;
+        oifname $WAN masquerade
+    }
+}
+```
+
+## Why each piece matters
+
+- **`destroy table` instead of `flush ruleset`** replaces only your own tables, leaving Docker's DNS table in the node alone.
+- **Forward rules key on the incoming interface.** `iifname $LAN accept` lets the LAN start anything; the DMZ may only start towards the WAN; the WAN may only start the one published service. Everything else, including the DMZ starting into the LAN, hits the drop policy, while replies in every direction pass the established rule.
+- **The published-service rule matches the translated address.** During verification, a version that matched `ip daddr 203.0.113.2` in forward loaded cleanly and failed only the website check: by the time forward runs, DNAT has already rewritten the destination.
+- **Masquerade only on the WAN.** Removing it made both "reaches the internet" checks fail (inet has no route to private addresses), while LAN-to-DMZ traffic doesn't need it.
+- **Management on input, from the LAN only.** Port 9000 is gw's own service, so it's an input rule.
