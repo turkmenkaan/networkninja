@@ -1,6 +1,6 @@
 import Link from "next/link";
 import type { LearningPath } from "@/lib/content/types";
-import type { pathStats } from "@/lib/content/paths";
+import { pathLabel, type pathStats } from "@/lib/content/paths";
 import { ArrowIcon } from "@/components/ui";
 
 type PathStats = ReturnType<typeof pathStats>;
@@ -23,7 +23,7 @@ export function AvailablePathCard({ path, stats }: PathCardProps) {
     >
       <div className="flex items-center justify-between">
         <span className="font-mono text-xs uppercase tracking-[0.18em] text-blade-dim">
-          Learning path · {path.status}
+          {pathLabel(stats)}
         </span>
         <ArrowIcon className="h-4 w-4 shrink-0 text-paper-faint transition-all group-hover:translate-x-0.5 group-hover:text-blade" />
       </div>
