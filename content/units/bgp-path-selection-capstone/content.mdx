@@ -92,7 +92,7 @@ docker exec -it clab-bgp-path-selection-capstone-r4 vtysh
 r4# show ip bgp 1.1.1.1/32
 ```
 
-`r4` should pick the path with AS_PATH `65002 65001` (through A). The path through B now reads `65003 65001 65001 65001`, longer because of your prepend, so r4 rejects it.
+`r4` should pick the path with AS_PATH `65002 65001` (through A). The path through B now reads `65003 65001 65001 65001`, longer because of your prepend, so r4 rejects it. If `r4` lists only the path through A, that is fine too: with your prepend, `r3` sees two routes of equal length (straight to you, or back through `r4`), and when it picks the one through `r4` it stops offering its own.
 
 ## Tear down
 

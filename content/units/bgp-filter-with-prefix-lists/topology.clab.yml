@@ -5,16 +5,18 @@ topology:
   nodes:
     r1:
       kind: linux
-      image: frrouting/frr:v8.4.1
+      image: quay.io/frrouting/frr:10.2.1
       binds:
         - configs/r1/frr.conf:/etc/frr/frr.conf
         - configs/daemons:/etc/frr/daemons
+        - configs/vtysh.conf:/etc/frr/vtysh.conf
     r2:
       kind: linux
-      image: frrouting/frr:v8.4.1
+      image: quay.io/frrouting/frr:10.2.1
       binds:
         - configs/r2/frr.conf:/etc/frr/frr.conf
         - configs/daemons:/etc/frr/daemons
+        - configs/vtysh.conf:/etc/frr/vtysh.conf
 
   links:
     # AS 65001 (r1, the customer) <----> AS 65002 (r2, your filter), subnet 10.0.12.0/24

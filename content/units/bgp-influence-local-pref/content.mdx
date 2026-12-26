@@ -46,7 +46,7 @@ On `r1`, look at how BGP sees `100.64.0.0/24`:
 r1# show ip bgp 100.64.0.0/24
 ```
 
-You should see **two paths** for the prefix: one learned from `10.0.12.2` (upstream A, AS 65002) and one from `10.0.13.3` (upstream B, AS 65003). Exactly one is marked best (with a `>`). Both AS_PATHs are the same length (a single hop), the metrics match, and LOCAL_PREF is the default `100` on both. With everything else tied, BGP falls through to a low-level tie-breaker (such as the lower neighbor router-id or peer address) to pick the winner.
+You should see **two paths** for the prefix: one learned from `10.0.12.2` (upstream A, AS 65002) and one from `10.0.13.3` (upstream B, AS 65003). Exactly one is marked `best`. Both AS_PATHs are the same length (a single hop), the metrics match, and LOCAL_PREF is the default `100` on both (FRR leaves it out of this output until you set it). With everything else tied, BGP falls through to a low-level tie-breaker (such as the oldest route or the lower neighbor router-id) to pick the winner.
 
 That works, but it is arbitrary. You did not choose it, and it could flip if a router-id changes. Let's make the choice explicit and intentional.
 
@@ -67,7 +67,7 @@ r1(config-router)# end
 r1# write memory
 ```
 
-Policy changes are not applied retroactively to routes already in the table, so nudge BGP to re-evaluate what it learned from the neighbor:
+FRR re-evaluates the neighbor's routes on its own when you attach a route-map, but not every router does. Asking for it explicitly is a good habit:
 
 ```
 r1# clear ip bgp *
@@ -83,7 +83,7 @@ Give it a couple of seconds, then look again:
 r1# show ip bgp 100.64.0.0/24
 ```
 
-The path via `10.0.12.2` (upstream A) should now carry **LocPrf 200** and be marked best (`>`), while the path via `10.0.13.3` still shows the default `100`. Because 200 beats 100, the algorithm stops right there and never even gets to the AS_PATH comparison. Your AS now sends all traffic for `100.64.0.0/24` out through upstream A.
+The path via `10.0.12.2` (upstream A) should now show **`localpref 200`** and be marked `best (Local Pref)`, while the path via `10.0.13.3` shows no value because it still has the default `100`. Because 200 beats 100, the algorithm stops right there and never even gets to the AS_PATH comparison. Your AS now sends all traffic for `100.64.0.0/24` out through upstream A.
 
 ✅ **Objective 1:** r1 learns `100.64.0.0/24` from **both** upstreams (two paths in the table).
 
@@ -91,7 +91,7 @@ The path via `10.0.12.2` (upstream A) should now carry **LocPrf 200** and be mar
 
 ## Troubleshooting
 
-- **Best path did not move?** Confirm the route-map is applied **inbound** (`... route-map PREFER-UPSTREAM-A in`) on the **r2** neighbor, not r3, and that you ran `clear ip bgp *` (or `clear ip bgp * soft in`) afterward. Without the clear, the old route stays in the table at LocPrf 100.
+- **Best path did not move?** Confirm the route-map is applied **inbound** (`... route-map PREFER-UPSTREAM-A in`) on the **r2** neighbor, not r3, and that you ran `clear ip bgp *` (or `clear ip bgp * soft in`) afterward.
 - **Remember the direction of the rule:** **higher** LOCAL_PREF wins. Setting it to something *lower* than 100 would steer traffic to the *other* upstream.
 - **Only one path showing?** A session may be down. Check `show ip bgp summary` for two Established neighbors, and that `no bgp ebgp-requires-policy` is present so routes are exchanged.
 - **Route-map has no effect at all?** A route-map with a `permit` clause and a `set` but no `match` applies the `set` to every route, which is what you want here. If you added a `match` that nothing matches, the `set` never fires.

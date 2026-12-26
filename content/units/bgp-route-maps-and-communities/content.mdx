@@ -88,7 +88,7 @@ r1(config)# route-map TAG permit 30
 r1(config-route-map)# exit
 ```
 
-Now apply it outbound to `r2` and, critically, turn on `send-community` so the tags are actually placed on the wire:
+Now apply it outbound to `r2` and turn on `send-community`, the setting that places the tags on the wire:
 
 ```
 r1(config)# router bgp 65001
@@ -104,7 +104,7 @@ Re-apply the outbound policy to the existing session so the changes take effect 
 r1# clear ip bgp 10.0.12.2 out
 ```
 
-> Without `send-community`, FRR strips communities before sending to an eBGP peer by default. Your tags would be set locally and never leave `r1`. This single line is the most common thing people forget.
+> FRR sends communities to its neighbors by default, so here the tags would arrive even without `send-community`. Many other routers, Cisco IOS included, strip them unless you add this line, and forgetting it there is a classic mistake. Writing it out makes the intent clear.
 
 ## Step 3: Verify downstream
 
@@ -139,8 +139,8 @@ r3# show ip bgp 172.16.20.0/24
 
 ## Troubleshooting
 
-- **Tags never reach `r2`?** You almost certainly missed `neighbor 10.0.12.2 send-community`. FRR does not send communities to eBGP peers unless you ask it to. After fixing it, run `clear ip bgp 10.0.12.2 out`.
-- **LocPrf still 100 on `r2`?** The community did not arrive, so `r2`'s community-list never matched. Confirm `send-community` and that the `set community 65001:100` is on the right prefix-list clause.
+- **Tags never reach `r2`?** Check that `TAG` is applied to `10.0.12.2` in the `out` direction, and that nobody turned communities off with `no neighbor 10.0.12.2 send-community`. After fixing it, run `clear ip bgp 10.0.12.2 out`.
+- **LocPrf still 100 on `r2`?** The community did not arrive, so `r2`'s community-list never matched. Confirm `TAG` is applied outbound and that the `set community 65001:100` is on the right prefix-list clause.
 - **Other routes disappeared from `r2`?** Your `TAG` route-map is missing the trailing `route-map TAG permit 30`. An outbound route-map denies anything not explicitly permitted.
 - **`no-export` route still showing up on `r3`?** Confirm the tag is `no-export` (the well-known community), not a custom value, and that it is set on `172.16.20.0/24`. `no-export` is honored at the AS boundary: `r2` keeps the route but will not pass it to AS 65003.
 - **Need to see why `r2` prefers a path?** `show ip bgp 172.16.10.0/24` lists the community and local-preference per path. To inspect what `r2` matches, recall it uses `bgp community-list standard CUST-100 permit 65001:100`.
@@ -154,7 +154,7 @@ containerlab destroy -t topology.clab.yml
 ## What you learned
 
 - A **community** is a tag attached to a prefix with `set community` inside a route-map; downstream routers can match it (via a `community-list`) and make policy decisions like raising **local-preference**.
-- Communities are not sent to eBGP peers unless you add **`send-community`**. This is the single most common mistake.
+- **`send-community`** controls whether communities are sent to a neighbor. FRR has it on by default; many other routers do not.
 - An outbound route-map drops anything not matched by a `permit` clause, so it needs a **trailing permit** to pass untagged routes through.
 - **`no-export`** is a well-known community meaning "do not advertise outside this AS". The receiving AS keeps the route but will not propagate it past its own boundary, which is how you scope a route's reach without touching anyone else's filters.
 

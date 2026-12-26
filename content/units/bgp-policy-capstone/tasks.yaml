@@ -3,15 +3,7 @@
 # Tier 1 renders these as a self-verify checklist (commands shown to the learner).
 # Tier 2 executes the identical checks against the live nodes to auto-grade.
 #
-# HONESTY / TO-CONFIRM: the JSON paths below are schema-derived from FRR 8.4's
-# `show ip bgp summary json` and `show ip bgp <prefix> json` output and have NOT
-# yet been run through a live FRR deploy. Confirm them on a real deploy before
-# relying on them. In particular, verify the exact shape of:
-#   - peer state: assumed `$.ipv4Unicast.peers['<peer-ip>'].state` == "Established".
-#   - presence-of-path: assumed `$.paths` array exists when a prefix is in the
-#     table (and the object is empty/absent when it is not).
-#   - local-preference: assumed `$.paths[0].locPrf` (an integer).
-#   - community: assumed `$.paths[0].community.string` (space-separated list).
+# Commands, JSON paths and values below were confirmed on a live FRR 10.2.1 deploy.
 
 objectives:
   - id: customer-session-up
@@ -55,7 +47,6 @@ objectives:
       node: r2
       command: "vtysh -c 'show ip bgp 203.0.113.0/24 json'"
       parse: json
-      # TO-CONFIRM: paths-exists shape is schema-derived; confirm on a real deploy.
       assert:
         path: "$.paths"
         exists: true
@@ -73,8 +64,7 @@ objectives:
       node: r2
       command: "vtysh -c 'show ip bgp 203.0.113.0/24 json'"
       parse: json
-      # TO-CONFIRM: locPrf field name/shape is schema-derived; confirm on a real
-      # deploy. Alternative assert: $.paths[0].community.string contains "65002:1000".
+      # Alternative assert: $.paths[0].community.string contains "65002:1000".
       assert:
         path: "$.paths[0].locPrf"
         equals: 200

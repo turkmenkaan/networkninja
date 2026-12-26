@@ -3,11 +3,7 @@
 # Tier 1 renders these as a self-verify checklist (commands shown to the learner).
 # Tier 2 executes the identical checks against the live nodes to auto-grade.
 #
-# HONESTY / TO-CONFIRM: the JSON paths below ($.ipv4Unicast.peers['<ip>'].state,
-# $.paths[0].aspath.string) and the exact AS_PATH strings ("65002 65003",
-# "65002 65001") are SCHEMA-DERIVED from FRR's BGP JSON output (bgp_route.c /
-# bgp_show_summary), NOT yet observed on a live deploy. Confirm each path and
-# AS_PATH string on a real `containerlab deploy` before treating them as verified.
+# Commands, JSON paths and values below were confirmed on a live FRR 10.2.1 deploy.
 # AS_PATH assertions use `contains` (not `equals`) to stay robust to ordering and
 # any future prepending.
 

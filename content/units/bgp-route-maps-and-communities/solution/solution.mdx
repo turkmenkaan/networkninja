@@ -37,7 +37,7 @@ r1# clear ip bgp 10.0.12.2 out
 
 - **Two prefix-lists select which prefix gets which color.** A `set community` is unconditional inside a clause, so you need the `match ip address prefix-list` to scope each tag to one prefix. `P10` picks `172.16.10.0/24`, `P20` picks `172.16.20.0/24`.
 - **`route-map TAG` has three clauses.** Clause 10 tags the first prefix with `65001:100`, clause 20 tags the second with the well-known `no-export`, and clause 30 is the bare trailing `permit` that lets every other route through untouched. Without that last clause the implicit deny at the end of the route-map would drop anything you did not explicitly match, which on an outbound policy means you would stop advertising those routes entirely.
-- **`send-community` is the line that puts the tags on the wire.** A community you `set` but never send stays local to `r1`. This is the single most common reason a tag "disappears": the route-map ran, but the neighbor was never told to include communities in its UPDATEs.
+- **`send-community` is the setting that puts the tags on the wire.** FRR has it on by default, so the tags arrive here even without the line. On many other routers it is off, and a community you `set` but never send stays local to the router, a classic reason for a tag to "disappear".
 
 ## What you should observe
 
