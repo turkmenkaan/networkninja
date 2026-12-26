@@ -1,0 +1,240 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "LabProtocol",
+  "description": "Everything the lab agent and the Lab Console exchange. Every WebSocket frame is one JSON text message.",
+  "oneOf": [
+    { "$ref": "#/definitions/ClientMessage" },
+    { "$ref": "#/definitions/AgentMessage" },
+    { "$ref": "#/definitions/LabList" },
+    { "$ref": "#/definitions/Lab" }
+  ],
+  "definitions": {
+    "ClientMessage": {
+      "title": "ClientMessage",
+      "description": "Sent by the UI.",
+      "oneOf": [
+        { "$ref": "#/definitions/TermOpen" },
+        { "$ref": "#/definitions/TermInput" },
+        { "$ref": "#/definitions/TermResize" },
+        { "$ref": "#/definitions/TermClose" }
+      ]
+    },
+    "AgentMessage": {
+      "title": "AgentMessage",
+      "description": "Sent by the agent.",
+      "oneOf": [
+        { "$ref": "#/definitions/TermStatus" },
+        { "$ref": "#/definitions/TermOutput" },
+        { "$ref": "#/definitions/TermClosed" },
+        { "$ref": "#/definitions/LabState" }
+      ]
+    },
+    "Channel": {
+      "title": "Channel",
+      "description": "Chosen by the UI in term.open, unique among the connection's open channels. Free again after the UI sends term.close or receives term.closed.",
+      "type": "integer",
+      "minimum": 1
+    },
+    "Dimension": {
+      "title": "Dimension",
+      "description": "Terminal columns or rows.",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1000
+    },
+    "TermOpen": {
+      "title": "TermOpen",
+      "description": "Attach a channel to the node's terminal session, starting the session if there is none. The agent answers with term.status and then the replay, or with term.closed.",
+      "type": "object",
+      "properties": {
+        "type": { "const": "term.open" },
+        "channel": { "$ref": "#/definitions/Channel" },
+        "lab": { "type": "string" },
+        "node": { "type": "string" },
+        "cols": { "$ref": "#/definitions/Dimension" },
+        "rows": { "$ref": "#/definitions/Dimension" }
+      },
+      "required": ["type", "channel", "lab", "node", "cols", "rows"],
+      "additionalProperties": false
+    },
+    "TermInput": {
+      "title": "TermInput",
+      "description": "Keystrokes. Ignored unless the channel is writable.",
+      "type": "object",
+      "properties": {
+        "type": { "const": "term.data" },
+        "channel": { "$ref": "#/definitions/Channel" },
+        "data": { "description": "Raw bytes, base64.", "type": "string", "contentEncoding": "base64" }
+      },
+      "required": ["type", "channel", "data"],
+      "additionalProperties": false
+    },
+    "TermResize": {
+      "title": "TermResize",
+      "description": "New terminal size. Ignored unless the channel is writable.",
+      "type": "object",
+      "properties": {
+        "type": { "const": "term.resize" },
+        "channel": { "$ref": "#/definitions/Channel" },
+        "cols": { "$ref": "#/definitions/Dimension" },
+        "rows": { "$ref": "#/definitions/Dimension" }
+      },
+      "required": ["type", "channel", "cols", "rows"],
+      "additionalProperties": false
+    },
+    "TermClose": {
+      "title": "TermClose",
+      "description": "Detach the channel. The session stays alive for the agent's session timeout.",
+      "type": "object",
+      "properties": {
+        "type": { "const": "term.close" },
+        "channel": { "$ref": "#/definitions/Channel" }
+      },
+      "required": ["type", "channel"],
+      "additionalProperties": false
+    },
+    "TermStatus": {
+      "title": "TermStatus",
+      "description": "Sent when a channel attaches and whenever its write access or the session's size changes. A read-only channel must render at this size.",
+      "type": "object",
+      "properties": {
+        "type": { "const": "term.status" },
+        "channel": { "$ref": "#/definitions/Channel" },
+        "writable": {
+          "description": "True for the channel that has been attached longest. The others watch until it detaches.",
+          "type": "boolean"
+        },
+        "cols": { "$ref": "#/definitions/Dimension" },
+        "rows": { "$ref": "#/definitions/Dimension" }
+      },
+      "required": ["type", "channel", "writable", "cols", "rows"],
+      "additionalProperties": false
+    },
+    "TermOutput": {
+      "title": "TermOutput",
+      "type": "object",
+      "properties": {
+        "type": { "const": "term.data" },
+        "channel": { "$ref": "#/definitions/Channel" },
+        "data": { "description": "Raw bytes, base64. A chunk may end inside a UTF-8 or escape sequence.", "type": "string", "contentEncoding": "base64" },
+        "replay": {
+          "description": "True for earlier output. The UI must not send what its terminal answers while rendering it: programs asked those questions long ago.",
+          "type": "boolean"
+        }
+      },
+      "required": ["type", "channel", "data", "replay"],
+      "additionalProperties": false
+    },
+    "TermClosed": {
+      "title": "TermClosed",
+      "description": "The channel is closed: the session ended, or could not be opened.",
+      "type": "object",
+      "properties": {
+        "type": { "const": "term.closed" },
+        "channel": { "$ref": "#/definitions/Channel" },
+        "reason": { "$ref": "#/definitions/CloseReason" },
+        "exitCode": { "description": "Present when reason is exited.", "type": "integer" },
+        "message": { "description": "For people.", "type": "string" }
+      },
+      "required": ["type", "channel", "reason", "message"],
+      "additionalProperties": false
+    },
+    "CloseReason": {
+      "title": "CloseReason",
+      "description": "exited: the shell ended. node-stopped: the container stopped or was removed. refused: no running containerlab node has that name. error: Docker failed.",
+      "enum": ["exited", "node-stopped", "refused", "error"]
+    },
+    "LabState": {
+      "title": "LabState",
+      "description": "All labs. Sent on connect and after every change.",
+      "type": "object",
+      "properties": {
+        "type": { "const": "lab.state" },
+        "labs": { "type": "array", "items": { "$ref": "#/definitions/Lab" } }
+      },
+      "required": ["type", "labs"],
+      "additionalProperties": false
+    },
+    "LabList": {
+      "title": "LabList",
+      "description": "Answer to GET /labs.",
+      "type": "object",
+      "properties": {
+        "labs": { "type": "array", "items": { "$ref": "#/definitions/Lab" } }
+      },
+      "required": ["labs"],
+      "additionalProperties": false
+    },
+    "Lab": {
+      "title": "Lab",
+      "description": "Answer to GET /labs/{lab}.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "nodes": { "type": "array", "items": { "$ref": "#/definitions/Node" } },
+        "links": { "type": "array", "items": { "$ref": "#/definitions/Link" } },
+        "linksError": {
+          "description": "Why links is empty or incomplete, for example because the agent cannot read the topology file.",
+          "type": "string"
+        }
+      },
+      "required": ["name", "nodes", "links"],
+      "additionalProperties": false
+    },
+    "Node": {
+      "title": "Node",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "kind": { "description": "Containerlab kind, for example linux.", "type": "string" },
+        "image": { "type": "string" },
+        "state": { "$ref": "#/definitions/NodeState" },
+        "icon": { "description": "Label graph-icon.", "type": "string" },
+        "position": { "$ref": "#/definitions/Position" }
+      },
+      "required": ["name", "kind", "image", "state"],
+      "additionalProperties": false
+    },
+    "NodeState": {
+      "title": "NodeState",
+      "description": "Docker's container state.",
+      "enum": ["created", "running", "paused", "restarting", "removing", "exited", "dead"]
+    },
+    "Position": {
+      "title": "Position",
+      "description": "Labels graph-posX and graph-posY. Present only when both are numbers.",
+      "type": "object",
+      "properties": {
+        "x": { "type": "number" },
+        "y": { "type": "number" }
+      },
+      "required": ["x", "y"],
+      "additionalProperties": false
+    },
+    "Link": {
+      "title": "Link",
+      "type": "object",
+      "properties": {
+        "endpoints": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/Endpoint" },
+          "minItems": 2,
+          "maxItems": 2
+        }
+      },
+      "required": ["endpoints"],
+      "additionalProperties": false
+    },
+    "Endpoint": {
+      "title": "Endpoint",
+      "description": "node is a node of the lab or a containerlab name such as host or mgmt-net.",
+      "type": "object",
+      "properties": {
+        "node": { "type": "string" },
+        "interface": { "type": "string" }
+      },
+      "required": ["node", "interface"],
+      "additionalProperties": false
+    }
+  }
+}

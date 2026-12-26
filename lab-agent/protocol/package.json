@@ -1,0 +1,13 @@
+{
+  "name": "lab-protocol",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "generate": "json2ts --input protocol.schema.json --output protocol.ts --additionalProperties=false",
+    "check": "json2ts --input protocol.schema.json --additionalProperties=false | diff - protocol.ts && tsc"
+  },
+  "devDependencies": {
+    "json-schema-to-typescript": "17.0.1",
+    "typescript": "5.6.3"
+  }
+}
