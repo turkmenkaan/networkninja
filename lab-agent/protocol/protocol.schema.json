@@ -16,6 +16,7 @@
         { "$ref": "#/definitions/TermOpen" },
         { "$ref": "#/definitions/TermInput" },
         { "$ref": "#/definitions/TermResize" },
+        { "$ref": "#/definitions/TermTakeover" },
         { "$ref": "#/definitions/TermClose" }
       ]
     },
@@ -82,6 +83,17 @@
       "required": ["type", "channel", "cols", "rows"],
       "additionalProperties": false
     },
+    "TermTakeover": {
+      "title": "TermTakeover",
+      "description": "Make this channel the writable one. Send it only when the user asks for it. Every channel whose access changes gets a term.status.",
+      "type": "object",
+      "properties": {
+        "type": { "const": "term.takeover" },
+        "channel": { "$ref": "#/definitions/Channel" }
+      },
+      "required": ["type", "channel"],
+      "additionalProperties": false
+    },
     "TermClose": {
       "title": "TermClose",
       "description": "Detach the channel. The session stays alive for the agent's session timeout.",
@@ -101,7 +113,7 @@
         "type": { "const": "term.status" },
         "channel": { "$ref": "#/definitions/Channel" },
         "writable": {
-          "description": "True for the channel that has been attached longest. The others watch until it detaches.",
+          "description": "True for one channel per session: the first to attach, until it detaches or another one sends term.takeover. The others watch.",
           "type": "boolean"
         },
         "cols": { "$ref": "#/definitions/Dimension" },

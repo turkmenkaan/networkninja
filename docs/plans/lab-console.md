@@ -82,8 +82,8 @@ phase 3, at a pinned version.
   later), everything else → `sh`. A session outlives the connection: a ring buffer
   (256 KiB) replays recent output on reattach, and a session nobody is attached to ends
   after 10 minutes.
-- **Two tabs on one node** share its session: the tab attached longest types and sets the
-  size, the others watch until it leaves.
+- **Two tabs on one node** share its session: the first tab types and sets the size, the
+  others watch until it leaves or their user clicks "Type here instead".
 - **Session cleanup:** closing the stream does not end an exec, and Docker has no API to
   kill one. Each session's processes carry an environment marker with the agent's ID; the
   agent kills them by that marker, and at startup removes those of agents that no longer
@@ -104,7 +104,7 @@ REST: `GET /labs`, `GET /labs/:lab` (nodes, kinds, images, state, links, positio
 later `POST /labs` (deploy unit) and `DELETE /labs/:lab`.
 
 WebSocket: **one multiplexed connection** with channel ids (`term.open {lab,node}`,
-`term.data`, `term.resize`, `term.close`, `term.status`, `term.closed`, `lab.state`). One connection, not one per
+`term.data`, `term.resize`, `term.takeover`, `term.close`, `term.status`, `term.closed`, `lab.state`). One connection, not one per
 node, because Tier 2 traffic passes through the control-plane proxy and one
 authenticated socket per session is simpler to authorize and meter.
 

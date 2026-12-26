@@ -406,6 +406,30 @@ func TestTwoTabsOnOneNode(t *testing.T) {
 	second.expect(7, "c", false)
 }
 
+func TestTakeover(t *testing.T) {
+	f := start(t, time.Minute)
+	first, second := f.tab(t), f.tab(t)
+	first.open(1, "r1")
+	first.expectStatus(1, true, std)
+	second.open(2, "r1")
+	second.expectStatus(2, false, std)
+
+	second.send(termTakeover{"term.takeover", 2})
+	first.expectStatus(1, false, std)
+	second.expectStatus(2, true, std)
+	first.typeText(1, "LATE")
+	first.open(9, "r2") // answered, so the input above has been handled
+	first.expectStatus(9, true, std)
+	second.typeText(2, "mine")
+	second.expect(2, "mine", false)
+	first.expect(1, "mine", false)
+
+	second.send(termTakeover{"term.takeover", 2}) // already has it: no answer
+	second.send(termTakeover{"term.takeover", 5}) // no such channel: ignored
+	second.ws.CloseNow()
+	first.expectStatus(1, true, std)
+}
+
 func TestUnattendedSessionExpires(t *testing.T) {
 	f := start(t, 100*time.Millisecond)
 	b := f.tab(t)

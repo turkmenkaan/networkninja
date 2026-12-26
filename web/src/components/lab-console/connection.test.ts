@@ -65,6 +65,16 @@ test("a terminal opens once the agent answers, and types only when writable", ()
   connection.stop();
 });
 
+test("a read-only terminal can ask for the keyboard", () => {
+  const { sockets: [ws], terminal, connection } = setup();
+  terminal.takeOver(); // not connected yet: nothing to ask
+  ws.receive(labs);
+  ws.receive(status(1, false));
+  terminal.takeOver();
+  assert.deepEqual(ws.sent, [open(1), { type: "term.takeover", channel: 1 }]);
+  connection.stop();
+});
+
 test("a large paste is split and arrives whole", () => {
   const { sockets: [ws], terminal, connection } = setup();
   ws.receive(labs);

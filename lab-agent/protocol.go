@@ -51,6 +51,11 @@ type termResize struct {
 	Rows    uint   `json:"rows"`
 }
 
+type termTakeover struct {
+	Type    string `json:"type"`
+	Channel int    `json:"channel"`
+}
+
 type termClose struct {
 	Type    string `json:"type"`
 	Channel int    `json:"channel"`
@@ -132,6 +137,8 @@ func newClientMessage(kind string) (any, error) {
 		return new(termInput), nil
 	case "term.resize":
 		return new(termResize), nil
+	case "term.takeover":
+		return new(termTakeover), nil
 	case "term.close":
 		return new(termClose), nil
 	}

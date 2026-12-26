@@ -29,20 +29,21 @@ type schema struct {
 
 // goTypes pairs every object in the schema with its Go struct.
 var goTypes = map[string]reflect.Type{
-	"TermOpen":   reflect.TypeFor[termOpen](),
-	"TermInput":  reflect.TypeFor[termInput](),
-	"TermResize": reflect.TypeFor[termResize](),
-	"TermClose":  reflect.TypeFor[termClose](),
-	"TermStatus": reflect.TypeFor[termStatus](),
-	"TermOutput": reflect.TypeFor[termOutput](),
-	"TermClosed": reflect.TypeFor[termClosed](),
-	"LabState":   reflect.TypeFor[labState](),
-	"LabList":    reflect.TypeFor[labList](),
-	"Lab":        reflect.TypeFor[lab](),
-	"Node":       reflect.TypeFor[node](),
-	"Position":   reflect.TypeFor[position](),
-	"Link":       reflect.TypeFor[link](),
-	"Endpoint":   reflect.TypeFor[endpoint](),
+	"TermOpen":     reflect.TypeFor[termOpen](),
+	"TermInput":    reflect.TypeFor[termInput](),
+	"TermResize":   reflect.TypeFor[termResize](),
+	"TermTakeover": reflect.TypeFor[termTakeover](),
+	"TermClose":    reflect.TypeFor[termClose](),
+	"TermStatus":   reflect.TypeFor[termStatus](),
+	"TermOutput":   reflect.TypeFor[termOutput](),
+	"TermClosed":   reflect.TypeFor[termClosed](),
+	"LabState":     reflect.TypeFor[labState](),
+	"LabList":      reflect.TypeFor[labList](),
+	"Lab":          reflect.TypeFor[lab](),
+	"Node":         reflect.TypeFor[node](),
+	"Position":     reflect.TypeFor[position](),
+	"Link":         reflect.TypeFor[link](),
+	"Endpoint":     reflect.TypeFor[endpoint](),
 }
 
 func loadSchema(t *testing.T) map[string]schema {

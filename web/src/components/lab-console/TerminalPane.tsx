@@ -188,6 +188,11 @@ export function TerminalPane({
     if (visible) terminal.current?.focus();
   }, [visible]);
 
+  function takeOver() {
+    channel.current?.takeOver();
+    terminal.current?.focus();
+  }
+
   function reopen() {
     setView({ kind: "opening" });
     channel.current?.reopen();
@@ -198,21 +203,16 @@ export function TerminalPane({
     <div className={`absolute inset-0 flex flex-col ${visible ? "" : "invisible"}`}>
       {view.kind === "open" && !view.writable ? (
         <Notice>
-          Read-only: another window opened {node} first and has the keyboard. You can type here once that window closes its
-          terminal.
+          <span>Read-only: another window has the keyboard for {node}.</span>
+          <NoticeButton onClick={takeOver}>Type here instead</NoticeButton>
         </Notice>
       ) : null}
       {view.kind === "closed" ? (
         <Notice>
           <span>{closedText(node, view)}</span>
-          <button
-            type="button"
-            onClick={reopen}
-            disabled={!nodeRunning}
-            className="rounded-lg border border-blade/50 bg-blade/10 px-3 py-1 font-medium text-blade transition-colors hover:bg-blade/20 disabled:cursor-not-allowed disabled:border-ink-line disabled:bg-transparent disabled:text-paper-faint"
-          >
+          <NoticeButton onClick={reopen} disabled={!nodeRunning}>
             {nodeRunning ? "Open a new terminal" : `Waiting for ${node} to start`}
-          </button>
+          </NoticeButton>
         </Notice>
       ) : null}
       <div className="min-h-0 flex-1 overflow-auto py-2 pl-3">
@@ -231,6 +231,16 @@ function closedText(node: string, why: Pick<TermClosed, "reason" | "message">): 
     default:
       return `The terminal could not be opened: ${why.message}`;
   }
+}
+
+function NoticeButton(props: { onClick: () => void; disabled?: boolean; children: React.ReactNode }) {
+  return (
+    <button
+      type="button"
+      {...props}
+      className="rounded-lg border border-blade/50 bg-blade/10 px-3 py-1 font-medium text-blade transition-colors hover:bg-blade/20 disabled:cursor-not-allowed disabled:border-ink-line disabled:bg-transparent disabled:text-paper-faint"
+    />
+  );
 }
 
 function Notice({ children }: { children: React.ReactNode }) {

@@ -196,6 +196,11 @@ export class TerminalChannel {
     }
   }
 
+  /** Asks for the keyboard. onStatus reports it. */
+  takeOver() {
+    if (this.id !== null) this.connection.send({ type: "term.takeover", channel: this.id });
+  }
+
   /** Starts over after the session has ended. */
   reopen() {
     if (!this.ended) return;

@@ -351,6 +351,10 @@ func (c *conn) handle(msg any) error {
 		if a := c.channel(m.Channel); a != nil {
 			a.session.resize(a, size{m.Cols, m.Rows})
 		}
+	case *termTakeover:
+		if a := c.channel(m.Channel); a != nil {
+			a.session.takeOver(a)
+		}
 	case *termClose:
 		c.mu.Lock()
 		a := c.channels[m.Channel]

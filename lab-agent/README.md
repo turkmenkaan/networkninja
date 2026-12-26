@@ -95,9 +95,10 @@ agent, fonts included: the page loads nothing from the internet.
   replayed.
 - **Two windows on the same node** share that session. The window that opened it first
   can type and sets the size. Later ones watch, read-only, at that size. When the first
-  window closes its terminal for that node, the next one takes over; showing another
-  node is not enough. No window can take a node away from another, and a reloaded one
-  goes to the back of the queue.
+  window closes its terminal for that node, the next one gets the keyboard; showing
+  another node is not enough. A watching window can also take the keyboard with "Type
+  here instead". Nothing else moves it, and a reloaded window goes to the back of the
+  queue.
 - **Unattended sessions** end after 10 minutes. That covers a reload or a closed laptop
   lid, without leaving shells in routers forever. A session with a window attached
   never times out.
@@ -125,7 +126,7 @@ test compares the schema with the Go types.
 
 | UI sends | Agent sends |
 |---|---|
-| `term.open`, `term.data`, `term.resize`, `term.close` | `term.status`, `term.data`, `term.closed`, `lab.state` |
+| `term.open`, `term.data`, `term.resize`, `term.takeover`, `term.close` | `term.status`, `term.data`, `term.closed`, `lab.state` |
 
 The UI picks a channel number in `term.open`. The agent answers with `term.status`
 (may this channel type, and at what size), then the replay, then live output.

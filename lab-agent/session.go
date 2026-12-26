@@ -69,8 +69,8 @@ type input struct {
 }
 
 // session is the one terminal of a (lab, node). It outlives the channels that
-// show it. The channel attached longest may type and sets the size; the others
-// watch, and the next one takes over when it detaches.
+// show it. attached[0] may type and sets the size; the others watch. The next
+// one moves up when it detaches, or any of them when its user asks to.
 type session struct {
 	name        string
 	containerID string
@@ -213,6 +213,20 @@ func (s *session) detach(a *attachment) {
 		next := s.attached[0]
 		next.sink.send(s.statusLocked(next))
 	}
+}
+
+// takeOver makes a the writer. Its UI then sends the size it wants.
+func (s *session) takeOver(a *attachment) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i := slices.Index(s.attached, a)
+	if i <= 0 {
+		return
+	}
+	previous := s.attached[0]
+	s.attached = slices.Insert(slices.Delete(s.attached, i, i+1), 0, a)
+	previous.sink.send(s.statusLocked(previous))
+	a.sink.send(s.statusLocked(a))
 }
 
 func (s *session) write(a *attachment, data []byte) {

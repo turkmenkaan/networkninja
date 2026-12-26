@@ -12,7 +12,7 @@ export type LabProtocol = ClientMessage | AgentMessage | LabList | Lab;
 /**
  * Sent by the UI.
  */
-export type ClientMessage = TermOpen | TermInput | TermResize | TermClose;
+export type ClientMessage = TermOpen | TermInput | TermResize | TermTakeover | TermClose;
 /**
  * Chosen by the UI in term.open, unique among the connection's open channels. Free again after the UI sends term.close or receives term.closed.
  */
@@ -66,6 +66,13 @@ export interface TermResize {
   rows: Dimension;
 }
 /**
+ * Make this channel the writable one. Send it only when the user asks for it. Every channel whose access changes gets a term.status.
+ */
+export interface TermTakeover {
+  type: "term.takeover";
+  channel: Channel;
+}
+/**
  * Detach the channel. The session stays alive for the agent's session timeout.
  */
 export interface TermClose {
@@ -79,7 +86,7 @@ export interface TermStatus {
   type: "term.status";
   channel: Channel;
   /**
-   * True for the channel that has been attached longest. The others watch until it detaches.
+   * True for one channel per session: the first to attach, until it detaches or another one sends term.takeover. The others watch.
    */
   writable: boolean;
   cols: Dimension;
