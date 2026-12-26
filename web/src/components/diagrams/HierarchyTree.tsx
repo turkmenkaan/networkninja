@@ -182,7 +182,7 @@ export function HierarchyTree({
                   fontFamily="var(--font-mono)"
                   fontSize={8.5}
                   letterSpacing="0.02em"
-                  fill="#5d6675"
+                  fill="#7f8998"
                 >
                   {n.sublabel}
                 </text>

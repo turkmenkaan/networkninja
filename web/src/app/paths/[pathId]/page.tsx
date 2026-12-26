@@ -268,7 +268,7 @@ function UnitRow({ unit }: { unit: PathUnitRef }) {
   if (!live) {
     // Locked / coming-soon treatment.
     return (
-      <li className="flex items-center gap-4 rounded-xl border border-dashed border-ink-line/80 bg-ink-raised/30 px-4 py-3.5 opacity-80">
+      <li className="flex items-center gap-4 rounded-xl border border-dashed border-ink-line/80 bg-ink-raised/30 px-4 py-3.5">
         <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-ink-line bg-ink-inset text-ember">
           <LockGlyph />
         </span>
