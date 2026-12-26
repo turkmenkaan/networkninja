@@ -1,5 +1,6 @@
 import Link from "next/link";
 import {
+  flattenPath,
   listPathIds,
   loadPath,
   pathStats,
@@ -10,6 +11,7 @@ import { AvailablePathCard, ComingSoonPathCard } from "@/components/PathCard";
 import { NotifySignup } from "@/components/NotifySignup";
 import { JsonLd } from "@/components/JsonLd";
 import { Faq } from "@/components/Faq";
+import { HeroAction } from "@/components/landing/HeroAction";
 import { LinkCutBench } from "@/components/landing/LinkCutBench";
 import { SITE_URL, SITE_NAME, SITE_ALTERNATE_NAMES } from "@/lib/site";
 
@@ -18,8 +20,6 @@ const FIRST_LAB = "bgp-observe-a-session";
 
 const H2 =
   "text-balance font-display text-3xl font-bold tracking-tight text-paper sm:text-4xl";
-const PRIMARY =
-  "group inline-flex min-h-12 items-center justify-center gap-2 rounded-xl bg-blade px-6 py-3 font-semibold text-ink transition-colors hover:bg-[#7debd5]";
 
 const HOME_FAQ = [
   {
@@ -61,6 +61,14 @@ export default function HomePage() {
     .filter((e) => e.stats.live > 0)
     .sort((a, b) => b.stats.live - a.stats.live);
   const upcomingPaths = otherPaths.filter((e) => e.stats.live === 0);
+
+  // Just ids and titles: enough for the hero to offer a way back in.
+  const resumePaths = [path, ...alsoAvailable.map((e) => e.path)]
+    .filter((p): p is NonNullable<typeof p> => p != null)
+    .map((p) => ({
+      title: p.title,
+      units: flattenPath(p).map((u) => ({ id: u.id, title: u.meta.title })),
+    }));
 
   const orgId = `${SITE_URL}/#organization`;
   const structuredData = {
@@ -106,17 +114,7 @@ export default function HomePage() {
               laptop, break the link between them, and learn BGP, the protocol
               that connects the internet&apos;s networks, from what they do next.
             </p>
-            <div className="mt-6 flex flex-wrap items-center gap-x-6 gap-y-4">
-              <Link href={`/units/${FIRST_LAB}`} className={PRIMARY}>
-                Run your first lab
-                <ArrowIcon className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
-              </Link>
-              <span className="text-sm leading-snug text-paper-muted">
-                Free, no account.
-                <br />
-                Needs Docker and Containerlab.
-              </span>
-            </div>
+            <HeroAction firstLabId={FIRST_LAB} paths={resumePaths} />
           </div>
         </div>
 
