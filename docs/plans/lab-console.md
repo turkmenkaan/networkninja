@@ -1,6 +1,6 @@
 # Plan: Lab Console (interactive UI for running Containerlab labs)
 
-> **Status: APPROVED, not started.** Decisions locked 2026-12-25: Go agent, shipped as a
+> **Status: APPROVED. Phases 0 and 1 are built in [`lab-agent/`](../../lab-agent/README.md); phase 2 is next.** Decisions locked 2026-12-25: Go agent, shipped as a
 > Docker container, FRR nodes open straight into `vtysh`, free for local labs. Local-only first; designed so the same UI
 > becomes the front end of the Tier 2 hosted labs
 > ([`docs/architecture/tier2-cloud-labs.md`](../architecture/tier2-cloud-labs.md)).
@@ -50,9 +50,9 @@ A small Go daemon, shipped as a Docker image (`networkninja/lab-agent`). Go give
 static binary that also drops straight into the Tier 2 sandbox image, and matches
 containerlab's own toolchain. The protocol is plain JSON over WS; its shape is defined
 once as a JSON Schema and the UI's TypeScript types are generated from it, so the two
-sides can't drift.
+sides can't drift. A Go test compares the agent's types with the same schema.
 
-Runs the way containerlab's own container image is run:
+From phase 3 it runs the way containerlab's own container image is run:
 
 ```
 docker run --rm -it --privileged --network host --pid host \
@@ -63,34 +63,48 @@ docker run --rm -it --privileged --network host --pid host \
 ```
 
 `--network host` lets it bind `127.0.0.1` on the host; the privileged flags and netns
-mount are only needed for phase 3 deploy/destroy (discovery and terminals need just the
-Docker socket). The image bundles the containerlab binary at a pinned version.
+mount are only needed for phase 3 deploy/destroy. Discovery and terminals need just the
+Docker socket and, for links, a read-only mount of the labs directory at the same path;
+phase 1 runs with every capability dropped. The containerlab binary joins the image in
+phase 3, at a pinned version.
 
-- **Discover:** `containerlab inspect --all --format json` for running labs and node
-  state; parse the lab's `topology.clab.yml` for links (inspect does not return links).
+- **Discover:** the labels containerlab puts on its containers (`containerlab`,
+  `clab-node-name`, `clab-node-kind`, `graph-*`) give labs, nodes and positions, and
+  Docker events tell when they change, so `containerlab inspect` is not needed. Links
+  are not in the labels: parse the file named by the `clab-topo-file` label. If the agent
+  cannot read it, the answer says so.
 - **Deploy / destroy (phase 3):** `containerlab deploy -t …` / `destroy` for a unit
   shipped from the site's lab bundle (`/api/units/[id]/lab`).
 - **Terminals:** one TTY exec per (lab, node) through the Docker Engine API (Go SDK
-  `ContainerExecCreate` with `Tty: true` + `ContainerExecAttach`; resize via
-  `ContainerExecResize`), no `docker` CLI or PTY library needed. Shell by image: FRR →
-  `vtysh` (decided; a bash toggle can come later), alpine → `sh`. PTYs stay alive while the UI is connected so switching
-  nodes is instant and keeps scrollback; a ring buffer replays recent output on reattach.
+  `github.com/moby/moby/client`, the successor of `github.com/docker/docker/client`:
+  `ExecCreate` with `TTY: true` + `ExecAttach`; resize via `ExecResize`), no `docker` CLI or
+  PTY library needed. Shell by image: FRR → `vtysh` (decided; a bash toggle can come
+  later), everything else → `sh`. A session outlives the connection: a ring buffer
+  (256 KiB) replays recent output on reattach, and a session nobody is attached to ends
+  after 10 minutes.
+- **Two tabs on one node** share its session: the tab attached longest types and sets the
+  size, the others watch until it leaves.
+- **Session cleanup:** closing the stream does not end an exec, and Docker has no API to
+  kill one. Each session's processes carry an environment marker with the agent's ID; the
+  agent kills them by that marker, and at startup removes those of agents that no longer
+  run. This needs `sh`, `tr`, `grep` and `cat` in the node.
 - **Exec (phase 3):** run one non-interactive command on a node and return stdout, the
   exact `provider.exec` the Tier 2 grader needs.
 
 Security (it can `docker exec`, which is effectively root):
 - Listen on `127.0.0.1` only.
-- Random token generated at start, printed in the URL it logs; every request needs it.
+- Random token generated at start, printed in the URL it logs. The page trades it for a
+  cookie, so it does not stay in the address bar; every request needs one of the two.
 - Check the `Origin` and `Host` headers (blocks DNS-rebinding from other sites).
 - Only nodes of containerlab-managed labs (`clab-` containers with clab labels) are reachable.
 
-### 2. Agent protocol (`packages/lab-protocol` or `web/src/lib/lab-protocol/`)
+### 2. Agent protocol (`lab-agent/protocol/`; the web app consumes it from phase 2)
 
 REST: `GET /labs`, `GET /labs/:lab` (nodes, kinds, images, state, links, positions),
 later `POST /labs` (deploy unit) and `DELETE /labs/:lab`.
 
 WebSocket: **one multiplexed connection** with channel ids (`term.open {lab,node}`,
-`term.data`, `term.resize`, `term.close`, `lab.state`). One connection, not one per
+`term.data`, `term.resize`, `term.close`, `term.status`, `term.closed`, `lab.state`). One connection, not one per
 node, because Tier 2 traffic passes through the control-plane proxy and one
 authenticated socket per session is simpler to authorize and meter.
 
@@ -130,7 +144,7 @@ Containerlab needs Linux. On macOS (the current dev machine) labs run inside a L
 (the SNMP labs were verified on an aarch64 Linux VM). The agent runs **where Docker and
 containerlab run**, i.e. inside that VM, with its port forwarded to the Mac. Shipping it
 as a container makes this the same one `docker run` line on both; the install docs only
-add the port-forward step for "macOS + VM".
+add the port-forward step for "macOS + VM" (Colima forwards the port by itself).
 
 ## Decisions (locked 2026-12-25)
 
