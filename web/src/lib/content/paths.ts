@@ -259,6 +259,19 @@ export function pathStats(p: LearningPath) {
   return { live, planned, labs, lessons, totalMinutes };
 }
 
+/**
+ * The label above a path's title. Built from which units are live rather than
+ * the manifest's hand-kept `status`, which outlived three finished paths. A
+ * finished path gets no suffix: "complete" would read as the learner's progress.
+ */
+export function pathLabel({
+  live,
+  planned,
+}: Pick<ReturnType<typeof pathStats>, "live" | "planned">): string {
+  if (planned === 0) return "Learning path";
+  return `Learning path · ${live > 0 ? "in progress" : "planned"}`;
+}
+
 /** Recursively list file paths under `dir`, relative to it (posix separators). */
 function walkFiles(dir: string, base = ""): string[] {
   let entries: fs.Dirent[];

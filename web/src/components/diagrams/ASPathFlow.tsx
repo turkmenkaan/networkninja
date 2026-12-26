@@ -193,7 +193,7 @@ function ChainMode({
             fontFamily="var(--font-mono)"
             fontSize={9.5}
             letterSpacing="0.12em"
-            fill="#5d6675"
+            fill="#7f8998"
           >
             AS_PATH AT EACH HOP (NEWEST ASN PREPENDED ON THE LEFT)
           </text>
@@ -207,7 +207,7 @@ function ChainMode({
                 fontFamily="var(--font-mono)"
                 fontSize={12}
               >
-                <tspan fill="#5d6675">{`at ${hops[i]}:  `}</tspan>
+                <tspan fill="#7f8998">{`at ${hops[i]}:  `}</tspan>
                 {path.map((asn, k) => (
                   <tspan key={k} fill={k === 0 ? "#4fe0c4" : "#9aa3af"}>
                     {(k > 0 ? " " : "") + asn}
@@ -259,7 +259,7 @@ function RejectMode({
         fontFamily="var(--font-mono)"
         fontSize={9.5}
         letterSpacing="0.14em"
-        fill="#5d6675"
+        fill="#7f8998"
       >
         AS_PATH ON THE ARRIVING ROUTE
       </text>

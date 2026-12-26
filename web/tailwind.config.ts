@@ -29,7 +29,7 @@ const config: Config = {
         paper: {
           DEFAULT: "#e8e6df", // primary text — warm off-white
           muted: "#9aa3af", // secondary
-          faint: "#5d6675", // tertiary / captions
+          faint: "#7f8998", // tertiary / captions; at least 4.5:1 on every ink surface
         },
         // Primary accent — katana steel (cool cyan-green)
         blade: {

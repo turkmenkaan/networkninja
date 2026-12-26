@@ -114,7 +114,7 @@ export function renderOgImage({
         </div>
 
         <div
-          style={{ display: "flex", color: "#5d6675", fontSize: 24, letterSpacing: "0.04em" }}
+          style={{ display: "flex", color: "#7f8998", fontSize: 24, letterSpacing: "0.04em" }}
         >
           networkninjas.app
         </div>

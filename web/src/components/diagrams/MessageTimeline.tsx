@@ -123,7 +123,7 @@ export function MessageTimeline({
           y1={44}
           x2={AXIS_X0}
           y2={BASE_Y}
-          stroke="#5d6675"
+          stroke="#7f8998"
           strokeWidth={1.5}
           strokeOpacity={0.5}
         />
@@ -134,7 +134,7 @@ export function MessageTimeline({
           fontFamily="var(--font-mono)"
           fontSize={9.5}
           letterSpacing="0.15em"
-          fill="#5d6675"
+          fill="#7f8998"
         >
           {axisLabel}
         </text>
@@ -143,12 +143,12 @@ export function MessageTimeline({
           y1={BASE_Y}
           x2={AXIS_X1}
           y2={BASE_Y}
-          stroke="#5d6675"
+          stroke="#7f8998"
           strokeWidth={1.5}
         />
         <path
           d={`M${AXIS_X1} ${BASE_Y - 6} L${AXIS_X1 + 12} ${BASE_Y} L${AXIS_X1} ${BASE_Y + 6} Z`}
-          fill="#5d6675"
+          fill="#7f8998"
         />
         <text
           x={AXIS_X1 - 12}
@@ -156,7 +156,7 @@ export function MessageTimeline({
           textAnchor="end"
           fontFamily="var(--font-mono)"
           fontSize={10}
-          fill="#5d6675"
+          fill="#7f8998"
         >
           {timeLabel}
         </text>
@@ -191,7 +191,7 @@ export function MessageTimeline({
                 y1={BASE_Y}
                 x2={band.x1 - 6}
                 y2={BASE_Y}
-                stroke="#5d6675"
+                stroke="#7f8998"
                 strokeWidth={2}
                 strokeDasharray="2 7"
                 strokeLinecap="round"
@@ -220,7 +220,7 @@ export function MessageTimeline({
             );
           }
           const labelColor = p.type === "flat" ? "#9aa3af" : color;
-          const subColor = p.type === "flat" ? "#5d6675" : "#9aa3af";
+          const subColor = p.type === "flat" ? "#7f8998" : "#9aa3af";
           return (
             <g key={i}>
               {shapes}

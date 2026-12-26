@@ -82,7 +82,7 @@ code[data-theme],
 :root {
   --shiki-foreground: #d7e2dd;
   --shiki-background: transparent;
-  --shiki-token-comment: #5d6675;
+  --shiki-token-comment: #7f8998;
   --shiki-token-keyword: #4fe0c4;
   --shiki-token-string: #e9b872;
   --shiki-token-function: #9ad6ff;

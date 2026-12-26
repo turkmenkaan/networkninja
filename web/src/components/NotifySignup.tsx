@@ -114,13 +114,13 @@ export function NotifySignup({
           placeholder="you@example.com"
           aria-invalid={invalid}
           aria-describedby="notify-status"
-          className="min-w-0 flex-1 rounded-xl border border-ink-line bg-ink-inset px-4 py-3 font-mono text-sm text-paper placeholder:text-paper-faint focus:border-blade/60 focus:outline-none"
+          className="min-w-0 flex-1 rounded-xl border border-ink-line bg-ink-inset px-4 py-3 font-mono text-sm text-paper placeholder:text-paper-muted focus:border-blade/60 focus:outline-none"
         />
         <button
           type="submit"
           disabled={status === "submitting"}
           aria-busy={status === "submitting"}
-          className="group inline-flex items-center justify-center gap-2 rounded-xl border border-blade/40 bg-blade/15 px-5 py-3 font-medium text-blade transition-all hover:border-blade/70 hover:bg-blade/20 disabled:cursor-not-allowed disabled:opacity-60"
+          className="group inline-flex items-center justify-center gap-2 rounded-xl bg-blade px-5 py-3 font-semibold text-ink transition-colors hover:bg-[#7debd5] disabled:cursor-not-allowed disabled:opacity-60"
         >
           {status === "submitting" ? "Sending…" : "Notify me"}
           <ArrowIcon className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
@@ -129,7 +129,7 @@ export function NotifySignup({
       <p
         id="notify-status"
         aria-live="polite"
-        className={`mt-2 min-h-[1.25rem] text-xs ${invalid ? "text-sakura" : "text-paper-faint"}`}
+        className={`mt-2 min-h-[1.25rem] text-xs ${invalid ? "text-sakura" : "text-paper-muted"}`}
       >
         {message || "No spam. Just new lessons and labs."}
       </p>

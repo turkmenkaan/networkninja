@@ -62,7 +62,7 @@ const ACCENT: Record<BlockAccent, string> = {
 };
 const BLADE = ACCENT.blade;
 const MUTED = ACCENT.muted;
-const FAINT = "#5d6675";
+const FAINT = "#7f8998";
 const PAPER = "#e6e9ee";
 const PANEL = "#11161d";
 

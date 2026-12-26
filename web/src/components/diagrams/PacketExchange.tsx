@@ -60,7 +60,7 @@ const ACCENT: Record<MessageAccent, string> = {
   sakura: "#ff7a8a",
   muted: "#9aa3af",
 };
-const LINE = "#5d6675";
+const LINE = "#7f8998";
 
 const W = 720;
 const PAD_X = 96;

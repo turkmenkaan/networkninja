@@ -1,6 +1,13 @@
 import Link from "next/link";
 import { Logo } from "./Logo";
+import { MobileNav } from "./MobileNav";
 import { AuthButton } from "./auth/AuthButton";
+
+const MOBILE_LINKS = [
+  { href: "/paths", label: "Paths" },
+  { href: "/field-notes", label: "Field Notes" },
+  { href: "/paths/bgp-fundamentals", label: "Start training" },
+];
 
 export function SiteHeader() {
   return (
@@ -37,6 +44,7 @@ export function SiteHeader() {
           </Link>
           <span className="ml-1 hidden h-5 w-px bg-ink-line sm:block" aria-hidden />
           <AuthButton />
+          <MobileNav links={MOBILE_LINKS} />
         </nav>
       </div>
     </header>

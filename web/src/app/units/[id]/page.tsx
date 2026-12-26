@@ -54,6 +54,14 @@ export function generateMetadata({
   };
 }
 
+/**
+ * Unit files open with their title as `# …` so they read well on their own. The
+ * page header already shows the title, so drop that line here.
+ */
+function withoutLeadingTitle(source: string): string {
+  return source.replace(/^\s*# .+\r?\n/, "");
+}
+
 export default function UnitPage({ params }: { params: { id: string } }) {
   const unit = loadUnit(params.id);
   if (!unit) notFound();
@@ -208,7 +216,7 @@ export default function UnitPage({ params }: { params: { id: string } }) {
 
           {/* rendered content */}
           <div className="prose prose-invert mt-8 max-w-none">
-            <Mdx source={unit.contentSource} />
+            <Mdx source={withoutLeadingTitle(unit.contentSource)} />
           </div>
 
           {/* lab extras: objectives + solution */}
@@ -370,7 +378,7 @@ function NavCard({
   const isNext = dir === "next";
   if (!unit) {
     return (
-      <div className="rounded-xl border border-dashed border-ink-line/60 px-4 py-3.5 opacity-50">
+      <div className="rounded-xl border border-dashed border-ink-line/60 px-4 py-3.5">
         <span className="font-mono text-[0.68rem] uppercase tracking-[0.14em] text-paper-faint">
           {isNext ? "end of path" : "start of path"}
         </span>

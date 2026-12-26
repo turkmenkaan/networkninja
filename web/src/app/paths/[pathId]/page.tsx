@@ -6,6 +6,7 @@ import {
   loadPath,
   flattenPath,
   pathStats,
+  pathLabel,
 } from "@/lib/content/paths";
 import { isLive } from "@/lib/content/types";
 import type { PathModule, PathUnitRef } from "@/lib/content/types";
@@ -190,7 +191,7 @@ export default function PathPage({ params }: { params: { pathId: string } }) {
       <header className="grid gap-8 lg:grid-cols-[1fr_22rem] lg:items-start">
         <div className="animate-fade-up">
           <span className="font-mono text-xs uppercase tracking-[0.18em] text-blade-dim">
-            Learning path · {path.status}
+            {pathLabel(stats)}
           </span>
           <h1 className="mt-3 font-display text-4xl font-extrabold tracking-tight text-paper sm:text-5xl">
             {path.title}
@@ -267,7 +268,7 @@ function UnitRow({ unit }: { unit: PathUnitRef }) {
   if (!live) {
     // Locked / coming-soon treatment.
     return (
-      <li className="flex items-center gap-4 rounded-xl border border-dashed border-ink-line/80 bg-ink-raised/30 px-4 py-3.5 opacity-80">
+      <li className="flex items-center gap-4 rounded-xl border border-dashed border-ink-line/80 bg-ink-raised/30 px-4 py-3.5">
         <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-ink-line bg-ink-inset text-ember">
           <LockGlyph />
         </span>
