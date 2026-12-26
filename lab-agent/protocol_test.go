@@ -29,21 +29,26 @@ type schema struct {
 
 // goTypes pairs every object in the schema with its Go struct.
 var goTypes = map[string]reflect.Type{
-	"TermOpen":     reflect.TypeFor[termOpen](),
-	"TermInput":    reflect.TypeFor[termInput](),
-	"TermResize":   reflect.TypeFor[termResize](),
-	"TermTakeover": reflect.TypeFor[termTakeover](),
-	"TermClose":    reflect.TypeFor[termClose](),
-	"TermStatus":   reflect.TypeFor[termStatus](),
-	"TermOutput":   reflect.TypeFor[termOutput](),
-	"TermClosed":   reflect.TypeFor[termClosed](),
-	"LabState":     reflect.TypeFor[labState](),
-	"LabList":      reflect.TypeFor[labList](),
-	"Lab":          reflect.TypeFor[lab](),
-	"Node":         reflect.TypeFor[node](),
-	"Position":     reflect.TypeFor[position](),
-	"Link":         reflect.TypeFor[link](),
-	"Endpoint":     reflect.TypeFor[endpoint](),
+	"TermOpen":      reflect.TypeFor[termOpen](),
+	"TermInput":     reflect.TypeFor[termInput](),
+	"TermResize":    reflect.TypeFor[termResize](),
+	"TermTakeover":  reflect.TypeFor[termTakeover](),
+	"TermClose":     reflect.TypeFor[termClose](),
+	"TermStatus":    reflect.TypeFor[termStatus](),
+	"TermOutput":    reflect.TypeFor[termOutput](),
+	"TermClosed":    reflect.TypeFor[termClosed](),
+	"LabState":      reflect.TypeFor[labState](),
+	"LabOperation":  reflect.TypeFor[labOperation](),
+	"DeployRequest": reflect.TypeFor[deployRequest](),
+	"Unit":          reflect.TypeFor[unit](),
+	"ExecRequest":   reflect.TypeFor[execRequest](),
+	"ExecResult":    reflect.TypeFor[execResult](),
+	"LabList":       reflect.TypeFor[labList](),
+	"Lab":           reflect.TypeFor[lab](),
+	"Node":          reflect.TypeFor[node](),
+	"Position":      reflect.TypeFor[position](),
+	"Link":          reflect.TypeFor[link](),
+	"Endpoint":      reflect.TypeFor[endpoint](),
 }
 
 func loadSchema(t *testing.T) map[string]schema {
@@ -158,6 +163,14 @@ func TestSchemaValues(t *testing.T) {
 	if got := defs["CloseReason"].Enum; !slices.Equal(got, reasons) {
 		t.Errorf("CloseReason = %v, Go has %v", got, reasons)
 	}
+	actions := []string{string(actionDeploy), string(actionDestroy)}
+	if got := defs["LabAction"].Enum; !slices.Equal(got, actions) {
+		t.Errorf("LabAction = %v, Go has %v", got, actions)
+	}
+	progress := []string{string(operationRunning), string(operationSucceeded), string(operationFailed)}
+	if got := defs["OperationState"].Enum; !slices.Equal(got, progress) {
+		t.Errorf("OperationState = %v, Go has %v", got, progress)
+	}
 	states := []string{
 		string(container.StateCreated), string(container.StateRunning), string(container.StatePaused),
 		string(container.StateRestarting), string(container.StateRemoving), string(container.StateExited),
@@ -177,10 +190,11 @@ func TestSchemaValues(t *testing.T) {
 	}
 	// The constructors in Go set the type strings the schema names.
 	for name, msg := range map[string]any{
-		"TermStatus": newTermStatus(1, true, size{1, 1}),
-		"TermOutput": newTermOutput(1, nil, false),
-		"TermClosed": newTermClosed(1, ending{}),
-		"LabState":   newLabState(nil),
+		"TermStatus":   newTermStatus(1, true, size{1, 1}),
+		"TermOutput":   newTermOutput(1, nil, false),
+		"TermClosed":   newTermClosed(1, ending{}),
+		"LabState":     newLabState(nil),
+		"LabOperation": newLabOperation("", actionDeploy),
 	} {
 		if got := reflect.ValueOf(msg).FieldByName("Type").String(); got != defs[name].Properties["type"].Const {
 			t.Errorf("%s has type %q", name, got)

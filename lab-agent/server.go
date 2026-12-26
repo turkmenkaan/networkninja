@@ -45,12 +45,17 @@ type server struct {
 	ui       fs.FS    // the built page
 	ctx      context.Context
 
-	labsMu sync.Mutex
-	labs   []lab
-	conns  map[*conn]bool
+	runner     *labRunner
+	background sync.WaitGroup // operations
+
+	labsMu     sync.Mutex
+	labs       []lab
+	conns      map[*conn]bool
+	operations map[string]labOperation // the latest of each lab
+	operating  bool
 }
 
-func newServer(ctx context.Context, b backend, timeout time.Duration, port string) *server {
+func newServer(ctx context.Context, b backend, runner *labRunner, timeout time.Duration, port string) *server {
 	ui, err := fs.Sub(staticFiles, "static/ui")
 	if err != nil {
 		panic(err) // the path is a constant
@@ -58,6 +63,7 @@ func newServer(ctx context.Context, b backend, timeout time.Duration, port strin
 	return &server{
 		ui:      ui,
 		backend: b, sessions: newSessions(b, timeout), ctx: ctx, conns: map[*conn]bool{},
+		runner: runner, operations: map[string]labOperation{},
 		token: randomHex(32), cookie: randomHex(32),
 		// Browsers do not separate cookies by port, so the name has to.
 		name:  "lab_agent_" + port,
@@ -83,6 +89,11 @@ func (s *server) handler() http.Handler {
 	mux.Handle("GET /assets/", http.FileServerFS(s.ui))
 	mux.HandleFunc("GET /labs", s.getLabs)
 	mux.HandleFunc("GET /labs/{lab}", s.getLab)
+	mux.HandleFunc("GET /units/{unit}", s.getUnit)
+	mux.HandleFunc("POST /labs", s.deployLab)
+	mux.HandleFunc("DELETE /labs/{lab}", s.destroyLab)
+	mux.HandleFunc("GET /labs/{lab}/tasks", s.getTasks)
+	mux.HandleFunc("POST /labs/{lab}/nodes/{node}/exec", s.execOnNode)
 	mux.HandleFunc("GET /ws", s.serveSocket)
 	return s.guard(mux)
 }
@@ -109,17 +120,20 @@ func (s *server) guard(next http.Handler) http.Handler {
 			return
 		}
 		// Browsers leave Origin out of plain GETs but always send it on
-		// WebSocket handshakes, so there its absence is a refusal too.
+		// WebSocket handshakes and on requests that change something, so
+		// there its absence is a refusal too.
 		origin := r.Header.Get("Origin")
-		if (origin != "" || r.URL.Path == "/ws") && origin != "http://"+r.Host {
+		if (origin != "" || r.URL.Path == "/ws" || r.Method != http.MethodGet) && origin != "http://"+r.Host {
 			refuse(w, r, http.StatusForbidden, "origin not allowed")
 			return
 		}
 		// Trade the token in the printed URL for a cookie, and get it out of
 		// the address bar.
 		if r.URL.Path == "/" && same(r.URL.Query().Get("token"), s.token) {
+			// Lax lets a link on the website open the console. Everything
+			// but such a plain GET also needs the right Origin, see above.
 			http.SetCookie(w, &http.Cookie{
-				Name: s.name, Value: s.cookie, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode,
+				Name: s.name, Value: s.cookie, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode,
 			})
 			http.Redirect(w, r, "/", http.StatusSeeOther)
 			return
@@ -213,6 +227,9 @@ func (s *server) refreshLabs(joining *conn) error {
 	if joining != nil {
 		s.conns[joining] = true
 		joining.send(newLabState(labs))
+		for _, op := range s.operations {
+			joining.send(op)
+		}
 	}
 	return nil
 }

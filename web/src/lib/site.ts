@@ -21,3 +21,10 @@ export const SITE_NAME = "NetworkNinjas";
  * site-name system reads.
  */
 export const SITE_ALTERNATE_NAMES = ["Network Ninjas"];
+
+/**
+ * Whether lab pages link to the Lab Console on the learner's machine. Off until
+ * the image networkninja/lab-agent is published: before that, the command those
+ * pages show cannot work. Set NEXT_PUBLIC_LAB_CONSOLE=1 to turn it on.
+ */
+export const LAB_CONSOLE_ENABLED = process.env.NEXT_PUBLIC_LAB_CONSOLE === "1";

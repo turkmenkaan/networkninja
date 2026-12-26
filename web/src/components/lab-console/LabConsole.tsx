@@ -1,14 +1,18 @@
 "use client";
 
 /**
- * The Lab Console: a running lab's topology, and a terminal for every node the
- * learner clicks. It only talks the agent protocol, so the same component
+ * The Lab Console: a running lab's topology, a terminal for every node the
+ * learner clicks, and the lab's objectives. It starts and stops labs too, always
+ * on a click: a link to it only chooses the lab. It only talks the agent protocol, so the same component
  * works against the local agent and, later, a hosted one.
  */
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import type { Lab } from "../../../../lab-agent/protocol/protocol";
+import type { Lab, Unit } from "../../../../lab-agent/protocol/protocol";
+import type { Objective } from "../../lib/content/types";
 import { Logo } from "../Logo";
 import { LabConnection, type Phase } from "./connection";
+import { OperationNotice, StartLab, StopButton } from "./LabLifecycle";
+import { ObjectivesPanel } from "./ObjectivesPanel";
 import { TerminalPane } from "./TerminalPane";
 import { TopologyCanvas } from "./TopologyCanvas";
 
@@ -36,7 +40,8 @@ function load(): Saved {
   return { lab: null, tabs: {} };
 }
 
-export function LabConsole({ agentUrl }: { agentUrl: string }) {
+/** `unit`: the lab to show first, running or not. */
+export function LabConsole({ agentUrl, unit }: { agentUrl: string; unit?: string }) {
   const [connection, setConnection] = useState<LabConnection | null>(null);
   useEffect(() => {
     const c = new LabConnection(agentUrl);
@@ -46,14 +51,14 @@ export function LabConsole({ agentUrl }: { agentUrl: string }) {
   }, [agentUrl]);
   return (
     <div className="flex h-dvh flex-col bg-ink font-sans text-paper">
-      {connection ? <Console connection={connection} /> : null}
+      {connection ? <Console connection={connection} unit={unit} /> : null}
     </div>
   );
 }
 
-function Console({ connection }: { connection: LabConnection }) {
-  const { phase, labs } = useSyncExternalStore(connection.subscribe, connection.getState, connection.getState);
-  const [saved, setSaved] = useState(load);
+function Console({ connection, unit: requested }: { connection: LabConnection; unit?: string }) {
+  const { phase, labs, operations } = useSyncExternalStore(connection.subscribe, connection.getState, connection.getState);
+  const [saved, setSaved] = useState(() => (requested ? { ...load(), lab: requested } : load()));
   useEffect(() => {
     try {
       sessionStorage.setItem(STORAGE_KEY, JSON.stringify(saved));
@@ -62,16 +67,30 @@ function Console({ connection }: { connection: LabConnection }) {
     }
   }, [saved]);
 
-  // Labs that are gone but have tabs stay listed, so their output stays too.
+  // Labs that are gone stay listed while they are shown or have tabs, so that
+  // they can be started again and their output stays.
   const names = [
     ...new Set([
       ...(labs ?? []).map((l) => l.name),
       ...Object.keys(saved.tabs).filter((name) => labs && saved.tabs[name].open.length > 0),
+      ...(saved.lab ? [saved.lab] : []),
     ]),
   ];
-  const current = saved.lab && names.includes(saved.lab) ? saved.lab : names[0] ?? null;
+  const current = saved.lab ?? names[0] ?? null;
   const lab = labs?.find((l) => l.name === current);
   const tabs = (current && saved.tabs[current]) || NO_TABS;
+  const operation = current ? operations[current] : undefined;
+  const operating = Object.values(operations).some((o) => o.state === "running");
+
+  // Keep showing the lab that was chosen by default, also once it stops.
+  useEffect(() => {
+    if (current) setSaved((s) => (s.lab ? s : { ...s, lab: current }));
+  }, [current]);
+
+  const unit = useFromAgent<Unit>(current && phase === "open" ? connection.unit : null, current, !!lab);
+  const tasks = useFromAgent<Objective[]>(lab && phase === "open" ? connection.objectives : null, current, !!lab);
+  const [showPanel, setShowPanel] = useState(() => matchMedia("(min-width: 768px)").matches);
+  const objectives = tasks.value?.length ? tasks.value : null;
 
   function setTabs(change: (tabs: Tabs) => Tabs) {
     if (!current) return;
@@ -107,16 +126,41 @@ function Console({ connection }: { connection: LabConnection }) {
         ) : (
           <h1 className="min-w-0 truncate text-sm text-paper-muted">{current}</h1>
         )}
+        {current && lab ? (
+          <div className="ml-auto flex flex-wrap items-center gap-2">
+            {tasks.error ? (
+              <span role="alert" className="text-sm text-ember">Objectives are not shown: {tasks.error}</span>
+            ) : null}
+            {objectives ? (
+              <button
+                type="button"
+                aria-expanded={showPanel}
+                onClick={() => setShowPanel((shown) => !shown)}
+                className="rounded-lg border border-ink-line px-3 py-1.5 text-sm hover:border-blade-dim hover:bg-ink-glow aria-expanded:bg-ink-glow"
+              >
+                Objectives
+              </button>
+            ) : null}
+            {unit.value && !unit.value.deployError ? (
+              <StopButton key={current} connection={connection} lab={current} disabled={operating || phase !== "open"} />
+            ) : null}
+          </div>
+        ) : null}
       </header>
       <ConnectionNotice phase={phase} />
+      {lab ? <OperationNotice key={`${current} operation`} connection={connection} operation={operation} /> : null}
       {labs === null ? (
         <Message title={phase === "connecting" ? "Connecting to the lab agent" : "Waiting for the lab agent"} />
       ) : current === null ? (
         <Message title="No labs are running">
-          <p>Deploy one from its directory and it appears here by itself:</p>
+          <p>
+            Choose “Open in Lab Console” on a lab&apos;s page, or deploy one from its directory and it appears here by
+            itself:
+          </p>
           <pre className="mt-3 px-4">sudo containerlab deploy -t topology.clab.yml</pre>
         </Message>
       ) : (
+        <div className="relative flex min-h-0 flex-1">
         <Split
           top={
             lab ? (
@@ -125,9 +169,14 @@ function Console({ connection }: { connection: LabConnection }) {
                 {lab.linksError ? <LinksNotice lab={lab} /> : null}
               </>
             ) : (
-              <Message title={`${current} is not running`}>
-                <p>Its terminals keep their last output until you close them.</p>
-              </Message>
+              <StartLab
+                key={current}
+                connection={connection}
+                lab={current}
+                unit={unit.value}
+                operation={operation}
+                hasTabs={tabs.open.length > 0}
+              />
             )
           }
           bottom={
@@ -146,7 +195,7 @@ function Console({ connection }: { connection: LabConnection }) {
                 </ul>
               ) : null}
               <div className="relative min-h-0 flex-1">
-                {tabs.open.length === 0 ? (
+                {tabs.open.length === 0 && lab ? (
                   <Message title="Click a node to open its terminal">
                     <p>Routers open in vtysh, other nodes in a shell.</p>
                   </Message>
@@ -167,9 +216,51 @@ function Console({ connection }: { connection: LabConnection }) {
             </section>
           }
         />
+        {objectives && current ? (
+          <aside
+            aria-label="Objectives"
+            className={`absolute inset-0 z-10 border-l border-ink-line bg-ink-raised md:static md:w-80 md:shrink-0 xl:w-96 ${
+              showPanel ? "" : "hidden"
+            }`}
+          >
+            <ObjectivesPanel
+              key={current}
+              connection={connection}
+              lab={current}
+              objectives={objectives}
+              page={unit.value?.page}
+              disabled={
+                phase !== "open"
+                  ? "The lab agent is not connected."
+                  : operation?.state === "running"
+                    ? "Checks are available once the lab is ready."
+                    : undefined
+              }
+            />
+          </aside>
+        ) : null}
+        </div>
       )}
     </>
   );
+}
+
+/**
+ * Asks the agent about a lab, again whenever the lab starts or stops. Keeps the
+ * last answer for the same lab while the agent is away (`ask` is null).
+ */
+function useFromAgent<T>(ask: ((lab: string) => Promise<T>) | null, lab: string | null, running: boolean) {
+  const [answer, setAnswer] = useState<{ lab: string; value: T | null; error?: string } | null>(null);
+  useEffect(() => {
+    if (!ask || !lab) return;
+    let stale = false;
+    ask(lab).then(
+      (value) => stale || setAnswer({ lab, value }),
+      (e: Error) => stale || setAnswer({ lab, value: null, error: e.message }),
+    );
+    return () => void (stale = true);
+  }, [ask, lab, running]);
+  return answer?.lab === lab && answer ? answer : { value: null, error: undefined };
 }
 
 function isRunning(labs: Lab[], lab: string, node: string): boolean {
@@ -260,7 +351,7 @@ function Split({ top, bottom }: { top: React.ReactNode; bottom: React.ReactNode 
   }
 
   return (
-    <div ref={frame} className="flex min-h-0 flex-1 flex-col">
+    <div ref={frame} className="flex min-w-0 flex-1 flex-col">
       <section aria-label="Topology" className="relative shrink-0" style={{ height: `${share}%` }}>
         {top}
       </section>

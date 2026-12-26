@@ -66,6 +66,10 @@ func (f *fakeBackend) Open(context.Context, nodeContainer, size) (terminal, erro
 	return t, nil
 }
 
+func (f *fakeBackend) Exec(_ context.Context, c nodeContainer, command string) (execResult, error) {
+	return execResult{ExitCode: 4, Stdout: c.ID + " " + command, Stderr: "err"}, nil
+}
+
 func (f *fakeBackend) set(nodes ...nodeContainer) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -97,7 +101,7 @@ func start(t *testing.T, timeout time.Duration) *fixture {
 	b := &fakeBackend{}
 	b.set(fakeNode("1", "demo", "r1", "running"), fakeNode("2", "demo", "r2", "running"), fakeNode("3", "demo", "off", "exited"))
 	ctx, cancel := context.WithCancel(context.Background())
-	s := newServer(ctx, b, timeout, "0")
+	s := newServer(ctx, b, &labRunner{unavailable: "not in this test"}, timeout, "0")
 	s.ui = fstest.MapFS{"index.html": {Data: []byte("page")}, "assets/app.js": {Data: []byte("script")}}
 	srv := httptest.NewUnstartedServer(s.handler())
 	s.hosts = []string{srv.Listener.Addr().String()}
@@ -126,6 +130,10 @@ type anyMessage struct {
 	Reason   closeReason
 	ExitCode *int
 	Labs     []lab
+	Lab      string
+	Action   labAction
+	State    operationState
+	Output   string
 }
 
 func (f *fixture) tab(t *testing.T) *tab {

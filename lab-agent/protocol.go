@@ -91,7 +91,54 @@ type labState struct {
 	Labs []lab  `json:"labs"`
 }
 
+type labAction string
+
+const (
+	actionDeploy  labAction = "deploy"
+	actionDestroy labAction = "destroy"
+)
+
+type operationState string
+
+const (
+	operationRunning   operationState = "running"
+	operationSucceeded operationState = "succeeded"
+	operationFailed    operationState = "failed"
+)
+
+type labOperation struct {
+	Type   string         `json:"type"`
+	Lab    string         `json:"lab"`
+	Action labAction      `json:"action"`
+	State  operationState `json:"state"`
+	Output string         `json:"output"`
+}
+
+// REST requests.
+
+type deployRequest struct {
+	Unit  string `json:"unit"`
+	Fresh bool   `json:"fresh"`
+}
+
+type execRequest struct {
+	Command string `json:"command"`
+}
+
 // REST answers.
+
+type unit struct {
+	ID          string `json:"id"`
+	Page        string `json:"page"`
+	Saved       bool   `json:"saved"`
+	DeployError string `json:"deployError,omitempty"`
+}
+
+type execResult struct {
+	ExitCode int    `json:"exitCode"`
+	Stdout   string `json:"stdout"`
+	Stderr   string `json:"stderr"`
+}
 
 type labList struct {
 	Labs []lab `json:"labs"`
@@ -200,4 +247,8 @@ func newTermClosed(channel int, e ending) termClosed {
 
 func newLabState(labs []lab) labState {
 	return labState{Type: "lab.state", Labs: labs}
+}
+
+func newLabOperation(lab string, action labAction) labOperation {
+	return labOperation{Type: "lab.operation", Lab: lab, Action: action, State: operationRunning}
 }

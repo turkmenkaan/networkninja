@@ -21,7 +21,8 @@ class FakeSocket {
   }
 }
 
-function setup(status = 0) {
+function setup(status = 0, answer = () => new Response("")) {
+  const requests: [string, RequestInit?][] = [];
   const sockets: FakeSocket[] = [];
   const env = {
     socket: () => {
@@ -30,6 +31,10 @@ function setup(status = 0) {
     },
     probe: async () => status,
     delay: [1],
+    fetch: async (url: string, init?: RequestInit) => {
+      requests.push([url, init]);
+      return answer();
+    },
   };
   const connection = new LabConnection("http://agent", env);
   connection.start();
@@ -40,7 +45,7 @@ function setup(status = 0) {
     onData: (d, replay) => seen.push(`${replay ? "replay" : "data"} ${new TextDecoder().decode(d)}`),
     onClosed: (why) => seen.push(`closed ${why.reason}`),
   });
-  return { connection, sockets, terminal, seen };
+  return { connection, sockets, terminal, seen, requests };
 }
 
 const labs: AgentMessage = { type: "lab.state", labs: [] };
@@ -125,4 +130,37 @@ test("closing detaches, and late messages are ignored", () => {
   ws.receive({ type: "term.data", channel: 1, data: "eA==", replay: false });
   assert.deepEqual(seen, []);
   connection.stop();
+});
+
+test("operations replace each other and are forgotten with the agent", async () => {
+  const { sockets, connection } = setup();
+  const op = (state: "running" | "failed"): AgentMessage => ({ type: "lab.operation", lab: "a", action: "deploy", state, output: "" });
+  sockets[0].receive(labs);
+  sockets[0].receive(op("running"));
+  sockets[0].receive(op("failed"));
+  sockets[0].receive(labs);
+  assert.equal(connection.getState().operations.a.state, "failed");
+  sockets[0].close();
+  await sleep(20);
+  sockets[1].receive(labs); // a restarted agent knows of none
+  assert.deepEqual(connection.getState().operations, {});
+  connection.stop();
+});
+
+test("requests", async () => {
+  const ok = setup(0, () => new Response('{"exitCode":0,"stdout":"x","stderr":""}'));
+  assert.equal((await ok.connection.exec("a b", "r1", "ls")).stdout, "x");
+  assert.deepEqual(ok.requests, [["http://agent/labs/a%20b/nodes/r1/exec", { method: "POST", body: '{"command":"ls"}' }]]);
+  ok.connection.stop();
+  const accepted = setup(0, () => new Response(null, { status: 202 }));
+  assert.equal(await accepted.connection.destroy("a"), undefined);
+  accepted.connection.stop();
+  const refused = setup(0, () => new Response("a is already running\n", { status: 409 }));
+  await assert.rejects(refused.connection.deploy({ unit: "a", fresh: false }), { message: "a is already running" });
+  refused.connection.stop();
+  const gone = setup(0, () => {
+    throw new TypeError("network");
+  });
+  await assert.rejects(gone.connection.unit("a"), /does not answer/);
+  gone.connection.stop();
 });

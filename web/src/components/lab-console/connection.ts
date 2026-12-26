@@ -6,9 +6,15 @@
 import type {
   AgentMessage,
   ClientMessage,
+  DeployRequest,
+  ExecResult,
   Lab,
+  LabOperation,
   TermClosed,
+  Unit,
 } from "../../../../lab-agent/protocol/protocol";
+
+import type { Objective } from "../../lib/content/types";
 
 export interface Size {
   cols: number;
@@ -26,6 +32,8 @@ export interface ConnectionState {
   phase: Phase;
   /** null until the agent has sent the first list. */
   labs: Lab[] | null;
+  /** The latest start or stop of each lab. */
+  operations: Record<string, LabOperation>;
 }
 
 export interface TerminalHandler {
@@ -45,10 +53,11 @@ const defaults = {
   /** HTTP status of a plain request, or 0 if the agent does not answer. */
   probe: (url: string): Promise<number> => fetch(url).then((r) => r.status, () => 0),
   delay: RETRY_MS,
+  fetch: (url: string, init?: RequestInit): Promise<Response> => fetch(url, init),
 };
 
 export class LabConnection {
-  private state: ConnectionState = { phase: "connecting", labs: null };
+  private state: ConnectionState = { phase: "connecting", labs: null, operations: {} };
   private listeners = new Set<() => void>();
   private terminals = new Set<TerminalChannel>();
   private ws: WebSocket | null = null;
@@ -89,6 +98,35 @@ export class LabConnection {
     this.terminals.add(terminal);
     this.attach(terminal);
     return terminal;
+  }
+
+  /** What the agent knows about a lab unit of the website. */
+  unit = (id: string) => this.request<Unit>("GET", `/units/${encodeURIComponent(id)}`);
+
+  /** Resolves once the agent has begun. The operation in the state says the rest. */
+  deploy = (request: DeployRequest) => this.request<void>("POST", "/labs", request);
+  destroy = (lab: string) => this.request<void>("DELETE", `/labs/${encodeURIComponent(lab)}`);
+
+  /** The lab's objectives; empty if it has none. */
+  objectives = async (lab: string) =>
+    (await this.request<{ objectives: Objective[] }>("GET", `/labs/${encodeURIComponent(lab)}/tasks`)).objectives;
+
+  exec = (lab: string, node: string, command: string) =>
+    this.request<ExecResult>("POST", `/labs/${encodeURIComponent(lab)}/nodes/${encodeURIComponent(node)}/exec`, {
+      command,
+    });
+
+  /** Rejects with a message for people. */
+  private async request<T>(method: string, path: string, body?: unknown): Promise<T> {
+    let response: Response;
+    try {
+      response = await this.env.fetch(this.agentUrl + path, { method, body: body === undefined ? undefined : JSON.stringify(body) });
+    } catch {
+      throw new Error("The lab agent does not answer.");
+    }
+    const text = await response.text();
+    if (!response.ok) throw new Error(text.trim() || `The lab agent answered ${response.status}.`);
+    return (text ? JSON.parse(text) : undefined) as T;
   }
 
   /** @internal */
@@ -143,8 +181,13 @@ export class LabConnection {
       // The first message on every connection.
       const reconnected = this.state.phase !== "open";
       this.failures = 0;
-      this.set({ phase: "open", labs: message.labs });
+      // The agent repeats the operations it knows after this message.
+      this.set({ phase: "open", labs: message.labs, ...(reconnected ? { operations: {} } : {}) });
       if (reconnected) for (const terminal of this.terminals) if (!terminal.ended) this.attach(terminal);
+      return;
+    }
+    if (message.type === "lab.operation") {
+      this.set({ operations: { ...this.state.operations, [message.lab]: message } });
       return;
     }
     // A channel this client has closed may still have messages on the way.

@@ -8,7 +8,8 @@
 /**
  * Everything the lab agent and the Lab Console exchange. Every WebSocket frame is one JSON text message.
  */
-export type LabProtocol = ClientMessage | AgentMessage | LabList | Lab;
+export type LabProtocol =
+  ClientMessage | AgentMessage | LabList | Lab | DeployRequest | Unit | ExecRequest | ExecResult;
 /**
  * Sent by the UI.
  */
@@ -24,7 +25,7 @@ export type Dimension = number;
 /**
  * Sent by the agent.
  */
-export type AgentMessage = TermStatus | TermOutput | TermClosed | LabState;
+export type AgentMessage = TermStatus | TermOutput | TermClosed | LabState | LabOperation;
 /**
  * exited: the shell ended. node-stopped: the container stopped or was removed. refused: no running containerlab node has that name. error: Docker failed.
  */
@@ -33,6 +34,8 @@ export type CloseReason = "exited" | "node-stopped" | "refused" | "error";
  * Docker's container state.
  */
 export type NodeState = "created" | "running" | "paused" | "restarting" | "removing" | "exited" | "dead";
+export type LabAction = "deploy" | "destroy";
+export type OperationState = "running" | "succeeded" | "failed";
 
 /**
  * Attach a channel to the node's terminal session, starting the session if there is none. The agent answers with term.status and then the replay, or with term.closed.
@@ -121,7 +124,7 @@ export interface TermClosed {
   message: string;
 }
 /**
- * All labs. Sent on connect and after every change.
+ * All labs. The first message on every connection, and sent after every change.
  */
 export interface LabState {
   type: "lab.state";
@@ -175,8 +178,66 @@ export interface Endpoint {
   interface: string;
 }
 /**
+ * Progress of starting or stopping a lab. Sent whenever it changes, and on connect for the latest operation of each lab. Replaces the previous one of the same lab.
+ */
+export interface LabOperation {
+  type: "lab.operation";
+  lab: string;
+  action: LabAction;
+  state: OperationState;
+  /**
+   * What containerlab printed, or the end of it. For people.
+   */
+  output: string;
+}
+/**
  * Answer to GET /labs.
  */
 export interface LabList {
   labs: Lab[];
+}
+/**
+ * Body of POST /labs. The answer is 202 without a body; lab.operation reports the rest. DELETE /labs/{lab} works the same way.
+ */
+export interface DeployRequest {
+  /**
+   * ID of a lab unit on the website, which is also the lab's name.
+   */
+  unit: string;
+  /**
+   * Move the unit's files on this machine aside and download them again.
+   */
+  fresh: boolean;
+}
+/**
+ * Answer to GET /units/{unit}. The agent does not ask the website whether the unit exists.
+ */
+export interface Unit {
+  id: string;
+  /**
+   * URL of the unit on the website.
+   */
+  page: string;
+  /**
+   * The unit's files are on this machine, perhaps with the learner's changes.
+   */
+  saved: boolean;
+  /**
+   * Why this agent cannot start or stop labs.
+   */
+  deployError?: string;
+}
+/**
+ * Body of POST /labs/{lab}/nodes/{node}/exec: one non-interactive shell command.
+ */
+export interface ExecRequest {
+  command: string;
+}
+/**
+ * Answer to POST /labs/{lab}/nodes/{node}/exec.
+ */
+export interface ExecResult {
+  exitCode: number;
+  stdout: string;
+  stderr: string;
 }

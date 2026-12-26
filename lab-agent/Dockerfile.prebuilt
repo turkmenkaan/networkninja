@@ -1,5 +1,5 @@
 # Packages lab-agent/dist/lab-agent, a Linux binary cross-compiled on the host.
 # Run it from the repository root, like Dockerfile.
-FROM scratch
-COPY lab-agent/dist/lab-agent /lab-agent
-ENTRYPOINT ["/lab-agent"]
+FROM ghcr.io/srl-labs/clab:0.83.0
+COPY lab-agent/dist/lab-agent /usr/local/bin/lab-agent
+ENTRYPOINT ["lab-agent"]

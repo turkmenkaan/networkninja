@@ -9,6 +9,7 @@ import (
 	"log"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -43,6 +44,8 @@ type backend interface {
 	Nodes(ctx context.Context) ([]nodeContainer, error)
 	// Open starts a terminal. c must come from Nodes.
 	Open(ctx context.Context, c nodeContainer, s size) (terminal, error)
+	// Exec runs a shell command to its end. c must come from Nodes.
+	Exec(ctx context.Context, c nodeContainer, command string) (execResult, error)
 }
 
 type dockerBackend struct {
@@ -238,27 +241,51 @@ func (t *dockerTerminal) Close(ctx context.Context) error {
 
 // runScript runs a shell script as root in a container and returns its output.
 func runScript(ctx context.Context, cli *client.Client, containerID, script string, args ...string) (string, error) {
+	res, err := runExec(ctx, cli, containerID, "0", append([]string{"sh", "-c", script, "lab-agent"}, args...))
+	return res.Stdout, err
+}
+
+func (b *dockerBackend) Exec(ctx context.Context, c nodeContainer, command string) (execResult, error) {
+	// Docker cannot stop an exec, so the node ends one that hangs, before
+	// execLimit does.
+	limit := strconv.Itoa(int((execLimit - 5*time.Second).Seconds()))
+	return runExec(ctx, b.cli, c.ID, "", []string{"timeout", limit, "sh", "-c", command})
+}
+
+func runExec(ctx context.Context, cli *client.Client, containerID, user string, cmd []string) (execResult, error) {
 	created, err := cli.ExecCreate(ctx, containerID, client.ExecCreateOptions{
-		User:         "0",
+		User:         user,
 		AttachStdout: true,
 		AttachStderr: true,
-		Cmd:          append([]string{"sh", "-c", script, "lab-agent"}, args...),
+		Cmd:          cmd,
 	})
 	if err != nil {
-		return "", fmt.Errorf("create cleanup exec: %w", err)
+		return execResult{}, fmt.Errorf("create exec: %w", err)
 	}
 	stream, err := cli.ExecAttach(ctx, created.ID, client.ExecAttachOptions{})
 	if err != nil {
-		return "", fmt.Errorf("start cleanup exec: %w", err)
+		return execResult{}, fmt.Errorf("start exec: %w", err)
 	}
 	defer stream.Close()
 	// Reads do not watch ctx by themselves.
 	defer context.AfterFunc(ctx, stream.Close)()
-	var out bytes.Buffer
-	if _, err := stdcopy.StdCopy(&out, io.Discard, stream.Reader); err != nil {
-		return "", errors.Join(err, ctx.Err())
+	stdout, stderr := &cappedBuffer{}, &cappedBuffer{}
+	if _, err := stdcopy.StdCopy(stdout, stderr, stream.Reader); err != nil {
+		return execResult{}, errors.Join(err, ctx.Err())
 	}
-	return out.String(), ctx.Err()
+	res, err := cli.ExecInspect(ctx, created.ID, client.ExecInspectOptions{})
+	if err != nil {
+		return execResult{}, fmt.Errorf("inspect exec: %w", err)
+	}
+	return execResult{ExitCode: res.ExitCode, Stdout: stdout.String(), Stderr: stderr.String()}, nil
+}
+
+// cappedBuffer keeps the first maxExecBytes and drops the rest.
+type cappedBuffer struct{ bytes.Buffer }
+
+func (b *cappedBuffer) Write(p []byte) (int, error) {
+	b.Buffer.Write(p[:min(len(p), maxExecBytes-b.Len())])
+	return len(p), nil
 }
 
 const listScript = sessionProcs + `

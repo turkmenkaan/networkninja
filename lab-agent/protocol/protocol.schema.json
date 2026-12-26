@@ -6,7 +6,11 @@
     { "$ref": "#/definitions/ClientMessage" },
     { "$ref": "#/definitions/AgentMessage" },
     { "$ref": "#/definitions/LabList" },
-    { "$ref": "#/definitions/Lab" }
+    { "$ref": "#/definitions/Lab" },
+    { "$ref": "#/definitions/DeployRequest" },
+    { "$ref": "#/definitions/Unit" },
+    { "$ref": "#/definitions/ExecRequest" },
+    { "$ref": "#/definitions/ExecResult" }
   ],
   "definitions": {
     "ClientMessage": {
@@ -27,7 +31,8 @@
         { "$ref": "#/definitions/TermStatus" },
         { "$ref": "#/definitions/TermOutput" },
         { "$ref": "#/definitions/TermClosed" },
-        { "$ref": "#/definitions/LabState" }
+        { "$ref": "#/definitions/LabState" },
+        { "$ref": "#/definitions/LabOperation" }
       ]
     },
     "Channel": {
@@ -158,13 +163,76 @@
     },
     "LabState": {
       "title": "LabState",
-      "description": "All labs. Sent on connect and after every change.",
+      "description": "All labs. The first message on every connection, and sent after every change.",
       "type": "object",
       "properties": {
         "type": { "const": "lab.state" },
         "labs": { "type": "array", "items": { "$ref": "#/definitions/Lab" } }
       },
       "required": ["type", "labs"],
+      "additionalProperties": false
+    },
+    "LabOperation": {
+      "title": "LabOperation",
+      "description": "Progress of starting or stopping a lab. Sent whenever it changes, and on connect for the latest operation of each lab. Replaces the previous one of the same lab.",
+      "type": "object",
+      "properties": {
+        "type": { "const": "lab.operation" },
+        "lab": { "type": "string" },
+        "action": { "$ref": "#/definitions/LabAction" },
+        "state": { "$ref": "#/definitions/OperationState" },
+        "output": { "description": "What containerlab printed, or the end of it. For people.", "type": "string" }
+      },
+      "required": ["type", "lab", "action", "state", "output"],
+      "additionalProperties": false
+    },
+    "LabAction": { "title": "LabAction", "enum": ["deploy", "destroy"] },
+    "OperationState": { "title": "OperationState", "enum": ["running", "succeeded", "failed"] },
+    "DeployRequest": {
+      "title": "DeployRequest",
+      "description": "Body of POST /labs. The answer is 202 without a body; lab.operation reports the rest. DELETE /labs/{lab} works the same way.",
+      "type": "object",
+      "properties": {
+        "unit": { "description": "ID of a lab unit on the website, which is also the lab's name.", "type": "string" },
+        "fresh": {
+          "description": "Move the unit's files on this machine aside and download them again.",
+          "type": "boolean"
+        }
+      },
+      "required": ["unit", "fresh"],
+      "additionalProperties": false
+    },
+    "Unit": {
+      "title": "Unit",
+      "description": "Answer to GET /units/{unit}. The agent does not ask the website whether the unit exists.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "page": { "description": "URL of the unit on the website.", "type": "string" },
+        "saved": { "description": "The unit's files are on this machine, perhaps with the learner's changes.", "type": "boolean" },
+        "deployError": { "description": "Why this agent cannot start or stop labs.", "type": "string" }
+      },
+      "required": ["id", "page", "saved"],
+      "additionalProperties": false
+    },
+    "ExecRequest": {
+      "title": "ExecRequest",
+      "description": "Body of POST /labs/{lab}/nodes/{node}/exec: one non-interactive shell command.",
+      "type": "object",
+      "properties": { "command": { "type": "string" } },
+      "required": ["command"],
+      "additionalProperties": false
+    },
+    "ExecResult": {
+      "title": "ExecResult",
+      "description": "Answer to POST /labs/{lab}/nodes/{node}/exec.",
+      "type": "object",
+      "properties": {
+        "exitCode": { "type": "integer" },
+        "stdout": { "type": "string" },
+        "stderr": { "type": "string" }
+      },
+      "required": ["exitCode", "stdout", "stderr"],
       "additionalProperties": false
     },
     "LabList": {

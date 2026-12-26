@@ -1,5 +1,5 @@
-// Command lab-agent lists the containerlab labs on this machine and serves
-// browser terminals into their nodes. See docs/plans/lab-console.md.
+// Command lab-agent starts and lists containerlab labs on this machine and
+// serves browser terminals into their nodes. See docs/plans/lab-console.md.
 package main
 
 import (
@@ -21,13 +21,14 @@ import (
 func main() {
 	port := flag.Int("port", 7690, "port to listen on (always on 127.0.0.1)")
 	timeout := flag.Duration("session-timeout", 10*time.Minute, "how long a terminal session lives with no browser attached")
+	site := flag.String("site", "https://networkninjas.app", "website that labs are downloaded from")
 	flag.Parse()
-	if err := run(strconv.Itoa(*port), *timeout); err != nil {
+	if err := run(strconv.Itoa(*port), *timeout, *site); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func run(port string, timeout time.Duration) error {
+func run(port string, timeout time.Duration, site string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
@@ -56,7 +57,11 @@ func run(port string, timeout time.Duration) error {
 		return fmt.Errorf("look for old sessions: %w", err)
 	}
 
-	s := newServer(ctx, docker, timeout, port)
+	runner := newLabRunner(site)
+	if runner.unavailable != "" {
+		log.Printf("cannot start or stop labs: %s", runner.unavailable)
+	}
+	s := newServer(ctx, docker, runner, timeout, port)
 	changed := make(chan struct{}, 1)
 	go docker.Watch(ctx, func() {
 		select {
@@ -75,6 +80,7 @@ func run(port string, timeout time.Duration) error {
 	if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
+	s.background.Wait()
 	s.sessions.closeAll()
 	return nil
 }

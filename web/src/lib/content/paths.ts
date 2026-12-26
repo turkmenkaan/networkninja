@@ -308,6 +308,9 @@ export function loadLabBundleFiles(
   const files: { path: string; data: Buffer }[] = [
     { path: "topology.clab.yml", data: topo },
   ];
+  // The Lab Console runs these checks against the learner's lab.
+  const tasks = path.join(unitDir, "tasks.yaml");
+  if (fs.existsSync(tasks)) files.push({ path: "tasks.yaml", data: fs.readFileSync(tasks) });
   const configsDir = path.join(unitDir, "configs");
   for (const rel of walkFiles(configsDir)) {
     files.push({

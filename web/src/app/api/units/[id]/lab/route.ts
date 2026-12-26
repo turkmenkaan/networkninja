@@ -2,7 +2,7 @@
  * Lab bundle download.
  *
  * Zips a lab unit's runnable files (topology.clab.yml + the whole configs/
- * tree) into <id>.zip, nested under an <id>/ folder so unzipping yields a
+ * tree, plus tasks.yaml for the Lab Console's checks) into <id>.zip, nested under an <id>/ folder so unzipping yields a
  * clean directory. The topology's bind mounts are relative (configs/...), so
  * the configs MUST ship with it — downloading the YAML alone is not runnable.
  * Returns 404 for non-lab units.

@@ -23,9 +23,10 @@ import { MarkComplete } from "@/components/progress/MarkComplete";
 import { ReportIssue } from "@/components/ReportIssue";
 import { ObjectivesChecklist } from "@/components/progress/ObjectivesChecklist";
 import { LabRequirement } from "@/components/LabRequirement";
+import { LabConsoleLink } from "@/components/LabConsoleLink";
 import { LabDownloadButton } from "@/components/LabDownloadButton";
 import { JsonLd } from "@/components/JsonLd";
-import { SITE_URL, SITE_NAME } from "@/lib/site";
+import { LAB_CONSOLE_ENABLED, SITE_URL, SITE_NAME } from "@/lib/site";
 
 export function generateStaticParams() {
   // Only build pages for units that actually exist (published manifests).
@@ -212,6 +213,9 @@ export default function UnitPage({ params }: { params: { id: string } }) {
               </div>
               <LabDownloadButton unitId={meta.id} />
             </div>
+          )}
+          {isLab && unit.lab?.topologyYaml && LAB_CONSOLE_ENABLED && (
+            <LabConsoleLink unitId={meta.id} />
           )}
 
           {/* rendered content */}
