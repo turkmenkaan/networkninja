@@ -1,0 +1,168 @@
+# Objectives + verification for netplus-build-an-addressing-plan.
+#
+# The plan this file grades (derived in the lab from the requirements sheet):
+#   parent block 10.0.0.0/24, allocated largest first
+#   Sales        60 devices + gw -> /26   10.0.0.0/26     gw 10.0.0.1    h1 10.0.0.62
+#   Engineering  28 devices + gw -> /27   10.0.0.64/27    gw 10.0.0.65   h2 10.0.0.94
+#   Ops          12 devices + gw -> /28   10.0.0.96/28    gw 10.0.0.97   h3 10.0.0.110
+#   Guest         5 devices + gw -> /29   10.0.0.112/29   gw 10.0.0.113  h4 10.0.0.118
+#   free         10.0.0.120/29 and 10.0.0.128/25
+# Host rule from the lab: gateway = first usable address, lab host = LAST usable
+# address. The host addresses are therefore computed answers, not gifts, which is
+# the point of grading them.
+#
+# Each check is read-only and idempotent. Tier 1 renders these as a self-verify
+# checklist (the learner sees display_command). Tier 2 runs the `check` blocks.
+#
+# ============================ TO-CONFIRM ============================
+# NOTHING HERE HAS BEEN RUN. Every assertion is derived from documented
+# JSON schemas and tool behaviour, not from a live deploy. Confirm:
+#   - `ip -4 -j addr show eth1` shape: [{addr_info:[{local,prefixlen}]}],
+#     and that -4 leaves ONLY IPv4 entries in addr_info (this is what lets
+#     the address checks ignore IPv6 link-local ordering entirely).
+#   - `ip -6 -j addr show eth1` carrying a `scope` field equal to "global"
+#     for a SLAAC address. The IPv6 check depends on that field name.
+#   - `ip -j route show default` shape: [{dst:"default", gateway, dev}].
+#   - jq present on every node running a check (installed in each boot.sh).
+#   - SLAAC working at all in a container (see topology.clab.yml item 6).
+#     The IPv6 assertion uses `contains` on the /64 prefix, so it passes for
+#     ANY global address in 2001:db8:0:10::/64, SLAAC or static.
+# A clean static review of this file is PARTIAL, never PASS.
+# ===================================================================
+
+objectives:
+  - id: sales-segment-addressed
+    description: "h1 carries exactly one IPv4 address on eth1: 10.0.0.62/26, the last usable address of the Sales /26."
+    display_command: "docker exec -it clab-netplus-build-an-addressing-plan-h1 ip -brief addr show eth1"
+    check:
+      node: h1
+      # Joining every IPv4 entry (rather than reading [0]) means a leftover
+      # wrong address fails the check instead of hiding behind a right one.
+      command: >-
+        ip -4 -j addr show eth1 | jq '{value: ([.[0].addr_info[] | .local + "/" + (.prefixlen | tostring)] | join(" "))}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "10.0.0.62/26"   # TO-CONFIRM against real `ip -4 -j addr` output.
+    hint: >
+      Sales is the largest requirement, so it gets the first and biggest block.
+      60 devices plus a gateway is 61 usable addresses, and a /26 gives 62. The
+      last usable address is one below the broadcast address.
+
+  - id: engineering-segment-addressed
+    description: "h2 carries exactly one IPv4 address on eth1: 10.0.0.94/27, the last usable address of the Engineering /27."
+    display_command: "docker exec -it clab-netplus-build-an-addressing-plan-h2 ip -brief addr show eth1"
+    check:
+      node: h2
+      command: >-
+        ip -4 -j addr show eth1 | jq '{value: ([.[0].addr_info[] | .local + "/" + (.prefixlen | tostring)] | join(" "))}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "10.0.0.94/27"   # TO-CONFIRM.
+    hint: >
+      The /26 above consumed 10.0.0.0 through 10.0.0.63, so the next block
+      starts at 10.0.0.64. A /27 has a block size of 32, which puts its
+      broadcast address at 10.0.0.95.
+
+  - id: ops-segment-addressed
+    description: "h3 carries exactly one IPv4 address on eth1: 10.0.0.110/28, the last usable address of the Ops /28."
+    display_command: "docker exec -it clab-netplus-build-an-addressing-plan-h3 ip -brief addr show eth1"
+    check:
+      node: h3
+      command: >-
+        ip -4 -j addr show eth1 | jq '{value: ([.[0].addr_info[] | .local + "/" + (.prefixlen | tostring)] | join(" "))}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "10.0.0.110/28"   # TO-CONFIRM.
+    hint: >
+      Block size 16. Subnets can only begin on a multiple of the block size, so
+      after 10.0.0.64/27 ends at .95 the next legal /28 boundary is .96.
+
+  - id: guest-segment-addressed
+    description: "h4 carries exactly one IPv4 address on eth1: 10.0.0.118/29, the last usable address of the Guest /29."
+    display_command: "docker exec -it clab-netplus-build-an-addressing-plan-h4 ip -brief addr show eth1"
+    check:
+      node: h4
+      command: >-
+        ip -4 -j addr show eth1 | jq '{value: ([.[0].addr_info[] | .local + "/" + (.prefixlen | tostring)] | join(" "))}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "10.0.0.118/29"   # TO-CONFIRM.
+    hint: >
+      The tightest fit in the plan: 5 devices plus a gateway is 6 usable
+      addresses, and a /29 gives exactly 6, with nothing to spare. Block size 8,
+      so it starts at .112 and its broadcast address is .119.
+
+  - id: sales-reaches-guest
+    description: "h1 reaches h4 (10.0.0.118), so the largest and smallest segments can talk through r1."
+    display_command: "docker exec -it clab-netplus-build-an-addressing-plan-h1 ping -c 3 10.0.0.118"
+    check:
+      node: h1
+      command: >-
+        sh -c 'ping -c 3 -W 2 10.0.0.118 >/dev/null 2>&1 && echo reachable || echo unreachable' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "reachable"   # TO-CONFIRM on a real deploy.
+    hint: >
+      This single ping needs five things right at once: both hosts addressed,
+      both masks correct, both default routes present, and r1 holding a gateway
+      address on both segments. If it fails, test the nearest thing first: can
+      h1 reach its own gateway?
+
+  - id: guest-reaches-engineering
+    description: "h4 reaches h2 (10.0.0.94), proving the return path and the smallest subnet's routing."
+    display_command: "docker exec -it clab-netplus-build-an-addressing-plan-h4 ping -c 3 10.0.0.94"
+    check:
+      node: h4
+      command: >-
+        sh -c 'ping -c 3 -W 2 10.0.0.94 >/dev/null 2>&1 && echo reachable || echo unreachable' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "reachable"   # TO-CONFIRM on a real deploy.
+    hint: >
+      A reply proves the round trip, so this tests h4's way out AND h2's way
+      back. Testing a second, different pair is how you catch a plan that works
+      in one direction by luck.
+
+  - id: sales-ipv6-autoconfigured
+    description: "h1 has a global IPv6 address inside 2001:db8:0:10::/64 on the Sales segment."
+    display_command: "docker exec -it clab-netplus-build-an-addressing-plan-h1 ip -6 addr show eth1"
+    check:
+      node: h1
+      # Only global-scope addresses count: every interface also has an fe80::
+      # link-local one, which proves nothing about the RA having arrived.
+      command: >-
+        ip -6 -j addr show eth1 | jq '{value: ([.[0].addr_info[] | select(.scope == "global") | .local] | join(" "))}'
+      parse: json
+      assert:
+        # `contains` on the prefix only: the interface identifier is generated
+        # by the host and is not predictable.
+        path: "$.value"
+        contains: "2001:db8:0:10:"   # TO-CONFIRM: container SLAAC + `scope` field name.
+    hint: >
+      Nobody typed this address. The router advertised the /64 and h1 built its
+      own address inside it, which is SLAAC. Note what you did NOT have to do:
+      no host-count arithmetic, no block sizes, no mask to get wrong. If no
+      global address appears, see the IPv6 note in the lab's troubleshooting.
+
+  - id: mgmt-path-not-used
+    description: "h1's only default route is the lab gateway, not containerlab's management interface eth0."
+    display_command: "docker exec -it clab-netplus-build-an-addressing-plan-h1 ip route show default"
+    check:
+      node: h1
+      command: >-
+        sh -c 'if ip route show default | grep -q eth0; then echo mgmt-default-present; else echo mgmt-default-absent; fi' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "mgmt-default-absent"   # TO-CONFIRM: route output prints the dev name.
+    hint: >
+      Containerlab gives every node an eth0 on its own management network with a
+      default route out of it. These labs delete it on purpose: with it in place
+      a wrong mask or a missing default route can still look like it works, and
+      you would learn the wrong lesson.

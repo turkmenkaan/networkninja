@@ -1,23 +1,21 @@
 # Lab name -> containers are named clab-snmp-observe-a-walk-<node>.
 #
-# ============================ TO-CONFIRM ============================
-# This is the repo's FIRST net-snmp lab and it has NOT yet been run
-# through a real `containerlab deploy`. Everything in this file that
-# touches the runtime is best-effort and must be confirmed on a Linux +
-# Docker host during the verification pass:
+# ============================ VERIFIED ==============================
+# Deployed with containerlab 0.83.0 (Docker 27.4, aarch64 Linux VM) and all
+# three tasks.yaml checks passed against the live nodes. See tasks.yaml.
 #
-#   1. IMAGE: alpine:3.22 is a verified tag, but the base image does NOT
-#      ship net-snmp. Both nodes `apk add` it at boot (needs network/CDN
-#      reachability inside the lab). TO-CONFIRM.
-#   2. INSTALL: package names `net-snmp` (the snmpd daemon) and
-#      `net-snmp-tools` (the snmp* client binaries) are the Alpine names
-#      as of this writing. Confirm they resolve and pull cleanly. TO-CONFIRM.
-#   3. SNMPD STARTUP: the agent runs `snmpd` in the foreground reading the
-#      bound /etc/snmp/snmpd.conf. Confirm it actually starts and answers
-#      on UDP 161. TO-CONFIRM.
-#   4. IP ASSIGNMENT: eth1 addresses are assigned via `ip addr add` in the
-#      boot command (containerlab brings the veth up, we set the address).
-#      Confirm both nodes can ping across 10.0.0.0/24. TO-CONFIRM.
+# How the nodes come up:
+#   1. IMAGE: alpine:3.22 does NOT ship net-snmp, so each node `apk add`s it
+#      at boot. This needs internet access from the containerlab management
+#      network (eth0). A pre-baked image would remove that dependency.
+#   2. PACKAGES: `net-snmp` (snmpd 5.9.4), `net-snmp-tools` (the snmp*
+#      clients) and `jq` (nms only, for the tasks.yaml JSON wraps).
+#   3. ADDRESSING lives in `exec:`, NOT `cmd:`. Containerlab starts the
+#      container first and only then wires the eth1 veth into it, so an
+#      `ip addr add ... dev eth1` in `cmd:` races the link creation and can
+#      fail with "Cannot find device eth1" (killing the whole && chain).
+#      `exec:` runs after the links exist. snmpd listens on 0.0.0.0:161, so
+#      it does not care that eth1 gets its address a moment later.
 #
 # If you change the approach (entrypoint script, image with net-snmp
 # pre-baked, etc.), update content.mdx's troubleshooting note too.
@@ -31,13 +29,15 @@ topology:
     nms:
       kind: linux
       image: alpine:3.22
-      # Install the client tools, address eth1, then idle so the container
-      # stays up for the learner to `docker exec` into. TO-CONFIRM on deploy.
+      # Install the client tools, then idle so the container stays up for the
+      # learner to `docker exec` into. jq is here for tasks.yaml: the net-snmp
+      # tools print plain text, so the checks pipe through `jq -R` to wrap it
+      # as JSON. Every check runs on this node, so only nms needs it.
       cmd: >
-        sh -c "apk add --no-cache net-snmp-tools &&
-        ip addr add 10.0.0.10/24 dev eth1 &&
-        ip link set eth1 up &&
+        sh -c "apk add --no-cache net-snmp-tools jq &&
         tail -f /dev/null"
+      exec:
+        - ip addr add 10.0.0.10/24 dev eth1
 
     # agent = the managed device. Runs snmpd reading the bound config.
     agent:
@@ -45,15 +45,28 @@ topology:
       image: alpine:3.22
       binds:
         - configs/agent/snmpd.conf:/etc/snmp/snmpd.conf
-      # Install the daemon + tools, address eth1, then run snmpd in the
-      # foreground (so the container's main process is snmpd and it stays
-      # up). -f = foreground, -Lo = log to stdout, -c = config path.
-      # TO-CONFIRM on deploy.
+      # Install the daemon + tools, then run snmpd in the foreground (so the
+      # container's main process is snmpd and it stays up).
+      # -f = foreground, -Lo = log to stdout, -C -c = read ONLY this config
+      # file. Without -C, -c is read IN ADDITION to the default search path,
+      # which already includes /etc/snmp/snmpd.conf, so every directive would
+      # be applied twice (e.g. each trap2sink sends every trap twice).
+      #
+      # The `[ -f ... ]` guard exists because a failed bind mount is silent:
+      # Docker creates the host side as an empty DIRECTORY when it cannot see
+      # the path, so snmpd would start with default config, listen on 161, and
+      # time out every poll with nothing in the logs. Failing loudly here turns
+      # an afternoon of debugging into one line in `docker logs`.
       cmd: >
         sh -c "apk add --no-cache net-snmp net-snmp-tools &&
-        ip addr add 10.0.0.11/24 dev eth1 &&
-        ip link set eth1 up &&
-        snmpd -f -Lo -c /etc/snmp/snmpd.conf"
+        if [ ! -f /etc/snmp/snmpd.conf ]; then
+        echo 'FATAL: /etc/snmp/snmpd.conf is not a regular file. The bind mount
+        did not land - on macOS this happens when the lab directory sits outside
+        the paths your Docker VM shares (usually only your home directory).';
+        exit 1; fi &&
+        snmpd -f -Lo -C -c /etc/snmp/snmpd.conf"
+      exec:
+        - ip addr add 10.0.0.11/24 dev eth1
 
   links:
     # Management LAN 10.0.0.0/24: nms .10 <----> agent .11, on eth1.

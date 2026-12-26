@@ -1,0 +1,92 @@
+# SNMPv3: users, not passwords on a postcard
+
+In the last module you dumped an SNMPv2c packet with `-d` and read your community string straight out of the hex. Anyone else on that wire could have done the same, then used it to read everything your view allowed. A community string is a shared password written on a postcard: everyone who handles the mail can read it, and the device can't tell who actually sent the card.
+
+SNMPv3 fixes this properly. It doesn't add a better password; it changes the whole question the agent asks, from "do you know the secret word?" to "**who are you, can you prove it, and is anyone else reading this?**"
+
+## The User-based Security Model
+
+The heart of v3 is the **User-based Security Model (USM)**, defined in RFC 3414. Instead of a community, the agent keeps a table of **users**. Each user has a name and up to two secrets:
+
+- an **authentication key**, used to prove a message really came from that user and wasn't changed on the way;
+- a **privacy key**, used to encrypt the message so nobody else can read it.
+
+Every request names a user, and the agent knows exactly which one made it. That alone is a big step up: with v2c, every poller in the company shares one string, and you can't revoke access for one of them without changing it everywhere.
+
+## Three security levels
+
+Not every user needs both keys. v3 defines three **security levels**, and every message declares the one it uses:
+
+| Level | Authenticated? | Encrypted? | What it protects against |
+|-------|----------------|------------|--------------------------|
+| **noAuthNoPriv** | No (user name only) | No | Nothing. Roughly v2c with a user name instead of a community. |
+| **authNoPriv** | Yes | No | Forged and tampered messages. Contents still readable on the wire. |
+| **authPriv** | Yes | Yes | Forgery, tampering *and* eavesdropping. |
+
+The agent decides what each user may do at each level. In net-snmp that's one line: `rouser ninja authpriv` means "user `ninja` may read, but only if the request is both authenticated and encrypted". A request from `ninja` at a lower level is refused, even with the right password. For anything that matters, **authPriv** is the answer, and it's what you'll configure in the next lab.
+
+## Authentication: proving who sent it
+
+With authentication on, the sender computes an **HMAC** (a keyed hash) over the entire message using the user's authentication key, and puts the result in the message. The agent recomputes it with its copy of the key. If even one bit of the message changed in transit, or the sender didn't have the key, the two values won't match and the message is dropped.
+
+The key itself **never crosses the wire**. That's the key difference from a community string. A captured authenticated message tells an attacker the user name and the HMAC, but not the secret that produced it.
+
+The classic algorithm choices are **MD5** and **SHA** (SHA-1). MD5 should be considered retired. **SHA** is the most widely supported choice, and it's what these labs use. Newer devices also support the **SHA-2** family (RFC 7860: SHA-224, SHA-256, SHA-384, SHA-512), which you should prefer when every device you manage supports it.
+
+## Privacy: making it unreadable
+
+With privacy on, the payload of the message (the **scoped PDU**: which objects you're asking for, and the values that come back) is encrypted with the user's privacy key. The options are **DES** (obsolete; avoid) and **AES** (AES-128 in CFB mode, RFC 3826). Use AES.
+
+Notice what is *not* encrypted: the message header and the security parameters, including the **user name** and the agent's **engine ID**. The receiver needs those in the clear to know which keys to decrypt with. So an eavesdropper can still see that `ninja` is polling this agent; they just can't see what was asked or answered.
+
+<HierarchyTree
+  eyebrow="Anatomy of an SNMPv3 message"
+  nodes={[
+    { id: "msg", label: "SNMPv3 message", sublabel: "UDP 161", tier: 0 },
+    { id: "hdr", label: "Header", sublabel: "version, message ID, flags", tier: 1 },
+    { id: "sec", label: "USM parameters", sublabel: "engine ID, user, HMAC", tier: 1 },
+    { id: "pdu", label: "Scoped PDU", sublabel: "the actual GET / response", tier: 1 },
+    { id: "clear", label: "Always in clear text", tier: 2, w: 300, muted: true },
+    { id: "enc", label: "Encrypted at authPriv", tier: 2 },
+  ]}
+  edges={[
+    { from: "msg", to: "hdr" },
+    { from: "msg", to: "sec" },
+    { from: "msg", to: "pdu" },
+    { from: "hdr", to: "clear", faint: true },
+    { from: "sec", to: "clear", faint: true },
+    { from: "pdu", to: "enc" },
+  ]}
+  caption={<>The HMAC covers the whole message, so nothing can be altered undetected. Encryption covers only the scoped PDU, because the receiver needs the header and the user name to know which keys to use.</>}
+/>
+
+## The engine ID, and why keys are localized
+
+Every SNMPv3 entity has an **engine ID** (`snmpEngineID`), a value unique to that agent, usually derived from an enterprise number plus a MAC address or random bytes. It does a surprising amount of work.
+
+You configure a user with **passphrases**, like `ninja-auth-pass`. Those aren't used directly. The passphrase is stretched into a key by hashing a megabyte of repeated passphrase, and that key is then **localized**: hashed again together with the agent's engine ID. The result is a key that only works for that one agent. If an attacker somehow extracts the stored key from one switch, it's useless against the switch next to it, even though you typed the same passphrase on both. (Passphrases must be at least 8 characters; net-snmp refuses shorter ones.)
+
+That raises a puzzle: how does the manager compute the localized key before it knows the agent's engine ID? Through **discovery**. The manager's first message carries no engine ID; the agent replies with a **Report** that contains its engine ID and two clocks, `snmpEngineBoots` and `snmpEngineTime`. From then on the manager can build properly keyed messages. net-snmp's tools do all of this automatically on every run.
+
+## Timeliness: stopping replays
+
+Those clocks solve one more problem. Without them, an attacker could record a perfectly valid authenticated message and **replay** it later. So every authenticated message carries the agent's boot count and time, and the agent rejects any message that is more than **150 seconds** out of step. A recorded message goes stale in two and a half minutes.
+
+## From users to permissions
+
+USM answers *who is this*. A second model, the **View-based Access Control Model (VACM)**, answers *what may they do*: users map to groups, and groups map to the views you met in the interface-table lab. The `rouser` shorthand builds that mapping for you in one line, including an optional view or subtree limit, just as `rocommunity -V` did for v2c.
+
+## Why v3 replaces v2c
+
+Line it up against a community string:
+
+- **No shared cleartext secret.** Keys never travel; a capture reveals no password.
+- **Real identity.** One user per tool or team, revocable one at a time.
+- **Integrity and freshness.** Tampered or replayed messages are dropped.
+- **Confidentiality.** At authPriv, counters, configs and names stay private.
+
+v2c still has a place on a tightly controlled management network. But the moment SNMP crosses anything you don't fully trust, or an auditor asks who read what, v3 at authPriv is the only defensible answer.
+
+## What's next
+
+Time to build one. In `snmp-configure-v3-user` you'll create an authPriv user on the agent, query it at each security level, and watch the difference on the wire with a packet capture.

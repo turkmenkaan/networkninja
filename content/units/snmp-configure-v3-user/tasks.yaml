@@ -1,0 +1,59 @@
+# Objectives + verification for snmp-configure-v3-user.
+# Each check is read-only and idempotent. JSON-wrap pattern as in the other
+# SNMP labs: net-snmp text on nms, wrapped as JSON with jq. Failed queries
+# print their reason on stderr, so the "refused" checks fold stderr into the
+# captured text (2>&1) and assert on the error message.
+
+objectives:
+  - id: v3-authpriv-works
+    description: "An authPriv query as user ninja (SHA + AES) reads sysName.0 as 'edge-sw-01'."
+    display_command: "docker exec -it clab-snmp-configure-v3-user-nms snmpget -v3 -l authPriv -u ninja -a SHA -A ninja-auth-pass -x AES -X ninja-priv-pass 10.0.0.11 sysName.0"
+    check:
+      node: nms
+      command: "snmpget -Oqv -v3 -l authPriv -u ninja -a SHA -A ninja-auth-pass -x AES -X ninja-priv-pass -t 2 -r 1 10.0.0.11 sysName.0 2>&1 | jq -R -s '{value: (. | rtrimstr(\"\\n\"))}'"
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "edge-sw-01"
+    hint: >
+      "Unknown user name" means the createUser line is missing or snmpd was
+      not reloaded. "Authentication failure" means the auth passphrase on one
+      side differs. A timeout usually means the privacy passphrase differs.
+
+  - id: v3-reads-interfaces
+    description: "The same authPriv user can walk the interface table (eth1 is listed)."
+    display_command: "docker exec -it clab-snmp-configure-v3-user-nms snmpwalk -v3 -l authPriv -u ninja -a SHA -A ninja-auth-pass -x AES -X ninja-priv-pass 10.0.0.11 ifDescr"
+    check:
+      node: nms
+      command: "snmpwalk -Oqv -v3 -l authPriv -u ninja -a SHA -A ninja-auth-pass -x AES -X ninja-priv-pass -t 2 -r 1 10.0.0.11 ifDescr 2>&1 | jq -R -s '{value: .}'"
+      parse: json
+      assert:
+        path: "$.value"
+        contains: "eth1"
+    hint: "rouser with no view argument grants read access to the whole tree."
+
+  - id: lower-level-refused
+    description: "A noAuthNoPriv request as ninja is refused with authorizationError."
+    display_command: "docker exec -it clab-snmp-configure-v3-user-nms snmpget -v3 -l noAuthNoPriv -u ninja 10.0.0.11 sysName.0"
+    check:
+      node: nms
+      command: "snmpget -v3 -l noAuthNoPriv -u ninja -t 2 -r 1 10.0.0.11 sysName.0 2>&1 | jq -R -s '{value: .}'"
+      parse: json
+      assert:
+        path: "$.value"
+        contains: "authorizationError"
+    hint: >
+      The user must exist (otherwise the error is "Unknown user name") and the
+      rouser line must say authpriv, so anything less is refused.
+
+  - id: wrong-auth-rejected
+    description: "An authPriv request with the wrong auth passphrase fails with an authentication failure."
+    display_command: "docker exec -it clab-snmp-configure-v3-user-nms snmpget -v3 -l authPriv -u ninja -a SHA -A wrong-password -x AES -X ninja-priv-pass 10.0.0.11 sysName.0"
+    check:
+      node: nms
+      command: "snmpget -v3 -l authPriv -u ninja -a SHA -A wrong-password -x AES -X ninja-priv-pass -t 2 -r 1 10.0.0.11 sysName.0 2>&1 | jq -R -s '{value: .}'"
+      parse: json
+      assert:
+        path: "$.value"
+        contains: "Authentication failure"
+    hint: "The HMAC computed with the wrong key does not match, so the agent rejects the message."

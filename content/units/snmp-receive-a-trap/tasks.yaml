@@ -1,0 +1,70 @@
+# Objectives + verification for snmp-receive-a-trap.
+# Each check is read-only and idempotent: it only counts lines in the trap
+# receiver's log on nms (/var/log/snmptrapd.log, written by snmptrapd -Lf).
+# grep -c prints the number of matching lines (0 when none), which jq wraps
+# as {"count": N}.
+
+objectives:
+  - id: notification-from-agent
+    description: "snmptrapd on the manager has accepted and logged at least one notification from the agent (10.0.0.11)."
+    display_command: "docker exec -it clab-snmp-receive-a-trap-nms cat /var/log/snmptrapd.log"
+    check:
+      node: nms
+      command: |-
+        grep -c '\[10.0.0.11\]' /var/log/snmptrapd.log | jq -R '{count: tonumber}'
+      parse: json
+      assert:
+        path: "$.count"
+        greater_than: 0
+    hint: >
+      "No access configuration - dropping trap" in the log means snmptrapd is
+      receiving but not accepting: add `authCommunity log nn-traps` to its
+      config and reload it with `pkill -HUP snmptrapd`. No lines at all means
+      the agent isn't sending: check its trap2sink line.
+
+  - id: restart-trap-logged
+    description: "The agent's nsNotifyRestart notification (sent when snmpd reloads) was logged."
+    display_command: "docker exec -it clab-snmp-receive-a-trap-nms grep nsNotifyRestart /var/log/snmptrapd.log"
+    check:
+      node: nms
+      command: |-
+        grep -c 'nsNotifyRestart' /var/log/snmptrapd.log | jq -R '{count: tonumber}'
+      parse: json
+      assert:
+        path: "$.count"
+        greater_than: 0
+    hint: >
+      Configure the receiver first, then reload snmpd on the agent. The restart
+      notification is sent on reload; if the receiver wasn't accepting yet,
+      reload the agent once more.
+
+  - id: authfail-trap-logged
+    description: "An authenticationFailure notification, triggered by a wrong-community poll, was logged."
+    display_command: "docker exec -it clab-snmp-receive-a-trap-nms grep authenticationFailure /var/log/snmptrapd.log"
+    check:
+      node: nms
+      command: |-
+        grep -c 'authenticationFailure' /var/log/snmptrapd.log | jq -R '{count: tonumber}'
+      parse: json
+      assert:
+        path: "$.count"
+        greater_than: 0
+    hint: >
+      The agent needs `authtrapenable 1`. Then poll it with a community it
+      doesn't know, e.g. `snmpget -v2c -c guessme 10.0.0.11 sysName.0`.
+
+  - id: inform-logged
+    description: "The warmStart inform you sent with snmpinform was acknowledged and logged."
+    display_command: "docker exec -it clab-snmp-receive-a-trap-nms grep warmStart /var/log/snmptrapd.log"
+    check:
+      node: nms
+      command: |-
+        grep -c 'warmStart' /var/log/snmptrapd.log | jq -R '{count: tonumber}'
+      parse: json
+      assert:
+        path: "$.count"
+        greater_than: 0
+    hint: >
+      Send it from the agent with
+      `snmpinform -v2c -c nn-traps 10.0.0.10 '' SNMPv2-MIB::warmStart`.
+      If snmpinform prints "Timeout", the receiver didn't acknowledge it.

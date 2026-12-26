@@ -8,10 +8,15 @@
  * Optional `groups` draws a labelled box around a set of nodes — e.g. to enclose
  * every router that belongs to one AS.
  *
- * `nodeShape` picks the glyph:
+ * `nodeShape` picks the default glyph, and any node can override it with its own
+ * `shape`, so one diagram can mix a switch, its hosts and a router:
  *   - "card" (default): a labelled AS card (ASN + name). For AS-level topologies.
  *   - "router": a router icon (cylinder + routing arrows) with the name beneath.
- *     For device/router-level diagrams.
+ *   - "switch": a flat chassis with port ticks. For layer 2 diagrams.
+ *   - "host": a small screen glyph. For end devices.
+ *
+ * Links can carry a `label` (drawn at the midpoint) and a `style`: "trunk" draws
+ * a doubled line, the conventional way to show one link carrying many VLANs.
  *
  * Example:
  *   <ASTopology
@@ -23,10 +28,15 @@
 import type { ReactNode } from "react";
 import { ZoomableFigure } from "./ZoomableFigure";
 
+/** Glyph for a node. Per-node `shape` overrides the diagram-level `nodeShape`. */
+export type NodeShape = "card" | "router" | "switch" | "host";
+
 export interface ASNode {
   id: string;
   name: string;
   asn?: string;
+  /** Overrides the diagram-level `nodeShape` for this node only. */
+  shape?: NodeShape;
   /** Grid column, 0-based, left -> right. */
   col: number;
   /** Grid row, 0-based, top -> bottom. */
@@ -50,6 +60,13 @@ export interface ASLink {
   to: string;
   /** Render dimmer (e.g. customer/provider verticals). */
   faint?: boolean;
+  /** Short label drawn at the midpoint, e.g. "802.1Q trunk" or "VLAN 10". */
+  label?: string;
+  /**
+   * "trunk" draws a doubled line (one link carrying several VLANs). "access"
+   * is the default single line.
+   */
+  style?: "access" | "trunk";
 }
 
 /**
@@ -67,7 +84,8 @@ export interface ASTopologyProps {
   nodes: ASNode[];
   links?: ASLink[];
   groups?: ASGroup[];
-  nodeShape?: "card" | "router";
+  /** Default glyph; individual nodes may override it with `shape`. */
+  nodeShape?: NodeShape;
   eyebrow?: string;
   legend?: string;
   caption?: ReactNode;
@@ -101,10 +119,31 @@ interface Box {
   my: number;
 }
 
-function boxOf(n: ASNode, shape: "card" | "router"): Box {
+const SWITCH_W = 78;
+const SWITCH_H = 26;
+const HOST_W = 46;
+const HOST_H = 34;
+
+function boxOf(n: ASNode, shape: NodeShape): Box {
   const cellLeftX = MARGIN_X + n.col * CELL_W;
   const cellTopY = MARGIN_Y + n.row * CELL_H + ROW_TOP_PAD;
   const cx = cellLeftX + CELL_W / 2;
+  if (shape === "switch" || shape === "host") {
+    const W = shape === "switch" ? SWITCH_W : HOST_W;
+    const H = shape === "switch" ? SWITCH_H : HOST_H;
+    const my = cellTopY + 28;
+    return {
+      cx,
+      left: cx - W / 2,
+      right: cx + W / 2,
+      top: my - H / 2,
+      bottom: my + H / 2,
+      mid: my,
+      cardX: cx - W / 2,
+      cardY: my - H / 2,
+      my,
+    };
+  }
   if (shape === "router") {
     const CW = 50;
     const CH = 31;
@@ -140,10 +179,14 @@ function boxOf(n: ASNode, shape: "card" | "router"): Box {
  * (name, asn, sublabels), used to size group boxes around it. Mirrors the y
  * offsets used when the node's text is rendered below.
  */
-function nodeExtent(n: ASNode, shape: "card" | "router") {
+function nodeExtent(n: ASNode, shape: NodeShape) {
   const g = boxOf(n, shape);
   const lines = toLines(n.sublabel);
   let bottom: number;
+  if (shape === "switch" || shape === "host") {
+    bottom = g.bottom + 18 + (lines.length ? 12 + (lines.length - 1) * 12 : 0);
+    return { cx: g.cx, top: g.top, bottom };
+  }
   if (shape === "router") {
     bottom = lines.length
       ? g.bottom + (n.asn ? 47 : 33) + (lines.length - 1) * 12
@@ -178,6 +221,49 @@ function Router({ cx, my, muted }: { cx: number; my: number; muted?: boolean }) 
   );
 }
 
+/** A flat switch chassis with port ticks along the bottom edge. */
+function Switch({ cx, my, muted }: { cx: number; my: number; muted?: boolean }) {
+  const stroke = muted ? "#2a3340" : "#2f5b53";
+  const accent = muted ? "#2fa890" : "#4fe0c4";
+  const x = cx - SWITCH_W / 2;
+  const y = my - SWITCH_H / 2;
+  return (
+    <g>
+      <rect x={x} y={y} width={SWITCH_W} height={SWITCH_H} rx={4} fill="#161c26" stroke={stroke} strokeWidth={1.4} />
+      {[0, 1, 2, 3, 4, 5].map((i) => (
+        <rect
+          key={i}
+          x={x + 8 + i * 11}
+          y={y + SWITCH_H - 8}
+          width={7}
+          height={4}
+          rx={1}
+          fill={accent}
+          fillOpacity={0.75}
+        />
+      ))}
+      <line x1={x + 8} y1={y + 8} x2={x + SWITCH_W - 8} y2={y + 8} stroke={accent} strokeWidth={1.3} strokeOpacity={0.5} />
+    </g>
+  );
+}
+
+/** A small screen glyph for an end device. */
+function Host({ cx, my, muted }: { cx: number; my: number; muted?: boolean }) {
+  const stroke = muted ? "#2a3340" : "#2f5b53";
+  const accent = muted ? "#2fa890" : "#4fe0c4";
+  const x = cx - HOST_W / 2;
+  const y = my - HOST_H / 2;
+  return (
+    <g>
+      <rect x={x} y={y} width={HOST_W} height={HOST_H - 8} rx={3.5} fill="#10141b" stroke={stroke} strokeWidth={1.4} />
+      <line x1={x + 7} y1={y + 8} x2={x + HOST_W - 7} y2={y + 8} stroke={accent} strokeWidth={1.2} strokeOpacity={0.55} />
+      <line x1={x + 7} y1={y + 13} x2={x + HOST_W - 14} y2={y + 13} stroke={accent} strokeWidth={1.2} strokeOpacity={0.35} />
+      <line x1={cx} y1={y + HOST_H - 8} x2={cx} y2={y + HOST_H - 3} stroke={stroke} strokeWidth={1.4} />
+      <line x1={cx - 9} y1={y + HOST_H - 3} x2={cx + 9} y2={y + HOST_H - 3} stroke={stroke} strokeWidth={1.4} />
+    </g>
+  );
+}
+
 export function ASTopology({
   nodes,
   links = [],
@@ -198,6 +284,47 @@ export function ASTopology({
   const height =
     MARGIN_Y * 2 + rows * CELL_H + legendH + Math.max(0, maxSubLines - 1) * 12;
   const byId = new Map(nodes.map((n) => [n.id, n]));
+  /** Per-node glyph, falling back to the diagram-level default. */
+  const shapeOf = (n: ASNode): NodeShape => n.shape ?? nodeShape;
+
+  /**
+   * Endpoints for one link. Hoisted because labels are drawn in a later pass
+   * than the lines: node text is painted after the links, so a label drawn in
+   * the link pass would sit underneath a node's sublabels.
+   */
+  const linkGeom = (lk: ASLink) => {
+    const a = byId.get(lk.from);
+    const b = byId.get(lk.to);
+    if (!a || !b) return null;
+    const ga = boxOf(a, shapeOf(a));
+    const gb = boxOf(b, shapeOf(b));
+    let x1: number, y1: number, x2: number, y2: number;
+    if (a.row === b.row) {
+      const left = ga.cx < gb.cx ? ga : gb;
+      const right = ga.cx < gb.cx ? gb : ga;
+      x1 = left.right;
+      x2 = right.left;
+      y1 = y2 = left.mid;
+    } else if (a.col === b.col) {
+      const upperNode = ga.top < gb.top ? a : b;
+      const lowerNode = ga.top < gb.top ? b : a;
+      const upper = ga.top < gb.top ? ga : gb;
+      const lower = ga.top < gb.top ? gb : ga;
+      x1 = x2 = upper.cx;
+      // Start below the upper node's FULL extent, not its glyph edge: a node's
+      // name and sublabels render underneath it, and a line drawn from the
+      // glyph would run straight through that text.
+      y1 = nodeExtent(upperNode, shapeOf(upperNode)).bottom + 4;
+      y2 = lower.top;
+      void lowerNode;
+    } else {
+      x1 = ga.cx;
+      y1 = ga.mid;
+      x2 = gb.cx;
+      y2 = gb.mid;
+    }
+    return { a, b, x1, y1, x2, y2, horizontal: y1 === y2, stacked: a.col === b.col && a.row !== b.row };
+  };
 
   const label =
     ariaLabel ??
@@ -222,7 +349,7 @@ export function ASTopology({
           const ext = grp.nodes
             .map((id) => byId.get(id))
             .filter((n): n is ASNode => n != null)
-            .map((n) => nodeExtent(n, nodeShape));
+            .map((n) => nodeExtent(n, shapeOf(n)));
           if (!ext.length) return null;
           const left = Math.min(...ext.map((e) => e.cx)) - GROUP_PAD_X;
           const right = Math.max(...ext.map((e) => e.cx)) + GROUP_PAD_X;
@@ -258,46 +385,67 @@ export function ASTopology({
           );
         })}
         {links.map((lk, i) => {
-          const a = byId.get(lk.from);
-          const b = byId.get(lk.to);
-          if (!a || !b) return null;
-          const ga = boxOf(a, nodeShape);
-          const gb = boxOf(b, nodeShape);
-          let x1: number, y1: number, x2: number, y2: number;
-          if (a.row === b.row) {
-            const left = ga.cx < gb.cx ? ga : gb;
-            const right = ga.cx < gb.cx ? gb : ga;
-            x1 = left.right;
-            x2 = right.left;
-            y1 = y2 = left.mid;
-          } else if (a.col === b.col) {
-            const upper = ga.top < gb.top ? ga : gb;
-            const lower = ga.top < gb.top ? gb : ga;
-            x1 = x2 = upper.cx;
-            y1 = upper.bottom;
-            y2 = lower.top;
-          } else {
-            x1 = ga.cx;
-            y1 = ga.mid;
-            x2 = gb.cx;
-            y2 = gb.mid;
-          }
+          const g = linkGeom(lk);
+          if (!g) return null;
+          const opacity = lk.faint ? 0.55 : 1;
+          // A trunk carries several VLANs, so it is drawn as a doubled line.
+          const offsets = lk.style === "trunk" ? [-2.5, 2.5] : [0];
           return (
-            <line
-              key={i}
-              x1={x1}
-              y1={y1}
-              x2={x2}
-              y2={y2}
-              stroke="#4fe0c4"
-              strokeWidth={2}
-              strokeOpacity={lk.faint ? 0.55 : 1}
-            />
+            <g key={i}>
+              {offsets.map((o, j) => (
+                <line
+                  key={j}
+                  x1={g.horizontal ? g.x1 : g.x1 + o}
+                  y1={g.horizontal ? g.y1 + o : g.y1}
+                  x2={g.horizontal ? g.x2 : g.x2 + o}
+                  y2={g.horizontal ? g.y2 + o : g.y2}
+                  stroke="#4fe0c4"
+                  strokeWidth={2}
+                  strokeOpacity={opacity}
+                />
+              ))}
+            </g>
           );
         })}
         {nodes.map((n) => {
-          const g = boxOf(n, nodeShape);
-          if (nodeShape === "router") {
+          const shape = shapeOf(n);
+          const g = boxOf(n, shape);
+          if (shape === "switch" || shape === "host") {
+            return (
+              <g key={n.id}>
+                {shape === "switch" ? (
+                  <Switch cx={g.cx} my={g.my} muted={n.muted} />
+                ) : (
+                  <Host cx={g.cx} my={g.my} muted={n.muted} />
+                )}
+                <text
+                  x={g.cx}
+                  y={g.bottom + 15}
+                  textAnchor="middle"
+                  fontFamily="var(--font-body)"
+                  fontSize={13.5}
+                  fontWeight={600}
+                  fill="#e8e6df"
+                >
+                  {n.name}
+                </text>
+                {toLines(n.sublabel).map((line, i) => (
+                  <text
+                    key={i}
+                    x={g.cx}
+                    y={g.bottom + 28 + i * 12}
+                    textAnchor="middle"
+                    fontFamily="var(--font-mono)"
+                    fontSize={9}
+                    fill="#5d6675"
+                  >
+                    {line}
+                  </text>
+                ))}
+              </g>
+            );
+          }
+          if (shape === "router") {
             return (
               <g key={n.id}>
                 <Router cx={g.cx} my={g.my} muted={n.muted} />
@@ -390,6 +538,42 @@ export function ASTopology({
                   {line}
                 </text>
               ))}
+            </g>
+          );
+        })}
+        {/*
+          * Link labels last, so they sit above node text rather than under it.
+          * On a stacked (vertical) link the midpoint can fall inside the upper
+          * node's sublabels, so the label is placed below their real extent.
+          */}
+        {links.map((lk, i) => {
+          if (!lk.label) return null;
+          const g = linkGeom(lk);
+          if (!g) return null;
+          let mx = (g.x1 + g.x2) / 2;
+          let my = (g.y1 + g.y2) / 2;
+          if (g.stacked) {
+            const upper = g.a.row < g.b.row ? g.a : g.b;
+            const lower = g.a.row < g.b.row ? g.b : g.a;
+            const clearTop = nodeExtent(upper, shapeOf(upper)).bottom + 6;
+            const clearBottom = boxOf(lower, shapeOf(lower)).top - 6;
+            if (clearBottom - clearTop >= 14) my = (clearTop + clearBottom) / 2;
+            mx = g.x1;
+          }
+          const labelW = lk.label.length * 5.3 + 10;
+          return (
+            <g key={`lbl-${i}`}>
+              <rect x={mx - labelW / 2} y={my - 7.5} width={labelW} height={15} rx={3} fill="#0a0c10" />
+              <text
+                x={mx}
+                y={my + 3.5}
+                textAnchor="middle"
+                fontFamily="var(--font-mono)"
+                fontSize={9.5}
+                fill="#9aa3af"
+              >
+                {lk.label}
+              </text>
             </g>
           );
         })}

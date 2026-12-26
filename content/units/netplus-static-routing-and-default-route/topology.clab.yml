@@ -1,0 +1,125 @@
+# Lab name -> containers are named
+# clab-netplus-static-routing-and-default-route-<node>.
+#
+# ============================ TO-CONFIRM ============================
+# This lab has NOT been run through a `containerlab deploy`. Confirm all
+# of the following on a Linux + Docker host during verification:
+#
+#   1. IMAGE: alpine:3.22 is the only tag verified in this repo (see
+#      content/units/snmp-observe-a-walk). The base image ships busybox
+#      only, so every node `apk add`s its tools at boot, which needs CDN
+#      reachability from inside the lab. A pre-baked image is the fix.
+#   2. PACKAGES: iproute2 (busybox `ip` has no `-j` JSON output and no
+#      `metric` handling worth relying on), iputils, jq. TO-CONFIRM.
+#   3. PRIVILEGES: all three routers set net.ipv4.ip_forward, which needs
+#      a writable /proc/sys.
+#   4. MANAGEMENT DEFAULT ROUTE: containerlab attaches eth0 to its own
+#      management network with a default route out of it. Every boot.sh
+#      deletes it. It matters more in a routing lab than anywhere else:
+#      with it in place, a router with NO static routes at all can still
+#      look like it is forwarding, and the lab would grade nothing. This
+#      is what objective `no-management-leak` exists to catch.
+#   5. INTERFACE NAMING: each node's veths are assumed to appear under the
+#      exact names given in the `endpoints` below. Note that r3 uses eth1,
+#      eth2 and eth3 with eth3 facing r1, and that the r1-r3 backup link is
+#      declared LAST while still claiming eth3 on both ends.
+#   6. LINK-DOWN ROUTE WITHDRAWAL IS THE LEAST CERTAIN PART OF THIS LAB,
+#      and the failover step depends entirely on it. When `ip link set eth2
+#      down` runs on r1, the kernel must stop using the metric-100 route
+#      whose gateway sits on eth2 so the metric-200 route can take over.
+#      Confirm BOTH of these:
+#        a) whether the kernel REMOVES such a route from the main table on
+#           admin-down (expected) or merely flags it, and
+#        b) whether it is restored when the link comes back up (expected
+#           NOT to be, for a manually added gateway route; connected routes
+#           do come back). The lab's troubleshooting section and the
+#           restore step both tell the learner to re-add it.
+#      Each router therefore also sets
+#      net.ipv4.conf.all.ignore_routes_with_linkdown=1, which is the knob
+#      that makes a route over a carrier-down interface lose FIB selection.
+#      TO-CONFIRM that the sysctl exists in the host kernel and applies to
+#      a veth peer that lost carrier because the FAR end was downed.
+#
+# Every node's `cmd` guards its own bind mount: Docker silently creates
+# the host side of a bind as an empty DIRECTORY when it cannot see the
+# source path, so without this a node boots on defaults, silently.
+# ===================================================================
+
+name: netplus-static-routing-and-default-route
+
+topology:
+  nodes:
+    # h1 = the LAN A host. Fully configured: 10.0.10.11/24, default via r1.
+    # Nothing here is the learner's job, so a failed ping is always routing.
+    h1:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/h1/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - on macOS this happens when the lab directory sits outside the
+        paths your Docker VM shares (usually only your home directory).
+        Move the lab under your home directory and redeploy.';
+        exit 1; fi; exec sh /boot.sh"
+
+    # r1 = the LAN A edge router. Addressed and forwarding; its static
+    # routes, including the floating backup, are the learner's job.
+    r1:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/r1/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+    # r2 = the middle router on the PRIMARY path. Transit only, no LAN.
+    r2:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/r2/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+    # r3 = the LAN B edge router. Needs the mirror image of r1's routes,
+    # including its own floating backup for the return path.
+    r3:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/r3/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+    # h2 = the LAN B host. Fully configured: 10.0.30.11/24, default via r3.
+    h2:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/h2/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+  links:
+    # LAN A          h1 eth1 <----> r1 eth1    10.0.10.0/24
+    - endpoints: ["h1:eth1", "r1:eth1"]
+    # primary leg 1  r1 eth2 <----> r2 eth1    10.0.12.0/24
+    - endpoints: ["r1:eth2", "r2:eth1"]
+    # primary leg 2  r2 eth2 <----> r3 eth1    10.0.23.0/24
+    - endpoints: ["r2:eth2", "r3:eth1"]
+    # LAN B          r3 eth2 <----> h2 eth1    10.0.30.0/24
+    - endpoints: ["r3:eth2", "h2:eth1"]
+    # BACKUP, direct r1 eth3 <----> r3 eth3    10.0.13.0/24
+    # Declared last, but it is the SHORT way between the two LANs. The long
+    # way through r2 is deliberately the primary; see content.mdx.
+    - endpoints: ["r1:eth3", "r3:eth3"]

@@ -1,0 +1,204 @@
+# Solution: Services Capstone
+
+## The design in one paragraph
+
+One server, one relay, four segments. `svc` runs a single dnsmasq that is simultaneously the DHCP server for every client subnet and the authoritative DNS for `lab.example`, plus a chronyd that serves time. `r1` runs a second dnsmasq that is a relay and nothing else: it turns the broadcast a client shouts on its own segment into a unicast addressed to `svc`, stamped with the address of the interface it came in on. That stamp is the entire scope-selection mechanism. Everything else in this lab, the reservation, the forward and reverse records, the options, is content the one server hands out once the relay has let the conversation happen at all.
+
+## What each node needs
+
+| Node | Role | What it runs | What it must be told |
+|---|---|---|---|
+| `svc` | the one server | dnsmasq (DHCP + DNS), chronyd | two dynamic scopes, one static scope, per-scope router, global DNS / domain / NTP options, `host-record` for app, `dhcp-host` for app's MAC, `allow` and `local stratum 10` |
+| `r1` | relay | dnsmasq in relay mode, DNS off | one `dhcp-relay` line per client-facing interface |
+| `h1`, `h2` | clients | busybox udhcpc | nothing; they were already asking |
+| `app` | server | nothing | nothing on the node itself; its name and its reservation live on `svc` |
+
+Completed configs: `solution/svc/dnsmasq.conf`, `solution/svc/chrony.conf`, `solution/svc/boot.sh`, `solution/r1/boot.sh`.
+
+## Why a relay is needed at all
+
+A client with no address cannot send a unicast, because it has no source address to put in one and no idea who it would be addressing. So DHCP starts with a broadcast: DISCOVER, to 255.255.255.255, from 0.0.0.0. That is the only thing a host with no configuration can say.
+
+Broadcasts stop at the router. That is not a limitation to be worked around, it is the definition of a broadcast domain, and it is most of the reason routers exist. It also means that in this topology, where containerlab gives every link its own segment, a DISCOVER from `h2` on `192.168.70.0/24` physically cannot reach a server on `192.168.60.0/24`. No amount of correct server configuration changes that. The server never hears the question.
+
+A relay agent, which most vendors call an IP helper address, is the fix. `r1` listens for DHCP broadcasts on the client-facing interfaces, and instead of dropping them it re-sends each one as a unicast to the server address you named:
+
+```
+dhcp-relay=192.168.61.1,192.168.60.10
+dhcp-relay=192.168.70.1,192.168.60.10
+dhcp-relay=192.168.71.1,192.168.60.10
+```
+
+One line per segment, not one line for the router. The local address on the left does two jobs at once, and that double duty is the thing worth understanding.
+
+## How the server picks the right scope
+
+The left-hand address picks which interface to listen on. It also becomes the **giaddr** field, the gateway-address stamp, in every request forwarded from that interface.
+
+When `svc` receives a relayed request, the packet no longer looks like a broadcast from nowhere. It looks like a unicast from `192.168.70.1`, and it carries giaddr `192.168.70.1`. The server asks a single question: which of my configured ranges contains that address? `192.168.70.1` falls inside `192.168.70.50` to `192.168.70.150`, so the request is served from that scope, with that scope's gateway option.
+
+That is the whole mechanism. It is why the relay must stamp the address of the interface the broadcast arrived on rather than any other address it owns, and it is why a relay with the wrong local address produces the confusing failure where clients get leases from the wrong subnet and cannot reach anything.
+
+It is also why the per-scope gateway option has to be tagged:
+
+```
+dhcp-range=set:seg70,192.168.70.50,192.168.70.150,255.255.255.0,12h
+dhcp-option=tag:seg70,option:router,192.168.70.1
+```
+
+`set:` names the scope, `tag:` aims an option at it. The gateway is different on every segment, so option 3 cannot be global. The resolver, the domain and the NTP server are the same everywhere, so those are stated once with no tag.
+
+One more subtlety: option 6 is stated explicitly rather than left to dnsmasq's default. dnsmasq's default answer for "where is your DNS server" is the address of the interface the request arrived on, and a relayed request did not arrive on the client's interface at all. Leave it implicit and clients can end up pointed somewhere unhelpful.
+
+## Why one server is better than two
+
+The obvious way to dodge all of the above is to run a DHCP server on `r1` instead of a relay. It is directly attached to all four segments, so it needs no relaying, and clients would get leases immediately.
+
+It would also be the wrong answer, and the objective `lease-came-from-the-one-server` exists to say so. The DHCP server identifier, option 54, is set by whoever actually issued the lease, and it would name `r1` rather than `192.168.60.10`.
+
+The reason this matters outside the lab is not purity, it is that DHCP state is the address plan. A second server is a second copy of the address plan, and copies drift. Two servers with overlapping scopes hand the same address to two hosts. Two servers with different option sets give half the estate the wrong resolver. Two servers means someone must remember to change both when a DNS server moves, and the failure when they forget appears weeks later on whichever subnet was served by the one nobody updated.
+
+Relaying costs one line per segment on the router and keeps exactly one copy of the truth. That is the trade the real world makes, which is why the exam expects you to know what an IP helper address is.
+
+## The reservation, and how to prove it
+
+`app` boots with a static address, because that is how it was built before anyone stood up a services host. The spec still asks for a reservation, and the reason is that a statically typed address is invisible to the server: nothing stops the DHCP pool handing `192.168.71.40` to some other machine that asks nicely.
+
+```
+dhcp-range=set:seg71,192.168.71.0,static,255.255.255.0,12h
+dhcp-host=<app's MAC>,app,192.168.71.40
+```
+
+Two lines, and the first one is the one people forget. A `dhcp-host` reservation naming a subnet the server has no range for is never served, because dnsmasq does not believe that subnet exists. The `static` keyword declares the subnet with no dynamic pool at all: serve this segment, but only to hosts named explicitly. That is also exactly what you want on a server VLAN.
+
+The MAC cannot be shipped filled in, because containerlab assigns a new one on every deploy. Read the real one:
+
+```bash
+docker exec -it clab-netplus-services-capstone-app ip -j link show eth1 | jq -r '.[0].address'
+```
+
+To prove the reservation actually works rather than merely existing, make `app` ask. Temporarily:
+
+```bash
+docker exec -it clab-netplus-services-capstone-app sh -c 'ip addr flush dev eth1 && udhcpc -i eth1 -q'
+docker exec -it clab-netplus-services-capstone-app ip -brief addr show eth1
+```
+
+If it comes back with `192.168.71.40`, the reservation is real. Note that this needs the relay line for `eth4` as well, which is why `solution/r1/boot.sh` has three relay statements rather than the two the client segments strictly require.
+
+## Forward and reverse as one fact
+
+```
+host-record=app.lab.example,192.168.71.40
+```
+
+`host-record` creates both the A record and the matching PTR. Writing them as two separate statements works too, and is how most people first do it, and is also why the single most common DNS fault in the wild is a name that resolves while its address does not resolve back. Two statements can drift. One cannot.
+
+The reverse objective asserts with `contains` rather than `equals`, because a PTR answer carries a trailing dot. That dot is a fully-qualified name behaving correctly, not a defect, and grading on it would be grading trivia.
+
+## NTP, and why the clock is not graded
+
+This is the part of the lab that a less honest version would fake.
+
+**A container cannot set its clock.** It shares the host kernel's clock, and the kernel is not going to let a container move it. There is no way in this environment to start a node with a deliberately wrong time and then watch NTP correct it, and any lab that claims to show you that is showing you something else.
+
+So the NTP requirement here is graded on the two things that are real and that are, as it happens, the two things that actually break in production:
+
+1. **The client was told where the time source is.** DHCP option 42, carrying `192.168.60.10`, recorded in the lease. A time server nobody was told about serves nobody.
+2. **The client can reach it and it answers.** A one-shot query from the client that gets a response.
+
+Neither of those asserts that any node knows what time it is, and no objective in `tasks.yaml` does either.
+
+The server side has two lines that are easy to miss and that account for most "NTP is not working" tickets:
+
+```
+allow 192.168.0.0/16
+local stratum 10
+```
+
+`allow` is required because chronyd is a client-only daemon by default. Freshly installed, it will happily synchronise itself and answer nobody, which presents as a server that is running, listening, and silent.
+
+`local stratum 10` is required because chronyd refuses to serve time it does not trust. With no upstream to synchronise against, and no ability to set its own clock, it trusts nothing, and it answers every client with the NTP equivalent of "do not listen to me". `local` says: serve my own clock anyway, and advertise it as stratum 10, far enough down that any real source would win if one ever appeared. This is a genuinely useful production pattern for isolated networks, and it is the only thing that makes a time server possible in an environment like this one.
+
+## The commands, in order
+
+Build the relay before the scopes. A server with perfect scopes and no relay looks exactly like a server with no scopes, because in both cases nothing arrives.
+
+```bash
+# 1. Read app's MAC, which is different on every deploy.
+docker exec -it clab-netplus-services-capstone-app ip -j link show eth1 | jq -r '.[0].address'
+
+# 2. Put the answers into the config files, then redeploy so they persist:
+#    solution/r1/boot.sh      -> configs/r1/boot.sh
+#    solution/svc/boot.sh     -> configs/svc/boot.sh
+#    solution/svc/dnsmasq.conf -> configs/svc/dnsmasq.conf   (fill in the MAC)
+#    solution/svc/chrony.conf  -> configs/svc/chrony.conf
+containerlab destroy -t topology.clab.yml
+containerlab deploy -t topology.clab.yml
+
+# 3. Watch the exchange arrive, which is the fastest way to see a relay work.
+docker logs -f clab-netplus-services-capstone-svc
+```
+
+The topology binds `configs/`, not `solution/`, so copying the files over is what makes the answer survive a teardown. Live edits to `/etc/dnsmasq.conf` inside the container work for experimenting, followed by a `docker restart` of the node, but they do not survive `containerlab destroy`.
+
+## Reading your own work
+
+Relay first, because nothing downstream can work without it:
+
+```bash
+docker logs clab-netplus-services-capstone-svc | grep -i dhcp
+```
+
+With `log-dhcp` set, the server logs each DISCOVER, OFFER, REQUEST and ACK, and it logs the relay address it used to choose the scope. If nothing appears at all, the relay is not forwarding. If requests appear but are refused, they are arriving with a giaddr that matches no range.
+
+Then the lease from the client's side:
+
+```bash
+docker exec -it clab-netplus-services-capstone-h2 cat /var/lib/udhcpc.env
+```
+
+That file is written by the client's event script at lease time and holds the whole offer: address, gateway, DNS, domain, NTP server, and the server identifier that says who issued it. It is the single most useful artifact in this lab, because it separates "the server did not tell me" from "the server told me and I ignored it".
+
+Then the server's own view:
+
+```bash
+docker exec -it clab-netplus-services-capstone-svc cat /var/lib/misc/dnsmasq.leases
+```
+
+Then DNS, both directions, through the resolver the client was handed rather than one you named:
+
+```bash
+docker exec -it clab-netplus-services-capstone-h2 cat /etc/resolv.conf
+docker exec -it clab-netplus-services-capstone-h2 dig +short app.lab.example
+docker exec -it clab-netplus-services-capstone-h2 dig +short -x 192.168.71.40
+```
+
+If `dig @192.168.60.10 app.lab.example` works and plain `dig app.lab.example` does not, the record exists and the client was never pointed at it. Those are different faults with the same symptom.
+
+## The objectives
+
+Every assertion is schema-derived and **TO-CONFIRM** (see `tasks.yaml`):
+
+1. `local-client-got-a-lease`: h1 holds an address in `192.168.61.0/24`.
+2. `relayed-client-got-a-lease`: h2 holds an address in `192.168.70.0/24`.
+3. `lease-came-from-the-one-server`: h2's lease names `192.168.60.10` as the issuing server.
+4. `clients-have-a-working-resolver`: from h2, `app.lab.example` resolves to `192.168.71.40`.
+5. `reverse-lookup-works`: from h2, `192.168.71.40` resolves back to `app.lab.example`.
+6. `clients-were-handed-an-ntp-server`: h2 received option 42 naming `192.168.60.10` and can reach it. The clock is not asserted.
+7. `no-management-leak` (negative): h2 has no default route out `eth0`.
+
+Objective 3 is what makes the relay compulsory rather than optional: a second DHCP server on `r1` passes objectives 1 and 2 and fails this one. Objective 7 matters more here than in most labs, because containerlab's management network carries a working DNS resolver, and a client that kept its management default route passes objectives 4 and 5 without any of this work being done.
+
+## Honesty note
+
+This lab has **not been deployed**. Every command and every output above is derived from documented dnsmasq, busybox and chrony behaviour rather than observed on a live run, and is flagged **TO-CONFIRM**.
+
+Four things carry real uncertainty, in descending order:
+
+1. **DHCP relay inside containerlab.** Objectives 1 through 6 are all downstream of dnsmasq's relay mode working: binding to the client-facing interfaces, receiving a broadcast, and unicasting it onward with a usable giaddr stamp. If it cannot be made to work, this lab needs redesigning rather than debugging.
+2. **busybox udhcpc behaviour**: its flags, whether it retries indefinitely, and the names of the variables it exports to an event script. Objectives 3 and 6 read `serverid` and `ntpsrv` from that environment.
+3. **`/etc/resolv.conf` being a Docker bind mount.** The stock busybox client script renames a temp file over it, which fails on a mount point, so the lab's script truncates and appends in place. If objective 4 fails while an explicitly targeted query succeeds, this is why.
+4. **chrony in a container**: the package name, the config path, `local stratum 10` being enough to serve while unsynchronised, and `chronyd -Q` working as a one-shot client query.
+
+See the TO-CONFIRM blocks in `topology.clab.yml` and `tasks.yaml` for the full list.

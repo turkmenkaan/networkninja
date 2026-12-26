@@ -1,0 +1,12 @@
+id: snmp-v3-security-model
+type: lesson
+title: "SNMPv3: Users, Not Passwords on a Postcard"
+summary: "How the User-based Security Model replaces community strings with real users, authentication, encryption and replay protection."
+path: snmp-fundamentals
+module: snmp-v3-security
+difficulty: intermediate
+estimated_minutes: 14
+prerequisites: [snmp-polling-capstone]
+tags: [snmp, snmpv3, usm, security, fundamentals]
+status: published
+version: 1

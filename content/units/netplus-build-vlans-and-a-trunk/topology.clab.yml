@@ -1,0 +1,128 @@
+# Lab name -> containers are named clab-netplus-build-vlans-and-a-trunk-<node>.
+#
+# ============================ TO-CONFIRM ============================
+# This lab has NOT been run through a `containerlab deploy`. Confirm all
+# of the following on a Linux + Docker host during verification:
+#
+#   1. IMAGE: alpine:3.22 is the only tag verified in this repo (see
+#      content/units/snmp-observe-a-walk). The base image ships busybox
+#      only, so every node `apk add`s its tools at boot, which needs CDN
+#      reachability from inside the lab. A pre-baked image is the fix.
+#   2. PACKAGES: iproute2 (busybox has no `bridge` command at all, and
+#      busybox `ip` has no `-j` JSON output), iputils on the hosts, jq
+#      everywhere a check runs, and tcpdump on the switches for the
+#      capture step. TO-CONFIRM: package names and the CDN dependency.
+#   3. VLAN FILTERING INSIDE A CONTAINER IS THE LEAST CERTAIN PART OF
+#      THIS LAB. `ip link add ... type bridge vlan_filtering 1` needs the
+#      8021q/bridge VLAN support present in the host kernel and enough
+#      privilege for the container to create and configure a bridge. The
+#      curriculum doc lists this as an open Module 3 question. If it
+#      fails, every objective here fails with it, so confirm this first:
+#        ip link add name t0 type bridge vlan_filtering 1 && bridge vlan show
+#   4. SWITCHES ARE ORDINARY CONTAINER NODES, not containerlab's `bridge`
+#      kind. The `bridge` kind wants a bridge that already exists on the
+#      host, which would break one-command deploy. Each switch builds its
+#      own bridge inside itself instead.
+#   5. MANAGEMENT DEFAULT ROUTE: containerlab attaches eth0 to its own
+#      management network with a default route out of it. Every boot.sh
+#      deletes it. Without that, a host with no VLAN path at all can
+#      still look like it has one, and the lab would lie.
+#   6. INTERFACE NAMING: each node's veths are assumed to appear with the
+#      names given in the link endpoints below, and to be free of any
+#      containerlab-assigned address once flushed.
+#   7. TCPDUMP ON A BRIDGE PORT: whether the 802.1Q tag is visible in the
+#      capture depends on where the tag lives at capture time (in the
+#      frame bytes or in skb metadata). The capture step is teaching
+#      only. Nothing in tasks.yaml grades tcpdump.
+#
+# Every node's `cmd` guards its own bind mount: Docker silently creates
+# the host side of a bind as an empty DIRECTORY when it cannot see the
+# source path, so without this a node boots on defaults, silently.
+# ===================================================================
+
+name: netplus-build-vlans-and-a-trunk
+
+topology:
+  nodes:
+    # sw1 = left switch. A VLAN-filtering Linux bridge lives INSIDE this
+    # container. eth1 and eth2 face hosts, eth3 faces sw2.
+    sw1:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/sw1/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - on macOS this happens when the lab directory sits outside the
+        paths your Docker VM shares (usually only your home directory).
+        Move the lab under your home directory and redeploy.';
+        exit 1; fi; exec sh /boot.sh"
+
+    # sw2 = right switch. Same build, same three ports, same job.
+    sw2:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/sw2/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+    # h1 = VLAN 10, left side. Fully addressed at boot: the host side is
+    # not the exercise here, the switches are.
+    h1:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/h1/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+    # h2 = VLAN 20, left side.
+    h2:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/h2/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+    # h3 = VLAN 10, right side. h1's partner across the trunk.
+    h3:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/h3/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+    # h4 = VLAN 20, right side. h2's partner across the trunk.
+    h4:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/h4/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+  links:
+    # VLAN 10, left    h1 eth1 <----> sw1 eth1   access
+    - endpoints: ["h1:eth1", "sw1:eth1"]
+    # VLAN 20, left    h2 eth1 <----> sw1 eth2   access
+    - endpoints: ["h2:eth1", "sw1:eth2"]
+    # THE TRUNK        sw1 eth3 <---> sw2 eth3   802.1Q, VLANs 10 and 20 tagged
+    - endpoints: ["sw1:eth3", "sw2:eth3"]
+    # VLAN 10, right   h3 eth1 <----> sw2 eth1   access
+    - endpoints: ["h3:eth1", "sw2:eth1"]
+    # VLAN 20, right   h4 eth1 <----> sw2 eth2   access
+    - endpoints: ["h4:eth1", "sw2:eth2"]

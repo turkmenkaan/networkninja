@@ -1,0 +1,21 @@
+id: netplus-switching-capstone
+type: lab
+title: "Switching Capstone"
+summary: "Two switches, four hosts, one router and a written spec. Three VLANs, one trunk, routing between exactly two of them, and one segment that must stay walled off."
+path: network-plus-labs
+module: switching
+difficulty: intermediate
+estimated_minutes: 35
+prerequisites: [netplus-broken-vlan-trunk]
+tags: [network-plus, lab, challenge, vlan, trunking, inter-vlan-routing]
+mode: challenge
+
+# Ignored in Tier 1; consumed by the Tier 2 runner for scheduling/sizing.
+runtime:
+  nodes: 7
+  est_ram_mb: 896
+  images: [alpine]
+  est_boot_seconds: 35
+
+status: published
+version: 1

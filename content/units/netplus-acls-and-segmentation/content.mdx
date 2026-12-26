@@ -1,0 +1,283 @@
+# ACLs and Segmentation
+
+Three zones, one firewall, and a starting configuration that permits absolutely everything.
+
+That last part is deliberate and worth sitting with. Routing in this lab works perfectly from the first boot, in every direction, including directions that should make you uncomfortable: the screened subnet can open a connection to the trusted LAN, and so can the internet. Nothing is stopping any of it, because an empty firewall is not a firewall. It is a router with ambitions.
+
+You are going to fix that one rule at a time, and the order you do it in matters more than the rules themselves. Along the way the network will break in a way that looks like your rule is wrong when it is actually correct, and the fix for that is the single most useful idea in the unit.
+
+## Topology
+
+<ASTopology
+  eyebrow="Lab topology"
+  nodes={[
+    { id: "h1", name: "h1", shape: "host", sublabel: ["internal file server", "192.168.10.11/24", "httpd on :80"], col: 0, row: 1 },
+    { id: "fw", name: "fw", shape: "router", sublabel: ["eth1 192.168.10.1", "eth2 192.168.20.1", "eth3 203.0.113.1"], col: 1, row: 1 },
+    { id: "web", name: "web", shape: "host", sublabel: ["published web server", "192.168.20.20/24", "httpd on :80 and :8080"], col: 2, row: 0 },
+    { id: "net", name: "net", shape: "host", sublabel: ["the internet", "203.0.113.10/24", "httpd on :80"], col: 2, row: 2 },
+  ]}
+  links={[
+    { from: "h1", to: "fw", label: "192.168.10.0/24" },
+    { from: "fw", to: "web", label: "192.168.20.0/24" },
+    { from: "fw", to: "net", label: "203.0.113.0/24" },
+  ]}
+  groups={[
+    { nodes: ["h1"], label: "Trusted LAN" },
+    { nodes: ["web"], label: "Screened subnet" },
+    { nodes: ["net"], label: "Untrusted outside" },
+  ]}
+  legend="One firewall, three zones, and exactly one door between any two of them."
+  caption={<>Every interface is addressed, forwarding is on, and every node routes correctly. The only thing that will ever stand between two zones is the ruleset on fw, which is what makes each probe in this lab a test of a rule rather than a test of the topology.</>}
+/>
+
+Two details in that diagram are load bearing rather than decorative.
+
+**h1 runs a web server.** Two objectives check that nothing outside the trusted LAN can reach TCP 80 on h1. If nothing were listening there, those probes would fail with connection refused even with the firewall wide open, and both objectives would pass while proving nothing at all. Call it the internal file server: the thing in the trusted zone that other zones must never be able to open a connection to.
+
+**`net` has a route into private space.** In this path's NAT labs, `net` deliberately has no route toward `192.168.0.0/16`, so reachability can only come from translation. There is no translation here at all, and the subject is filtering. If `net` could not route back, then "the outside cannot reach the trusted LAN" would be true before you wrote a single rule.
+
+## Deploy the lab
+
+Download the lab and unzip it. From inside the unzipped folder:
+
+```bash
+containerlab deploy -t topology.clab.yml
+```
+
+Four nodes install tools at boot, so give it half a minute. The node names are long, so set a shortcut:
+
+```bash
+export L=clab-netplus-acls-and-segmentation
+docker exec -it $L-fw ip -brief addr show
+docker exec -it $L-fw nft list ruleset
+```
+
+```
+lo               UNKNOWN        127.0.0.1/8
+eth0             UP             172.20.20.2/24
+eth1             UP             192.168.10.1/24
+eth2             UP             192.168.20.1/24
+eth3             UP             203.0.113.1/24
+```
+
+Three zones, three addresses, and `nft list ruleset` prints nothing whatsoever. That empty output is the starting line.
+
+## Step 1: Prove how bad it is right now
+
+Before you write policy, find out what the current policy permits. Start with the flows that are supposed to work:
+
+```bash
+docker exec -it $L-h1 curl -sS -m 5 http://192.168.20.20/
+docker exec -it $L-net curl -sS -m 5 http://192.168.20.20/
+```
+
+Both return a page. Fine. Now the flows that are not supposed to work:
+
+```bash
+docker exec -it $L-web curl -sS -m 5 http://192.168.10.11/
+docker exec -it $L-net curl -sS -m 5 http://192.168.10.11/
+```
+
+```
+h1: the internal file server on 192.168.10.11 (trusted LAN)
+```
+
+**The internet just read a file off a server in your trusted LAN.** So did the web server in the screened subnet, which is the host most likely to be compromised in this entire topology. Nothing is misconfigured; there is simply no configuration. Every ACL you have ever seen exists because this is the default.
+
+## Step 2: Deny everything, on purpose
+
+nftables has no filter table until you make one. Create it, then hang a chain on the kernel's **forward** hook, the one that sees traffic passing through this box between two interfaces:
+
+```bash
+docker exec -it $L-fw nft add table ip filter
+docker exec -it $L-fw nft 'add chain ip filter forward { type filter hook forward priority filter ; policy drop ; }'
+```
+
+Now re-run any probe from step 1:
+
+```bash
+docker exec -it $L-h1 curl -sS -m 5 http://192.168.20.20/
+```
+
+```
+curl: (28) Operation timed out after 5001 milliseconds with 0 bytes received
+```
+
+Everything is broken, including the things that were working a second ago. **That is correct.** `policy drop` is the implicit deny every ACL ends with, except here it is not implicit: it is the chain's stated default, applied to anything that reaches the bottom without matching an accept. A firewall starts by denying everything, and you permit your way back out.
+
+> **Drop, not reject, and this changes how you work.** A dropped packet is answered with silence, so a blocked probe hangs until it gives up. A rejected one gets an ICMP error or a TCP reset and fails instantly. Every probe in this lab carries a timeout (`curl -m 5`) for exactly this reason. Leave the timeout off and a correctly working firewall looks like a frozen terminal.
+
+## Step 3: Permit one flow, then stop and look
+
+The policy, in words:
+
+1. The trusted LAN may reach the screened subnet's web server on TCP 80.
+2. The trusted LAN may reach the outside.
+3. The outside may reach the screened subnet's web server on TCP 80, and nothing else.
+4. The screened subnet may not initiate anything into the trusted LAN.
+
+Write rule 1 only, then test. Do not type ahead, because the test is supposed to fail in an interesting way and you will miss it.
+
+```bash
+docker exec -it $L-fw nft add rule ip filter forward iifname "eth1" oifname "eth2" ip daddr 192.168.20.20 tcp dport 80 accept
+docker exec -it $L-h1 curl -sS -m 5 http://192.168.20.20/
+```
+
+```
+curl: (28) Operation timed out after 5001 milliseconds with 0 bytes received
+```
+
+**Still broken.** Read your rule again, because it is not wrong. Traffic arriving on the trusted interface, leaving toward the screened subnet, addressed to that one host on that one port, is accepted. The request matched. The request arrived. The web server answered.
+
+Then the reply arrived on `eth2` heading out `eth1`, matched nothing at all, fell to the bottom of the chain, and `policy drop` ate it.
+
+Every rule you write describes traffic in one direction. Every useful conversation happens in two.
+
+## Step 4: The one rule that fixes every reply you will ever allow
+
+The tempting fix is a mirror-image permit for each flow: `iifname "eth2" oifname "eth1" tcp sport 80 accept`. It works. It also doubles your ruleset, and it quietly permits anything in the screened subnet to reach the trusted LAN as long as it sends from port 80, which is trivial for an attacker who owns that host. Do not do that.
+
+```bash
+docker exec -it $L-fw nft insert rule ip filter forward ct state established,related accept
+docker exec -it $L-h1 curl -sS -m 5 http://192.168.20.20/
+```
+
+```
+web: the screened subnet web server on 192.168.20.20
+```
+
+One rule, every direction, permanently. It permits a packet because it belongs to a conversation this firewall already decided to allow, which is what **stateful** means. `related` additionally covers associated traffic such as the ICMP errors that make path MTU discovery work.
+
+Note `insert` rather than `add`. `insert` puts the rule at the **top** of the chain, which is where it belongs: it is the most frequently matched rule in any real firewall, and putting it first means everything below it only ever sees genuinely new connections.
+
+And notice what it does not do. It never lets anybody **start** a conversation. That single property is what makes the rest of the policy expressible at all.
+
+Now add the other two permits and test each:
+
+```bash
+docker exec -it $L-fw nft add rule ip filter forward iifname "eth1" oifname "eth3" accept
+docker exec -it $L-h1 ping -c 3 203.0.113.10
+
+docker exec -it $L-fw nft add rule ip filter forward iifname "eth3" oifname "eth2" ip daddr 192.168.20.20 tcp dport 80 accept
+docker exec -it $L-net curl -sS -m 5 http://192.168.20.20/
+```
+
+That third rule is the one people hesitate over, because permitting the internet to reach one of your servers feels like the opposite of security. It is the entire point of the zone. The server is published **because** it is the one that will eventually be compromised, and it sits where that compromise cannot become a connection into the trusted LAN. Permit it to one host on one port, never to the zone.
+
+Prove the narrowness is real:
+
+```bash
+docker exec -it $L-net curl -sS -m 5 http://192.168.20.20:8080/
+```
+
+That hangs. Same host, same source, different port, and the permit does not cover it. A rule that named only `ip daddr` would have published every service that machine runs now or ever will.
+
+## Step 5: Write the deny you already have
+
+```bash
+docker exec -it $L-fw nft add rule ip filter forward iifname "eth2" oifname "eth1" drop
+```
+
+Test that you did not just break the page you published:
+
+```bash
+docker exec -it $L-h1 curl -sS -m 5 http://192.168.20.20/
+docker exec -it $L-web curl -sS -m 5 http://192.168.10.11/
+```
+
+The first still works. The second hangs. Now look at where that rule landed:
+
+```bash
+docker exec -it $L-fw nft list ruleset -a
+```
+
+`add` appends, so the drop sits at the **bottom**, below the `ct state` rule. That ordering is not a detail, it is the rule working at all. Move it above the `ct state` rule and it eats the web server's replies to the trusted LAN, and the page you just permitted stops loading. Chains are evaluated top to bottom and the first terminal match wins.
+
+You will also notice this rule changes no behaviour: `policy drop` already denied that traffic. **Write it anyway.** A deny you can point at is a deny you can audit, log, and explain to somebody holding a compliance checklist:
+
+```
+iifname "eth2" oifname "eth1" log prefix "screened-to-trusted " drop
+```
+
+The implicit deny is a safety net. It is never a statement of intent.
+
+## Step 6: Close what the host does not need
+
+The firewall now blocks TCP 8080 from outside. That is one control, owned by whoever administers the firewall. The other control is not running the service at all.
+
+```bash
+docker exec -it $L-web ss -ltn
+```
+
+```
+State   Recv-Q  Send-Q  Local Address:Port  Peer Address:Port
+LISTEN  0       9             0.0.0.0:80         0.0.0.0:*
+LISTEN  0       9             0.0.0.0:8080       0.0.0.0:*
+```
+
+That 8080 listener is a leftover admin page nobody needs. Close it, and keep port 80 up:
+
+```bash
+docker exec -it $L-web sh -c 'kill $(pgrep -f "httpd -p 8080")'
+docker exec -it $L-web ss -ltn
+```
+
+Only `:80` should remain. Killing both is not hardening, it is an outage.
+
+> **Two controls, not one.** A firewall rule is configuration somebody else owns and somebody else can change. A service that is not running is not configuration at all, it is an absence, and an absence cannot be accidentally set to permit. Defence in depth means the port is shut on the host **and** blocked at the boundary, so either one failing is survivable.
+
+## Verify
+
+✅ **Objective 1:** from `h1`, the screened subnet's web server answers on TCP 80.
+
+✅ **Objective 2:** from `net`, the same server answers on TCP 80.
+
+✅ **Objective 3:** from `h1`, the outside at `203.0.113.10` is reachable.
+
+✅ **Objective 4:** from `web`, TCP 80 on `h1` is **not** reachable.
+
+✅ **Objective 5:** from `net`, TCP 80 on `h1` is **not** reachable.
+
+✅ **Objective 6:** from `net`, TCP 8080 on `web` is **not** reachable, while TCP 80 on the same host is.
+
+✅ **Objective 7:** on `web`, `ss -ltn` no longer shows a listener on TCP 8080.
+
+**Run objective 6 before you do step 6.** Once the 8080 listener is closed, that probe reports unreachable for a second reason and stops telling you anything about the firewall. To re-check it afterwards, restart the listener first:
+
+```bash
+docker exec -it $L-web httpd -p 8080 -h /www-legacy
+```
+
+then re-run objective 6, then close it again.
+
+## Troubleshooting
+
+- **Everything hangs, including flows you permitted.** Check the `ct state established,related accept` rule exists and sits at the TOP of the chain: `nft list ruleset -a`. Without it every reply dies and every probe times out, which looks like all your permits are broken.
+- **`nft` answers "Operation not permitted" or "No such file or directory".** Nothing in this lab can work until this does, and the fix is host-side: the host kernel needs `nf_tables` available, and the node needs `CAP_NET_ADMIN` in its own namespace. This lab's filter hook is separate from the nat hook used in `netplus-configure-nat-and-pat`, so nat working elsewhere is not evidence that filter works here.
+- **`priority filter` is rejected.** Older builds want a number. Use `priority 0`.
+- **A probe returns instantly with "connection refused" rather than hanging.** Nothing is listening on that port, so you are testing the service rather than the firewall. Confirm with `ss -ltn` on the target before trusting the result.
+- **The published page stopped loading after you added the segmentation deny.** That rule is above the `ct state` rule and is eating replies. Move it to the bottom.
+- **A rule looks right and matches nothing.** Check the interface names in it. `iifname` is where the packet arrived and `oifname` is where it is leaving, and a rule naming only one side is usually broader than you meant.
+- **Something works that should be blocked, and no rule explains it.** You may be probing a management address. All four nodes share containerlab's `eth0` bridge, and traffic to a `172.20.20.x` address never passes through `fw` at all. Use lab addresses only.
+- **A node exited instead of running.** Read its logs. A `FATAL: ... is not a regular file` message means a bind mount never landed: Docker silently creates a missing bind source as an empty directory, which on macOS happens when the lab sits outside the folders your Docker VM shares, usually only your home directory.
+- **Your ruleset vanished after `containerlab destroy`.** Live `nft` commands never survive a redeploy. Paste them into the TODO sections of `configs/fw/boot.sh`, or keep the whole policy as one `nft -f -` block the way `solution/fw/boot.sh` does.
+
+## Tear down
+
+```bash
+containerlab destroy -t topology.clab.yml
+```
+
+## What you learned
+
+- **An empty firewall permits everything**, so the first real rule in any policy is the default deny. `policy drop` makes the implicit deny explicit and auditable.
+- **Every rule describes one direction; every conversation needs two.** That asymmetry is why a correct permit still produces a hanging connection.
+- **One stateful rule replaces every return permit you would otherwise write**, and it does so without ever letting anyone start a conversation, which is what makes the rest of the policy possible.
+- **Order is the policy.** The first terminal match wins, so `ct state` belongs at the top and a segmentation deny belongs below it. Moving a line changes what the firewall does without changing what it says.
+- **Drop and reject are different user experiences.** Drop is silence and a timeout; reject is an immediate failure. Always probe with a timeout.
+- **Narrow the rule, not the zone.** Naming a host without naming a port publishes every service that host will ever run.
+- **The screened subnet exists for the compromise you expect.** Its defining rule is not that it is protected but that it cannot open a connection inward.
+- **Write denies you already have.** A rule you can point at can be audited and logged; a default cannot.
+- **Filtering at the boundary and closing the service are two independent controls**, and defence in depth means having both.
+
+**Next:** you wrote that policy, so you know what it is supposed to say. `netplus-broken-firewall-policy` hands you one somebody else wrote, with three faults in it and two tickets that do not mention firewalls at all.

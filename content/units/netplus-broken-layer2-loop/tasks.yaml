@@ -1,0 +1,155 @@
+# Objectives + verification for netplus-broken-layer2-loop (BROKEN mode).
+#
+# These objectives describe the FIXED END STATE. None of them names a fault,
+# points at a file, or says which device is misconfigured, so any correct fix
+# passes and reading this file gives nothing away. Hints nudge toward a METHOD
+# only.
+#
+# The end state being graded:
+#   One flat broadcast domain, 10.0.10.0/24. h1 10.0.10.11, h2 10.0.10.12.
+#   TWO cables between sw1 and sw2 (eth2 and eth3), both still connected.
+#   Exactly one of those two ports forwarding, the other one held back.
+#   Traffic between the hosts clean: replies arriving once, not twice.
+#
+# Objective `both-inter-switch-links-up` exists to close the obvious wrong fix.
+# Unplugging the second cable makes every symptom disappear in about one second
+# and leaves the building with no redundancy at all, which is the thing the
+# weekend work was trying to buy. Paired with `exactly-one-path-forwarding` it
+# forces the real end state: the cable stays in, and the switches themselves
+# decide not to use both paths at once.
+#
+# ============================ TO-CONFIRM ============================
+# NOTHING HERE HAS BEEN RUN. Every assertion is derived from documented tool
+# behaviour and schemas, not from a live deploy. Ranked by how much depends on
+# it:
+#
+#   1. That a Linux bridge inside a containerlab node runs spanning tree at all
+#      (`stp_state` has no precedent in this repo) and that BPDUs cross the
+#      veth pairs. Objectives 2, 4 and 5 all die if it does not.
+#   2. `bridge -j link show` port-state key and spelling. Objective 4 asserts
+#      `.state == "forwarding"` on the two uplink ports. The text form of
+#      `bridge link show` prints an operational state AND an STP state, both
+#      spelled "state", so the JSON key may collide, may carry the operstate,
+#      or may need `-d`. Confirm against real output, and if it is wrong switch
+#      the check to /sys/class/net/<port>/brport/state (0 disabled,
+#      1 listening, 2 learning, 3 forwarding, 4 blocking).
+#   3. `ip -d -j link show dev br0` shape. Objective 5 assumes
+#      `[{"linkinfo":{"info_data":{"stp_state":1,...}}}]`. Confirm the key name
+#      and that `-d` is required to get `info_data` at all.
+#   4. That `ping` prints `(DUP!)` for duplicated replies on whichever ping ends
+#      up first in PATH on alpine:3.22 (iputils prints it; confirm busybox does
+#      not shadow it). Objective 2 greps for `DUP`.
+#   5. Timing. Objective 4 must not be graded while 802.1D is still converging,
+#      which takes roughly 30 to 50 seconds after the topology changes. If the
+#      auto-grader runs objectives back to back, it may need a settle delay
+#      before this one.
+#   6. `ip -j link show` flags/operstate shape for objective 3, and `jq` present
+#      on every node running a check (installed in each boot.sh).
+#
+# Verification must prove BOTH halves of a broken lab: that it boots with the
+# symptoms content.mdx describes, and that applying solution/ makes every
+# objective here pass. A clean static review is PARTIAL, never PASS.
+# ===================================================================
+
+objectives:
+  - id: hosts-reach-each-other
+    description: "h1 reaches h2 at 10.0.10.12, so the two floors can talk to each other again."
+    display_command: "docker exec -it clab-netplus-broken-layer2-loop-h1 ping -c 5 10.0.10.12"
+    check:
+      node: h1
+      command: >-
+        sh -c 'ping -c 5 -W 2 10.0.10.12 >/dev/null 2>&1 && echo reachable || echo unreachable' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "reachable"   # TO-CONFIRM on a real deploy.
+    hint: >
+      Reachability is the easy half here, and on its own it proves very little:
+      this floor can look reachable while being unusable. Get a baseline anyway,
+      because you want to know whether you are chasing "no traffic" or "too much
+      traffic", and those two have almost nothing in common. If pings are slow,
+      erratic, or answered more than once, you are in the second case, and the
+      question stops being "what is broken" and becomes "what is being repeated".
+
+  - id: no-duplicate-replies
+    description: "A ping from h1 to h2 comes back clean: every request answered exactly once, with no duplicated replies."
+    display_command: "docker exec -it clab-netplus-broken-layer2-loop-h1 ping -c 10 10.0.10.12"
+    check:
+      node: h1
+      command: >-
+        sh -c 'out=$(ping -c 10 -W 2 10.0.10.12 2>&1); if echo "$out" | grep -q DUP; then echo duplicates; elif echo "$out" | grep -q "bytes from"; then echo clean; else echo no-replies; fi' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "clean"   # TO-CONFIRM: that `ping` prints (DUP!) on this image.
+    hint: >
+      A duplicated reply is not a host bug. One request cannot be answered twice
+      by one machine, so something in between is handing the same frame to the
+      destination more than once. Ask yourself how many distinct ways a frame
+      can currently get from one end of this network to the other: if the answer
+      is more than one, you have found the shape of the problem, and the fix is
+      about how many of those ways are allowed to be used at the same time.
+
+  - id: both-inter-switch-links-up
+    description: "On sw1, BOTH inter-switch ports (eth2 and eth3) are administratively and operationally up, so the second cable is still doing its job as redundancy."
+    display_command: "docker exec -it clab-netplus-broken-layer2-loop-sw1 ip -brief link show"
+    check:
+      node: sw1
+      command: >-
+        ip -j link show | jq -c '[.[] | select(.ifname == "eth2" or .ifname == "eth3") | select((.flags | index("UP")) != null and .operstate == "UP") | .ifname] | {value: (sort | join(","))}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "eth2,eth3"   # TO-CONFIRM against real `ip -j link show` output.
+    hint: >
+      There is a fix that makes every symptom vanish in one second and is still
+      the wrong answer: take the second cable back out. The floor goes quiet, the
+      tickets close, and the redundancy somebody spent their weekend installing
+      is gone, so the next time a cable or an uplink fails the building goes dark
+      exactly as it would have before. Downing a port is a fine way to stop the
+      bleeding while you think; it is not the repair. This objective and the next
+      one are graded together on purpose: both cables connected, and only one of
+      them in use.
+
+  - id: exactly-one-path-forwarding
+    description: "Of the two inter-switch ports on sw1, exactly one is in a forwarding state and the other is held back, so there is one active path between the switches and one standing in reserve."
+    display_command: "docker exec -it clab-netplus-broken-layer2-loop-sw1 bridge link show"
+    check:
+      node: sw1
+      command: >-
+        bridge -j link show | jq -c '[.[] | select(.ifname == "eth2" or .ifname == "eth3") | select(.state == "forwarding") | .ifname] | {value: (length | tostring)}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "1"   # TO-CONFIRM: the port-state key and spelling in `bridge -j link show`. See the header.
+    hint: >
+      This is the load-bearing objective, and it is the one that tells you what
+      "fixed" means: two cables in place, one of them carrying traffic, the other
+      one deliberately not. Nothing you configure on a host can produce that
+      state. It is a decision the two switches make between themselves, by
+      talking to each other and agreeing which one of them is in charge and
+      which port loses. Compare what both switches believe about the redundant
+      link, and remember that a port can be up, carrying a live signal, and
+      still be under instruction not to forward anything. Also give it time:
+      the protocol that makes this decision is deliberately slow, and a port can
+      take the better part of a minute to settle after anything changes.
+
+  - id: stp-is-enabled
+    description: "NEGATIVE, in the sense of a thing that must no longer be true: neither switch has spanning tree disabled any more. Read on sw1."
+    display_command: "docker exec -it clab-netplus-broken-layer2-loop-sw1 ip -d link show br0"
+    check:
+      node: sw1
+      command: >-
+        ip -d -j link show dev br0 | jq -c '{value: (if ((.[0].linkinfo.info_data.stp_state // 0) > 0) then "stp-enabled" else "stp-disabled" end)}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "stp-enabled"   # TO-CONFIRM: the `stp_state` key under linkinfo.info_data.
+    hint: >
+      Read a device's settings back from the device rather than from the file
+      somebody typed them into, and read them in full: the detailed form of the
+      link output prints every switching setting the bridge holds, including the
+      ones nobody set today. Then do it on both switches and compare. A protocol
+      that only one of two neighbours is running is a protocol that is not
+      running, because its whole job is an agreement between them. Grading this
+      on sw1 is a convenience for the checker, not a hint about where to look.

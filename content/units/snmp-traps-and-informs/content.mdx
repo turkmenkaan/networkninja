@@ -1,0 +1,106 @@
+# Traps and informs: when the agent speaks first
+
+Everything you've done so far has been the manager asking and the agent answering. That model has a blind spot built right into it: the **polling interval**. If your monitoring system polls every five minutes and a link drops thirty seconds after the last poll, you find out four and a half minutes later. For a core uplink, that's four and a half minutes of a very bad day before anyone even knows.
+
+So SNMP also runs in the other direction. When something important happens, the agent doesn't wait to be asked. It sends a **notification**.
+
+## Notifications flip the conversation
+
+A notification is a message the **agent** originates and sends to a manager, unprompted. Three things change compared to a poll:
+
+- **Direction.** The agent is the sender. The manager is the listener.
+- **Port.** Notifications go to **UDP 162** on the manager, not 161 on the agent. The program listening there is called a **trap receiver**; in net-snmp, it's `snmptrapd`.
+- **Configuration lives on the agent.** The agent needs to know *where* to send (the manager's address) and *how* (version, community or user). The receiver needs to know which senders to accept.
+
+<MessageTimeline
+  eyebrow="Notification traffic"
+  axisLabel="MSGS"
+  timeLabel="time →"
+  phases={[
+    { type: "flat", label: "all quiet", sublabel: "no events, no notifications", accent: "muted" },
+    { type: "pulse", label: "link goes down", sublabel: "agent sends linkDown → 162", accent: "sakura" },
+    { type: "flat", label: "quiet again", accent: "muted" },
+    { type: "burst", label: "port flapping", sublabel: "linkDown / linkUp storm", bars: [0.5, 0.9, 0.6, 1, 0.7, 0.95, 0.55], accent: "sakura" },
+  ]}
+  caption="Notifications cost nothing while nothing happens, and arrive within seconds of an event. The flip side: a flapping port can turn one useful alert into a storm."
+/>
+
+## Trap or inform?
+
+There are two kinds of notification, and the difference is a single question: **does anyone say "got it"?**
+
+A **trap** is fire-and-forget. The agent sends one UDP datagram and moves on. If the packet is lost (a congested link, a receiver that's restarting, an ACL in the way) the event is simply gone. Nobody retries, and nobody even knows it happened.
+
+An **inform** is a trap with a receipt. The receiver must answer with a **Response**, and if the sender doesn't get one within its timeout, it **retransmits**. Informs were added in SNMPv2c, so v1 has traps only.
+
+| | Trap | Inform |
+|--|------|--------|
+| Acknowledged? | No | Yes, with a Response PDU |
+| Retried on loss? | No | Yes, until the retry limit |
+| Cost on the agent | Send and forget | Keeps each inform in memory until acknowledged |
+| Available in | v1, v2c, v3 | v2c, v3 |
+
+Informs sound strictly better, and for critical events they usually are. The price is state: an agent sending informs to an unreachable manager holds them in memory and keeps retransmitting, exactly when the network is already in trouble. Many operators use informs for the handful of events that really matter and traps for everything else.
+
+There's one more v3 subtlety worth knowing now. For a **v3 trap**, the *agent* is the authoritative engine, so the receiver must be configured with each agent's engine ID in advance. For a **v3 inform**, the *receiver* is authoritative, so the agent discovers it automatically, just like a manager discovering an agent when polling. That's one reason v3 deployments often prefer informs.
+
+## What a notification carries
+
+An SNMPv2c or v3 notification is a PDU with a list of variable bindings, and the first two are always the same:
+
+1. **`sysUpTime.0`**: when it happened, in the agent's uptime.
+2. **`snmpTrapOID.0`**: *what* happened, as an OID.
+
+Anything after that is event-specific detail. A linkDown, for example, also carries the `ifIndex`, `ifAdminStatus` and `ifOperStatus` of the interface that went down, so the receiver knows *which* port without polling for it.
+
+(SNMPv1 traps used a different PDU format, with "generic" and "specific" trap numbers and an enterprise OID. net-snmp translates between the two, so you'll see v1-style fields in some logs.)
+
+## The standard notifications
+
+A handful of notifications are defined in the core MIBs and supported almost everywhere:
+
+| Notification | OID | Meaning |
+|--------------|-----|---------|
+| **coldStart** | 1.3.6.1.6.3.1.1.5.1 | The agent (re)initialized, and its configuration may have changed. Usually means the device rebooted. |
+| **warmStart** | 1.3.6.1.6.3.1.1.5.2 | The agent reinitialized without changing its configuration. |
+| **linkDown** | 1.3.6.1.6.3.1.1.5.3 | An interface's ifOperStatus left `up`. |
+| **linkUp** | 1.3.6.1.6.3.1.1.5.4 | An interface's ifOperStatus returned to `up`. |
+| **authenticationFailure** | 1.3.6.1.6.3.1.1.5.5 | The agent received a request that failed authentication, such as a wrong community. |
+
+On top of these, every vendor defines its own in enterprise MIBs: power supply failed, temperature high, BGP neighbor down. net-snmp has its own too; you'll meet `nsNotifyRestart`, which it sends when snmpd reloads its config.
+
+The **authenticationFailure** trap deserves a special mention. It turns every wrong-community probe into an alert, which is genuinely useful for spotting scans and misconfigured pollers. Most agents, including snmpd, keep it **off** until you enable it, because a single badly configured poller can otherwise flood you.
+
+## Traps don't replace polling
+
+It's tempting to think notifications make polling unnecessary. They don't, and seasoned operators use both:
+
+- **Traps are lossy.** A UDP datagram sent during an outage often travels over the very network that is failing.
+- **A dead device sends nothing.** A box that loses power doesn't get to send a "goodbye". Only a poll that times out tells you it's gone.
+- **Counters need sampling.** Traffic graphs, error rates and utilization are polling jobs.
+
+The pattern is: **poll** for state and trends on a steady interval, and use **notifications** to learn about important events fast, between polls.
+
+## Configuring it, in brief
+
+You'll do this hands-on next, but here's the shape of it in net-snmp. (Comments go on their own lines: these files don't allow a `#` after a directive.) On the **agent**, in `snmpd.conf`:
+
+```
+# send SNMPv2c traps to the manager, with community nn-traps
+trap2sink 10.0.0.10 nn-traps
+# also send authenticationFailure traps
+authtrapenable 1
+```
+
+There are sibling directives: `trapsink` (v1 traps), `informsink` (v2c informs), and `trapsess` for anything more elaborate, including v3. On the **manager**, in `snmptrapd.conf`:
+
+```
+# accept notifications that carry this community, and log them
+authCommunity log nn-traps
+```
+
+Note that the trap community is completely separate from any polling community. Sending to a manager grants no read access to anyone.
+
+## What's next
+
+In `snmp-receive-a-trap` you'll run `snmptrapd` on the manager, point the agent at it, and catch your first notifications as they arrive.

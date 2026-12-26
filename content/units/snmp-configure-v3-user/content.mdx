@@ -1,0 +1,235 @@
+# Your First SNMPv3 User
+
+Theory's done. In this lab you give the agent a real SNMPv3 user, `ninja`, with SHA authentication and AES encryption, and you make it refuse anything less. Then you'll do what an attacker would do: capture the traffic and try to read it. With v2c you could read the community and every value. With v3, you'll find a user name and a wall of ciphertext.
+
+## Topology
+
+<ASTopology
+  nodeShape="router"
+  eyebrow="Lab topology"
+  nodes={[
+    { id: "nms", name: "nms", sublabel: ["manager + tcpdump", "eth1 10.0.0.10/24"], col: 0, row: 0 },
+    { id: "agent", name: "agent", sublabel: ["snmpd: v2c on, v3 to add", "eth1 10.0.0.11/24"], col: 1, row: 0 },
+  ]}
+  links={[{ from: "nms", to: "agent", label: "UDP 161" }]}
+  legend="Management LAN 10.0.0.0/24 (nms .10, agent .11, on eth1)"
+  caption={<>The <strong>agent</strong> boots answering SNMPv2c on <code>nn-monitor</code>, as you left it in the polling module. The <strong>nms</strong> has the snmp tools plus <code>tcpdump</code> for watching the wire.</>}
+/>
+
+## Deploy the lab
+
+Download the lab and unzip it. From inside the unzipped folder, run:
+
+```bash
+containerlab deploy -t topology.clab.yml
+```
+
+Give it fifteen seconds to install packages.
+
+## Step 1: Ask for a user that doesn't exist
+
+From the manager, try an SNMPv3 query as `ninja`. Read the flags as a sentence: version 3, security level authPriv, user ninja, SHA with this passphrase, AES with that passphrase:
+
+```bash
+docker exec -it clab-snmp-configure-v3-user-nms snmpget -v3 -l authPriv -u ninja \
+  -a SHA -A ninja-auth-pass -x AES -X ninja-priv-pass 10.0.0.11 sysName.0
+```
+
+```
+snmpget: Unknown user name (Sub-id not found: (top) -> sysName)
+```
+
+Ignore the `Sub-id not found` tail; net-snmp tacks it onto security errors, and it has nothing to do with `sysName`. The useful part is the first three words. Already you're getting more than v2c ever gave you: a clear reason. A wrong community just times out; a v3 agent tells you (through a Report message) that the user isn't known.
+
+## Step 2: Create the user
+
+Open the agent's config:
+
+```bash
+docker exec -it clab-snmp-configure-v3-user-agent vi /etc/snmp/snmpd.conf
+```
+
+Under the two `TODO` markers, add:
+
+```
+createUser ninja SHA "ninja-auth-pass" AES "ninja-priv-pass"
+rouser ninja authpriv
+```
+
+- **`createUser`** adds `ninja` to the USM user table, with **SHA** authentication and **AES** privacy and the two passphrases. Passphrases must be at least 8 characters.
+- **`rouser ninja authpriv`** gives `ninja` read-only access, and only for requests at the **authPriv** level. That last word is a minimum: authenticated-but-unencrypted requests from `ninja` will be refused.
+
+Reload:
+
+```bash
+docker exec -it clab-snmp-configure-v3-user-agent pkill -HUP snmpd
+```
+
+## Step 3: Query at authPriv
+
+Run the same command as in Step 1:
+
+```bash
+docker exec -it clab-snmp-configure-v3-user-nms snmpget -v3 -l authPriv -u ninja \
+  -a SHA -A ninja-auth-pass -x AES -X ninja-priv-pass 10.0.0.11 sysName.0
+```
+
+```
+SNMPv2-MIB::sysName.0 = STRING: edge-sw-01
+```
+
+Same object you read over v2c, now authenticated and encrypted. Everything else works the same way too, walks included:
+
+```bash
+docker exec -it clab-snmp-configure-v3-user-nms snmpwalk -v3 -l authPriv -u ninja \
+  -a SHA -A ninja-auth-pass -x AES -X ninja-priv-pass 10.0.0.11 ifDescr
+```
+
+While you're here, ask the agent for its engine ID, the value its keys are localized to:
+
+```bash
+docker exec -it clab-snmp-configure-v3-user-nms snmpget -v3 -l authPriv -u ninja \
+  -a SHA -A ninja-auth-pass -x AES -X ninja-priv-pass 10.0.0.11 snmpEngineID.0
+```
+
+```
+SNMP-FRAMEWORK-MIB::snmpEngineID.0 = Hex-STRING: 80 00 1F 88 80 4D C4 85 6F 0D FA 2E 6B 00 00 00 00
+```
+
+The leading `80 00 1F 88` is net-snmp's enterprise number (8072) with the top bit set; the rest is unique to this agent. Yours will differ.
+
+## Step 4: Try to cheat
+
+Now be the bad guy. First, ask with **no** security at all:
+
+```bash
+docker exec -it clab-snmp-configure-v3-user-nms snmpget -v3 -l noAuthNoPriv -u ninja 10.0.0.11 sysName.0
+```
+
+```
+Error in packet
+Reason: authorizationError (access denied to that object)
+```
+
+Then authenticate, but skip encryption:
+
+```bash
+docker exec -it clab-snmp-configure-v3-user-nms snmpget -v3 -l authNoPriv -u ninja \
+  -a SHA -A ninja-auth-pass 10.0.0.11 sysName.0
+```
+
+Same `authorizationError`. The user is real, the password is right, but `rouser ninja authpriv` sets a floor, and these requests are below it.
+
+Now a wrong authentication passphrase:
+
+```bash
+docker exec -it clab-snmp-configure-v3-user-nms snmpget -v3 -l authPriv -u ninja \
+  -a SHA -A wrong-password -x AES -X ninja-priv-pass 10.0.0.11 sysName.0
+```
+
+```
+snmpget: Authentication failure (incorrect password, community or key) (Sub-id not found: (top) -> sysName)
+```
+
+The HMAC computed with the wrong key doesn't match, so the agent rejects the message. And a wrong **privacy** passphrase?
+
+```bash
+docker exec -it clab-snmp-configure-v3-user-nms snmpget -v3 -l authPriv -u ninja \
+  -a SHA -A ninja-auth-pass -x AES -X wrong-password -t 2 -r 0 10.0.0.11 sysName.0
+```
+
+```
+Timeout: No Response from 10.0.0.11.
+```
+
+The message authenticates fine, but the agent decrypts it into garbage and drops it. Remember that one: **a v3 timeout with the right auth passphrase usually means the privacy passphrase is wrong**.
+
+## Step 5: Look at the wire
+
+Time to compare v2c and v3 the way an eavesdropper would. This captures two packets on the manager's eth1 while it sends a v2c query:
+
+```bash
+docker exec -it clab-snmp-configure-v3-user-nms sh -c \
+  'tcpdump -i eth1 -n -c 2 "udp port 161" 2>/dev/null & sleep 1;
+   snmpget -v2c -c nn-monitor 10.0.0.11 sysLocation.0 >/dev/null; wait'
+```
+
+```
+IP 10.0.0.10.53334 > 10.0.0.11.161:  C="nn-monitor" GetRequest(28)  .1.3.6.1.2.1.1.6.0
+IP 10.0.0.11.161 > 10.0.0.10.53334:  C="nn-monitor" GetResponse(53)  .1.3.6.1.2.1.1.6.0="NetworkNinjas Lab, Rack 2"
+```
+
+The community, the OID and the answer, all in plain sight. Now the same question over v3:
+
+```bash
+docker exec -it clab-snmp-configure-v3-user-nms sh -c \
+  'tcpdump -i eth1 -n -c 4 "udp port 161" 2>/dev/null & sleep 1;
+   snmpget -v3 -l authPriv -u ninja -a SHA -A ninja-auth-pass -x AES -X ninja-priv-pass 10.0.0.11 sysLocation.0 >/dev/null; wait'
+```
+
+```
+IP 10.0.0.10.33825 > 10.0.0.11.161:  F=r U="" E= C="" GetRequest(14)
+IP 10.0.0.11.161 > 10.0.0.10.33825:  F= U="" E=_80_00_1f_88_80_4d_c4_... C="" Report(31)  .1.3.6.1.6.3.15.1.1.4.0=12
+IP 10.0.0.10.33825 > 10.0.0.11.161:  F=apr U="ninja" [!scoped PDU]5f_43_b9_70_c3_65_b6_98_72_d4_...
+IP 10.0.0.11.161 > 10.0.0.10.33825:  F=ap U="ninja" [!scoped PDU]db_e0_fb_3d_25_8e_10_1c_d8_51_...
+```
+
+Four packets instead of two, and every one tells part of the story from the lesson:
+
+1. **Discovery.** An empty request: no user (`U=""`), no engine ID (`E=`). The manager is asking "who are you?"
+2. **The Report.** The agent answers with its engine ID and a counter, `usmStatsUnknownEngineIDs` (`1.3.6.1.6.3.15.1.1.4.0`). Now the manager can localize its keys.
+3. **The real request.** Flags `apr`: **a**uthenticated, **p**rivate (encrypted), **r**eportable. The user name `ninja` is visible; the scoped PDU is not. tcpdump can't even tell which OID you asked for.
+4. **The response.** Authenticated and encrypted. "NetworkNinjas Lab, Rack 2" is in there somewhere, and nobody without the privacy key will ever know.
+
+## Step 6 (optional): stop typing passphrases
+
+Those commands are long. net-snmp's tools read defaults from `~/.snmp/snmp.conf` on the manager, so you can store the security settings once:
+
+```bash
+docker exec -it clab-snmp-configure-v3-user-nms sh -c 'mkdir -p ~/.snmp && cat > ~/.snmp/snmp.conf <<EOF
+defVersion        3
+defSecurityName   ninja
+defSecurityLevel  authPriv
+defAuthType       SHA
+defAuthPassphrase ninja-auth-pass
+defPrivType       AES
+defPrivPassphrase ninja-priv-pass
+EOF'
+docker exec -it clab-snmp-configure-v3-user-nms snmpget 10.0.0.11 sysName.0
+```
+
+That's how real monitoring hosts work. Just remember the file now holds secrets, so treat it like one.
+
+## Verify
+
+✅ **Objective 1:** an authPriv query as `ninja` reads `sysName.0` as `edge-sw-01`.
+
+✅ **Objective 2:** the same user can walk `ifDescr`.
+
+✅ **Objective 3:** a noAuthNoPriv request as `ninja` is refused with `authorizationError`.
+
+✅ **Objective 4:** a wrong auth passphrase gets `Authentication failure`.
+
+## Troubleshooting
+
+- **`Unknown user name`?** The `createUser` line is missing, misspelled, or snmpd wasn't reloaded (`pkill -HUP snmpd`).
+- **`Authentication failure`?** The auth passphrase or algorithm differs between the agent and your command. Passphrases are case-sensitive.
+- **Timeout with the right auth passphrase?** The privacy passphrase or algorithm (`AES` vs `DES`) differs.
+- **`passphrase chosen is below the length requirements`?** Passphrases need at least 8 characters, on both sides.
+- **Removed a `createUser` line, but the user still exists?** A reload re-reads the config, but it doesn't delete users already loaded into the running snmpd. Without a matching `rouser` the old user can't read anything, so it's harmless here; in production, remove users with a restart or with `snmpusm`.
+- **Plaintext passphrases in snmpd.conf bother you?** They should. In production, net-snmp's convention is to put `createUser` lines in the persistent file `/var/lib/net-snmp/snmpd.conf`, which snmpd rewrites with localized keys and no passphrases. The lab keeps them in the main file so you can see everything.
+
+## Tear down
+
+```bash
+containerlab destroy -t topology.clab.yml
+```
+
+## What you learned
+
+- **`createUser <name> SHA "<auth>" AES "<priv>"`** defines a USM user; **`rouser <name> authpriv`** grants read access and sets the minimum security level.
+- Each failure has its own signature: **Unknown user name**, **authorizationError** (level too low), **Authentication failure** (wrong auth key), and a **timeout** (wrong privacy key).
+- v3 starts with **discovery**: an empty request, a Report carrying the engine ID, then the real, keyed request.
+- At authPriv the user name is visible on the wire, but the objects and values are not.
+
+**Next:** in `snmp-v3-capstone` you'll lock an agent down to v3 only, from a blank slate, and prove that every weaker path is closed.

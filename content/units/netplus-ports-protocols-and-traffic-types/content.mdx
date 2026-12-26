@@ -1,0 +1,96 @@
+# Ports, Protocols, and Traffic Types
+
+There is no way around it: some of this is a memorization exercise. The exam will ask you which port SMB uses, and no amount of clever reasoning gets you to 445. The good news is that the list is short, the patterns are real, and once you have seen these ports scroll past in a live capture they stop being trivia and start being landmarks.
+
+There is a second reason to know them cold. A port number is the fastest diagnosis tool you own. "SSH works but the web page times out" means the route is fine, the name resolved, the host is up, and something is treating 443 differently from 22. That is a firewall conversation, and you got there in one sentence because you know what those numbers mean.
+
+## The table
+
+| Port | Protocol | Transport | What it does |
+|---|---|---|---|
+| 20, 21 | FTP | TCP | File transfer: 21 for control, 20 for data |
+| 22 | SSH, SFTP, SCP | TCP | Encrypted shell and file transfer |
+| 23 | Telnet | TCP | Unencrypted remote shell. Legacy, and a finding in any audit |
+| 25 | SMTP | TCP | Mail between servers |
+| 53 | DNS | UDP and TCP | Names to addresses. UDP for queries, TCP for large answers and zone transfers |
+| 67, 68 | DHCP | UDP | 67 is the server, 68 is the client |
+| 69 | TFTP | UDP | Trivial file transfer, used for firmware and configs |
+| 80 | HTTP | TCP | Web, unencrypted |
+| 123 | NTP | UDP | Time synchronization |
+| 161, 162 | SNMP | UDP | 161 for polls, 162 for traps |
+| 389 | LDAP | TCP | Directory lookups |
+| 443 | HTTPS | TCP | Web over TLS |
+| 445 | SMB | TCP | Windows file and printer sharing |
+| 514 | Syslog | UDP | Log messages to a collector |
+| 636 | LDAPS | TCP | LDAP over TLS |
+| 1433 | Microsoft SQL Server | TCP | Database |
+| 1521 | Oracle database | TCP | Database |
+| 3306 | MySQL | TCP | Database |
+| 3389 | RDP | TCP | Windows remote desktop |
+| 5060, 5061 | SIP | TCP and UDP | Voice call setup: 5061 is the TLS variant |
+
+Patterns that make this cheaper to remember: the secure version is usually a different port, not a flag (80 against 443, 389 against 636). The chatty, fire-and-forget services are UDP (DHCP, TFTP, NTP, SNMP, syslog). The ones that move real data reliably are TCP. And the pairs that look like siblings usually are: 161 polls and 162 traps, 67 to the server and 68 back to the client, 20 for FTP data and 21 for FTP control.
+
+## TCP against UDP
+
+Both live at layer 4 and both use ports. The difference is whether anyone is keeping track.
+
+**TCP is connection-oriented.** It opens with a three-way handshake, numbers every byte, acknowledges what arrives, retransmits what does not, and controls its own sending rate so it does not drown the network. You pay for that with a round trip before any data moves and more header overhead.
+
+<PacketExchange
+  eyebrow="TCP opens a connection before it sends anything"
+  actors={[
+    { id: "client", label: "Client", sublabel: "port 49152" },
+    { id: "server", label: "Web server", sublabel: "port 443" },
+  ]}
+  messages={[
+    { from: "client", to: "server", label: "SYN", note: "let's talk, my sequence number is X" },
+    { from: "server", to: "client", label: "SYN, ACK", note: "agreed, mine is Y, and I got yours", dashed: true },
+    { from: "client", to: "server", label: "ACK", note: "and I got yours, connection is open" },
+    { from: "client", to: "server", label: "Application data", note: "only now does the request move", accent: "sakura" },
+    { from: "server", to: "client", label: "FIN, ACK", note: "orderly shutdown at the end", dashed: true, accent: "muted" },
+  ]}
+  caption={<>Three messages before one byte of payload. That handshake is why a TCP port that is filtered by a firewall <em>hangs</em>, while a closed port refuses immediately.</>}
+/>
+
+**UDP is connectionless.** No handshake, no acknowledgements, no retransmission, no ordering. You send a datagram and hope. That sounds worse until you consider what uses it: DNS, where a query and its answer fit in one small exchange and retrying is cheaper than negotiating; voice and video, where a retransmitted packet would arrive too late to play anyway; and DHCP, where the client does not yet have an address to build a connection with.
+
+That last one is the tell. UDP is the right answer when a connection is impossible, when the exchange is too small to be worth setting up, or when late data is worse than lost data.
+
+A useful symptom pattern falls out of this. A TCP service that is unreachable behaves differently depending on why: a **refused** connection means something answered with a reset, so the host is alive and nothing is listening on that port, while a **timeout** means nobody answered at all, which usually means a firewall silently dropped it or the host is gone.
+
+## Protocols without ports
+
+Ports belong to layer 4. Some protocols sit directly on top of IP with no port number at all, and IP identifies them with a protocol number in its own header. The exam wants these six.
+
+| Number | Protocol | What it is for |
+|---|---|---|
+| 1 | ICMP | Diagnostics and errors: ping, unreachables, time exceeded |
+| 6 | TCP | The reliable transport |
+| 17 | UDP | The unreliable transport |
+| 47 | GRE | Generic tunneling, wraps one packet inside another |
+| 50 | ESP | IPsec payload encryption |
+| 51 | AH | IPsec authentication and integrity, no encryption |
+
+This is not trivia either. ICMP having no ports is why "allow ping" is not a port rule, and it is why a firewall policy written only in terms of TCP and UDP ports quietly breaks traceroute. GRE, ESP, and AH having no ports is why a naive NAT device mangles VPNs: there is no port for it to translate.
+
+## The four ways to address traffic
+
+Finally, who is a packet for. Network+ expects all four, by mechanism and by symptom.
+
+| Type | Sent to | Scope | Example |
+|---|---|---|---|
+| Unicast | Exactly one host | Anywhere | Your HTTPS request to one server |
+| Broadcast | Every host on the segment | One broadcast domain, never routed | ARP, DHCP Discover |
+| Multicast | Every host that subscribed | Routable if the network is configured for it | Streaming video, routing protocol hellos |
+| Anycast | The nearest of many identical hosts | Anywhere, decided by routing | Public DNS resolvers, CDN edges |
+
+**Unicast** is the overwhelming majority of traffic and needs no explanation. **Broadcast** is the one with consequences: it goes to the IPv4 address ending in all ones (255.255.255.255, or the last address of the subnet) and to the MAC address ff:ff:ff:ff:ff:ff, every device on the segment must process it, and a router will not forward it. That is what a broadcast domain actually means, and it is why a big flat network gets slow and why a layer 2 loop is catastrophic.
+
+**Multicast** is the efficient middle ground: one sender, many willing receivers, addressed in IPv4 out of 224.0.0.0/4. Hosts opt in, and switches and routers only deliver it where somebody asked for it. **Anycast** is the odd one out, because it is not a special address type at all. Many servers in different places advertise the exact same address, and ordinary routing delivers your packet to whichever one is closest. That is how one address for a public DNS resolver can be answered in a hundred cities.
+
+IPv6 removes broadcast entirely and does all of this with multicast instead, a change to keep in mind before the IPv6 lesson.
+
+## What's next
+
+You now have the map and the landmarks. Before you touch a keyboard, one more thing: the method. `netplus-troubleshooting-methodology` covers the seven steps the exam tests and the three directions you can attack a problem from.

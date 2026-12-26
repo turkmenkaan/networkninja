@@ -2,7 +2,7 @@
 
 This is an **observation lab**, so there's no puzzle to solve and no configuration to write. The starting config (`configs/agent/snmpd.conf`) is already the *complete, final* config: the agent boots with `snmpd` running, a read-only community `public` set, and friendly system-group values pre-staged. This page is a reference for the key things a healthy agent shows, so you can confirm what you observed.
 
-> Honesty note: this lab has **not yet been deployed**. Everything below (the exact text net-snmp prints, the package install, the `snmpd` startup, the interface addressing) is **schema-derived** from the SNMPv2c MIB definitions and net-snmp's documented behavior, not observed on a live run. It is flagged **TO-CONFIRM** until the verification pass runs it on a real Linux + Docker host. The example outputs are illustrative.
+> The outputs below were captured from a real `containerlab deploy` of this lab. Values that depend on the host (the kernel version in sysDescr, the uptime, the eth0/eth1 ifIndex numbers) will differ on your machine.
 
 ## The agent responds: sysDescr
 
@@ -11,11 +11,11 @@ docker exec -it clab-snmp-observe-a-walk-nms snmpget -v2c -c public 10.0.0.11 1.
 ```
 
 ```
-SNMPv2-MIB::sysDescr.0 = STRING: Linux agent 6.x.x ...
+SNMPv2-MIB::sysDescr.0 = STRING: Linux agent 6.8.0-50-generic #51-Ubuntu SMP ... aarch64
 ```
 
 - A value coming back (not a timeout) means the agent is **reachable** and **`snmpd` is up**.
-- On an Alpine-based agent the description string includes `Linux`. (TO-CONFIRM: the exact sysDescr text is not yet observed on a live agent.)
+- On an Alpine-based agent the description string starts with `Linux`, followed by the hostname and the kernel of the machine running the lab.
 
 ## The system group is readable
 
@@ -25,14 +25,14 @@ docker exec -it clab-snmp-observe-a-walk-nms snmpwalk -v2c -c public 10.0.0.11 1
 
 ```
 SNMPv2-MIB::sysDescr.0    = STRING: Linux agent ...
-SNMPv2-MIB::sysUpTime.0   = Timeticks: (12345) 0:02:03.45
+DISMAN-EVENT-MIB::sysUpTimeInstance = Timeticks: (3029) 0:00:30.29
 SNMPv2-MIB::sysContact.0  = STRING: noc@networkninja.example
 SNMPv2-MIB::sysName.0     = STRING: snmp-agent
 SNMPv2-MIB::sysLocation.0 = STRING: NetworkNinjas Lab Rack
 ```
 
 - **`sysName.0`** = `snmp-agent`, **`sysLocation.0`** = `NetworkNinjas Lab Rack`, **`sysContact.0`** = `noc@networkninja.example`: the values pre-staged in `configs/agent/snmpd.conf`.
-- **`sysUpTime.0`** is a `Timeticks` counter (hundredths of a second since `snmpd` started); it climbs over time.
+- **`sysUpTime`** (`1.3.6.1.2.1.1.3.0`, printed as `DISMAN-EVENT-MIB::sysUpTimeInstance`) is a `Timeticks` counter (hundredths of a second since `snmpd` started); it climbs over time.
 - Each object is `.0`-indexed because the system group is **scalar**: one of each per device.
 
 ## The interface table is readable
@@ -43,15 +43,16 @@ docker exec -it clab-snmp-observe-a-walk-nms snmpwalk -v2c -c public 10.0.0.11 1
 
 ```
 IF-MIB::ifDescr.1 = STRING: lo
-IF-MIB::ifDescr.2 = STRING: eth1
+IF-MIB::ifDescr.981 = STRING: eth0
+IF-MIB::ifDescr.985 = STRING: eth1
 ```
 
-- The interface table is **tabular**: the `ifDescr` column OID (`1.3.6.1.2.1.2.2.1.2`) repeats once per interface, with the **ifIndex** appended (`.1`, `.2`).
-- More than zero rows means the table is populated and the tabular MIB is readable. (TO-CONFIRM: the exact interfaces and their indexes are not yet observed on a live agent.)
+- The interface table is **tabular**: the `ifDescr` column OID (`1.3.6.1.2.1.2.2.1.2`) repeats once per interface, with the **ifIndex** appended (`.1`, `.981`, `.985`; on Linux the ifIndex is the kernel interface index, so the numbers vary per deploy).
+- More than zero rows means the table is populated and the tabular MIB is readable. The live deploy returned three rows: `lo`, `eth0` (containerlab management) and `eth1`.
 
 ## The objectives
 
-All three checks are read-only confirmations that a healthy, answering agent exists to observe. Each assertion is **schema-derived / TO-CONFIRM** (see `tasks.yaml`):
+All three checks are read-only confirmations that a healthy, answering agent exists to observe. All three passed on a live deploy (see `tasks.yaml`):
 
 1. `agent-responds`: `snmpget -Oqv ... 1.3.6.1.2.1.1.1.0` wrapped as `{value}` contains `Linux`.
 2. `system-group-readable`: `snmpget -Oqv ... 1.3.6.1.2.1.1.5.0` (sysName.0) wrapped as `{value}` contains `snmp-agent`.
@@ -60,5 +61,3 @@ All three checks are read-only confirmations that a healthy, answering agent exi
 ## Note
 
 Because this is a guided observation lab, there are intentionally **no separate `solution/` config files**: the starting config in `configs/agent/snmpd.conf` already *is* the full configuration. Nothing about the lab is meant to be changed; the goal is simply to read a live agent fluently.
-
-The runtime details that still need a real deploy to confirm: the `alpine:3.22` + net-snmp install, the `snmpd` startup, the eth1 IP assignment on both nodes, and every `tasks.yaml` JSON path. See the TO-CONFIRM block at the top of `topology.clab.yml` and the per-assertion flags in `tasks.yaml`.

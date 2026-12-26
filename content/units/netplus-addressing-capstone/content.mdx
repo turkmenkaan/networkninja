@@ -1,0 +1,132 @@
+# Addressing Capstone
+
+No starting configuration. No worked example. No plan in the folder.
+
+Five nodes boot with their interfaces up and nothing else: no addresses, no routes, no hints. You get a requirements sheet and a single `/24`. Everything between that and a network where every department reaches every other is yours to design, type, and prove.
+
+This is the exam question that cannot be answered by recognizing an answer, and it is the closest thing in this path to a real first day on the job.
+
+## The brief
+
+> **From:** IT lead, new site
+>
+> The new site has one `10.0.4.0/24` allocated to it and four departments, each on its own segment behind the site router. Please subnet it, address everything, and make sure every department can reach every other. Use the **smallest subnet that fits each department**, because we are opening a fifth department next year and I want the leftover space in as few big contiguous pieces as possible.
+
+| Segment | Department | Devices to support | Node |
+|---|---|---|---|
+| eth1 | Front Office | 100 | h1 |
+| eth2 | Warehouse | 50 | h2 |
+| eth3 | Lab Bench | 20 | h3 |
+| eth4 | Kiosks | 4 | h4 |
+
+The rules of the exercise, so your plan and the grader agree:
+
+- **Every segment needs a gateway** on the site router, and the gateway is a device that consumes an address like any other.
+- **The gateway takes the first usable address** of its subnet.
+- **The department's one lab host takes the last usable address** of its subnet.
+- **Allocate largest first**, starting from the beginning of `10.0.4.0/24`, so the free space ends up contiguous.
+- Space you do not allocate stays unallocated. Nothing in it should be reachable.
+
+## Topology
+
+<ASTopology
+  nodeShape="router"
+  eyebrow="Lab topology"
+  nodes={[
+    { id: "h1", name: "h1", sublabel: ["Front Office, 100", "eth1, no address"], col: 0, row: 0 },
+    { id: "r1", name: "r1", sublabel: ["site router", "eth1-eth4, no addresses"], col: 1, row: 0 },
+    { id: "h2", name: "h2", sublabel: ["Warehouse, 50", "eth1, no address"], col: 2, row: 0 },
+    { id: "h3", name: "h3", sublabel: ["Lab Bench, 20", "eth1, no address"], col: 0, row: 1 },
+    { id: "h4", name: "h4", sublabel: ["Kiosks, 4", "eth1, no address"], col: 2, row: 1 },
+  ]}
+  links={[
+    { from: "h1", to: "r1" },
+    { from: "r1", to: "h2" },
+    { from: "h3", to: "r1" },
+    { from: "r1", to: "h4" },
+  ]}
+  legend="One 10.0.4.0/24 for four segments of very different sizes"
+  caption={<>A blank site. Forwarding is already enabled on <strong>r1</strong> so that routing is purely a question of addressing, and containerlab's management default route is deleted on every node, so the only path between segments is the one you build.</>}
+/>
+
+## Deploy the lab
+
+Download the lab and unzip it. From inside the unzipped folder:
+
+```bash
+containerlab deploy -t topology.clab.yml
+```
+
+Tools install at boot, so give it half a minute. Confirm how empty it really is:
+
+```bash
+docker exec -it clab-netplus-addressing-capstone-r1 ip -brief addr show
+docker exec -it clab-netplus-addressing-capstone-h1 ip route show
+```
+
+Four interfaces up with no addresses, and a host with no routes at all. That is the starting line.
+
+## The deliverable
+
+**Write the plan down before you type anything.** A table with one row per segment: subnet, prefix length, mask, network address, broadcast address, first and last usable, gateway, host. Then check it against itself, because a plan that contradicts itself will take you an hour to debug through a network and thirty seconds to spot on paper.
+
+Ask yourself these before you touch a keyboard:
+
+- Does each subnet hold its department's devices **plus one** for the gateway?
+- Does each subnet begin on a multiple of its own block size?
+- Do any two ranges overlap? Add up the block sizes and confirm they fit inside 256.
+- Is the leftover space contiguous, or did you scatter it by allocating out of order?
+
+Then build it: addresses on the four router interfaces, addresses on the four hosts, and a default route on each host pointing at its own gateway. Then prove it, in every direction, and confirm that unallocated space is still silent.
+
+If something does not work, you already have the tools and the method: `ip -brief addr show`, `ip route show`, `ip route get <target>`, `ip neigh show`, and `ping`. Work outward from each host, gateway first.
+
+## Verify
+
+✅ **Objective 1:** `h1` carries exactly one address on eth1: `10.0.4.126/25`.
+
+✅ **Objective 2:** `h2` carries exactly one address on eth1: `10.0.4.190/26`.
+
+✅ **Objective 3:** `h3` carries exactly one address on eth1: `10.0.4.222/27`.
+
+✅ **Objective 4:** `h4` carries exactly one address on eth1: `10.0.4.230/29`.
+
+✅ **Objective 5:** `r1` holds the first usable address of all four subnets, one per interface, each with the correct prefix.
+
+✅ **Objective 6:** `h1` reaches `h4` at `10.0.4.230`.
+
+✅ **Objective 7:** `h4` reaches `h1` at `10.0.4.126`.
+
+✅ **Objective 8:** `h3` reaches `h2` at `10.0.4.190`.
+
+✅ **Objective 9 (negative):** `10.0.4.250`, in the free space, stays unreachable from `h1`.
+
+✅ **Objective 10 (negative):** `h1` has no default route out of `eth0`.
+
+Objectives 1 through 5 are the real test: they check your **arithmetic**, because every one of those addresses is a value you calculated rather than one you were given. Objectives 9 and 10 are there to make sure you solved the problem asked and did not simply make the network permissive enough to pass.
+
+> Getting addresses that do not match while your network still works end to end means your subnet sizes or boundaries drifted from the brief. Compare your plan against the reference table in `solution/solution.mdx`. The most common causes are forgetting the gateway in the device count and allocating the departments out of order.
+
+## If you get stuck
+
+- **Do the arithmetic on paper first.** Nearly every failure in this lab is a plan error found the hard way.
+- **`ip route get <target>`** tells you whether a host thinks a destination is on-link or off-segment. That single command catches almost every wrong prefix.
+- **`netplus-build-an-addressing-plan`** is the guided version of this exercise, with the method worked through step by step. Going back to it is not cheating.
+- **A node exited instead of running.** Read `docker logs clab-netplus-addressing-capstone-<node>`. A `FATAL: ... is not a regular file` message means a bind mount never landed: Docker silently creates a missing bind source as an empty directory, which on macOS happens when the lab sits outside the folders your Docker VM shares, usually only your home directory.
+- **Your work disappeared.** Live `ip` commands do not survive `containerlab destroy`. Put the plan into `configs/<node>/boot.sh` to keep it.
+
+## Tear down
+
+```bash
+containerlab destroy -t topology.clab.yml
+```
+
+## What you learned
+
+- **You can design an addressing plan from a requirements sheet**, which is the single most transferable skill in this module and one of the most testable things on the exam.
+- **Largest first, on legal boundaries, plus one for the gateway.** Three rules that between them prevent nearly every subnetting mistake.
+- **The smallest prefix that fits is not the smallest prefix you can think of.** Four kiosks and a gateway need five usable addresses, and a /30 holds two.
+- **A plan is a hypothesis until packets move**, and full reachability means every pair, not the two you tried.
+- **Right-sized beats working.** A network where everything is a /24 passes the pings and fails the brief.
+
+**Next:** Module 3 takes the layer below this one. Addresses got packets between segments; now find out how frames actually get across a single segment, and what a VLAN really is, starting with `netplus-switching-and-mac-learning`.

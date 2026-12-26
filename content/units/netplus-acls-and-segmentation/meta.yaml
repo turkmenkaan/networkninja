@@ -1,0 +1,21 @@
+id: netplus-acls-and-segmentation
+type: lab
+title: "ACLs and Segmentation"
+summary: "Write a firewall policy one rule at a time and watch each probe succeed or hang, until rule order, stateful return traffic and the implicit deny stop being abstractions."
+path: network-plus-labs
+module: security
+difficulty: intermediate
+estimated_minutes: 40
+prerequisites: [netplus-common-attacks, lab-environment-setup]
+tags: [network-plus, lab, acl, nftables, firewall, segmentation]
+mode: guided
+
+# Ignored in Tier 1; consumed by the Tier 2 runner for scheduling/sizing.
+runtime:
+  nodes: 4
+  est_ram_mb: 512
+  images: [alpine]
+  est_boot_seconds: 30
+
+status: published
+version: 1

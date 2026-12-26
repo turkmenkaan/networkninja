@@ -1,0 +1,126 @@
+# Solution: ACLs and Segmentation
+
+## The whole policy, on one page
+
+Everything the learner writes lives on `fw`. The other three nodes boot fully configured, so their files under `configs/` are already the answer.
+
+```
+table ip filter {
+  chain forward {
+    type filter hook forward priority filter ; policy drop ;
+
+    ct state established,related accept
+    iifname "eth1" oifname "eth2" ip daddr 192.168.20.20 tcp dport 80 accept
+    iifname "eth1" oifname "eth3" accept
+    iifname "eth3" oifname "eth2" ip daddr 192.168.20.20 tcp dport 80 accept
+    iifname "eth2" oifname "eth1" drop
+  }
+}
+```
+
+Five lines and a policy. The complete file is `solution/fw/boot.sh`, which applies it as one `nft -f -` block the way you would keep it in `/etc/nftables.conf`. Typing the equivalent `nft add rule` commands one at a time produces an identical result, as long as the `ct state` rule ends up above the segmentation drop.
+
+## The commands, in the order the lab teaches them
+
+```bash
+nft add table ip filter
+nft 'add chain ip filter forward { type filter hook forward priority filter ; policy drop ; }'
+
+nft add rule ip filter forward iifname "eth1" oifname "eth2" ip daddr 192.168.20.20 tcp dport 80 accept
+nft add rule ip filter forward iifname "eth1" oifname "eth3" accept
+nft add rule ip filter forward iifname "eth3" oifname "eth2" ip daddr 192.168.20.20 tcp dport 80 accept
+
+nft insert rule ip filter forward ct state established,related accept
+nft add rule ip filter forward iifname "eth2" oifname "eth1" drop
+```
+
+If `priority filter` is rejected by this nftables build, substitute `priority 0`.
+
+## Order is the policy
+
+This is the part that separates someone who can write a ruleset from someone who can debug one. A chain is evaluated top to bottom and the **first terminal match wins**, so two orderings here are not stylistic.
+
+**`ct state` goes first.** It is the most frequently matched rule in any real firewall, so evaluating it first is also the fastest arrangement, but the real reason is clarity: everything below it then only ever sees genuinely new connections. You can read the rest of the chain as a policy about who may **start** a conversation, which is what a policy actually is.
+
+**The segmentation drop goes last, below `ct state`.** Put it above and it matches the web server's replies to the trusted LAN, and the page you deliberately published stops loading. The rule would look correct, the intent would be correct, and the firewall would be wrong. This is the exact fault `netplus-broken-firewall-policy` is built around, so it is worth feeling here first.
+
+## Why one stateful rule instead of mirrored permits
+
+The alternative to `ct state established,related accept` is a return permit per flow:
+
+```
+iifname "eth2" oifname "eth1" tcp sport 80 accept
+```
+
+It works, and it is wrong in two ways. It doubles the ruleset, so every future permit needs a second rule that somebody will eventually forget. And it is far broader than it looks: anything on the compromised web server that sends from source port 80 now reaches the trusted LAN, which is a single command for whoever owns that host.
+
+The stateful rule permits a packet because it belongs to a conversation **this firewall already decided to allow**. It cannot be used to start one. That property is what makes rule 4 expressible at all: you can permit the screened subnet to answer the trusted LAN while forbidding it to ever call first.
+
+## Why the permits name a host and a port
+
+Compare the two inbound rules:
+
+```
+iifname "eth3" oifname "eth2" ip daddr 192.168.20.20 tcp dport 80 accept   # what the lab asks for
+iifname "eth3" oifname "eth2" accept                                       # what people write
+```
+
+The second publishes the entire screened subnet, every host and every port, present and future. Objective 6 exists to catch exactly that: it probes TCP 8080 on the same host that TCP 80 is permitted on. If both come back reachable, the rule named the host but not the service.
+
+The habit worth forming is to write the narrowest rule that does the job, because a firewall rule outlives the ticket that asked for it.
+
+## Why the deny that changes nothing is still required
+
+`policy drop` already denies screened-subnet-to-trusted traffic. Rule 5 is therefore behaviourally redundant, and it belongs in the ruleset anyway.
+
+A default is a fallback. A rule is a statement. You can point at rule 5 in an audit, attach a log prefix to it, count its hits, and hand it to someone asking how guest and server traffic are kept apart:
+
+```
+iifname "eth2" oifname "eth1" log prefix "screened-to-trusted " drop
+```
+
+None of that is possible with a chain policy, because a policy has no identity. Treat the implicit deny as a safety net for what you forgot, never as the expression of what you meant.
+
+## A note on family choice
+
+This lab uses `table ip filter`, which is IPv4 only, to match the `table ip nat` precedent already in this repo and to keep the rules short enough to read in one screen.
+
+A production firewall would use the `inet` family instead, so one ruleset covers IPv4 and IPv6 together. That matters more than it sounds: a dual-stacked host behind an `ip`-only ruleset is filtered on one protocol and wide open on the other, which is a genuinely common way to be surprised. Worth knowing the moment you leave a lab.
+
+## The hardening step, and why it is a separate control
+
+Objective 7 has nothing to do with the firewall, which is the point.
+
+A firewall rule is configuration owned by whoever administers the firewall, and configuration can be changed, mistyped, or bypassed by a path nobody drew on the diagram. A service that is not running is not configuration; it is an absence, and an absence cannot be set to permit by accident.
+
+So the leftover 8080 listener gets closed on the host **and** blocked at the boundary. Either control failing alone is survivable, which is the whole content of the phrase defence in depth.
+
+One consequence to be honest about: closing that listener weakens objective 6 as a grader, because afterwards the probe reports unreachable whether the firewall rule is right or not. That is why `content.mdx` sequences the firewall work before the hardening, and why re-grading objective 6 means restarting the listener first.
+
+## The objectives
+
+Every assertion is schema-derived and **TO-CONFIRM** (see `tasks.yaml`):
+
+1. `trusted-reaches-web`: from h1, the body of `http://192.168.20.20/` contains the web server's page.
+2. `outside-reaches-web`: the same from `net`.
+3. `trusted-reaches-outside`: from h1, `203.0.113.10` is `reachable`.
+4. `screened-subnet-cannot-reach-trusted`: from web, TCP 80 on h1 is `closed`.
+5. `outside-cannot-reach-trusted`: from `net`, TCP 80 on h1 is `closed`.
+6. `outside-cannot-reach-web-on-other-ports`: from `net`, TCP 8080 on web is `closed`.
+7. `unused-port-closed`: on web, `ss -ltn` no longer shows `:8080`.
+
+Objectives 4, 5 and 6 probe with `curl` and a timeout rather than a port scanner. `nmap` has no precedent anywhere in this repo and its `alpine:3.22` package name is unverified, so it appears in prose only and no objective depends on it. Every probe target in this lab is a busybox `httpd` listener, so an HTTP request answers the same reachability question with a tool that is already installed.
+
+## Honesty note
+
+This lab has **not yet been deployed**. Every output shown in `content.mdx` is illustrative, derived from documented tool behaviour rather than observed on a live run.
+
+Three assumptions are load bearing, and the first two are more uncertain than the rest:
+
+**A filter table is new ground for this repo.** Every existing nftables lab here creates only `table ip nat` with nat hooks. Nothing has ever created `type filter hook forward priority filter ; policy drop ;`. Confirm three things separately: that the filter hook registers in this namespace at all, that symbolic `priority filter` is accepted (numeric `0` otherwise), and that `policy drop` on a forward chain really drops transit traffic. `nat` working is not evidence that `filter` works; they are different hooks and, on a stripped kernel, different modules.
+
+**Connection tracking must be active in this namespace.** Objectives 1, 2 and 3 all depend on `ct state established,related` matching replies. Registering a ct rule is expected to enable tracking, but if it does not, those three fail together while the negative objectives still pass, which reads like a firewall that is merely too strict. Look with `conntrack -L` on `fw`.
+
+**The negative objectives depend on real listeners.** h1 must genuinely be serving TCP 80 and web must genuinely be serving 8080 at deploy time, or objectives 4, 5 and 6 pass for the wrong reason. Confirm with `ss -ltn` on each before trusting a result. The second listener on web is started without `-f` so the script continues to its final `exec`; confirm it daemonizes and returns, and background it explicitly if not.
+
+See the TO-CONFIRM blocks in `topology.clab.yml` and `tasks.yaml` for the full list.

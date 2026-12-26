@@ -1,0 +1,79 @@
+# Solution: Router on a Stick
+
+## The end state
+
+| VLAN | Subnet | Gateway (on r1) | Host | Switch port |
+|---|---|---|---|---|
+| 10 | `10.0.10.0/24` | **`10.0.10.1/24` on `eth1.10`** | h1 `10.0.10.11` | sw1 eth1, access, pvid 10 untagged |
+| 20 | `10.0.20.0/24` | **`10.0.20.1/24` on `eth1.20`** | h2 `10.0.20.12` | sw1 eth2, access, pvid 20 untagged |
+| both | | | | sw1 eth3, trunk, 10 and 20 tagged |
+
+sw1, h1 and h2 boot finished. The completed router config is `solution/r1/boot.sh`.
+
+## The commands
+
+```bash
+docker exec -it clab-netplus-router-on-a-stick-r1 \
+  ip link add link eth1 name eth1.10 type vlan id 10
+docker exec -it clab-netplus-router-on-a-stick-r1 \
+  ip addr add 10.0.10.1/24 dev eth1.10
+docker exec -it clab-netplus-router-on-a-stick-r1 \
+  ip link set eth1.10 up
+
+docker exec -it clab-netplus-router-on-a-stick-r1 \
+  ip link add link eth1 name eth1.20 type vlan id 20
+docker exec -it clab-netplus-router-on-a-stick-r1 \
+  ip addr add 10.0.20.1/24 dev eth1.20
+docker exec -it clab-netplus-router-on-a-stick-r1 \
+  ip link set eth1.20 up
+```
+
+That is the entire lab. Six commands, one interface, two broadcast domains joined.
+
+The gateway addresses are not a free choice: h1 and h2 boot with `ip route add default via 10.0.10.1` and `via 10.0.20.1` already in place, following the path's convention that the gateway takes `.1` of its `10.0.<vlan>.0/24`. The router has to show up at the address the hosts were already told to use, which is the normal direction of causality on a real network too.
+
+## Why it works
+
+Each `ip addr add` writes a **connected route** for that subinterface's subnet, produced by the kernel with no configuration:
+
+```
+10.0.10.0/24 dev eth1.10 proto kernel scope link src 10.0.10.1
+10.0.20.0/24 dev eth1.20 proto kernel scope link src 10.0.20.1
+```
+
+r1 therefore has a way into both VLANs, and `net.ipv4.ip_forward=1` (set at boot) permits it to move a packet from one to the other. Two connected routes and one sysctl are the complete control plane. Nothing here needs a routing protocol, which is why this lab runs on plain Alpine rather than FRR: there is no protocol for FRR to run.
+
+The subinterface is the piece doing the real work. `eth1` carries only tagged frames. `eth1.10` claims the ones tagged 10, strips the tag, and hands up a plain IP packet; on the way out it does the reverse. So r1 gets the two logical interfaces a router needs while owning exactly one physical port, and every frame on the trunk stays explicitly labelled with the broadcast domain it belongs to.
+
+## What the trunk capture shows
+
+Running `tcpdump -e -n -i eth3 icmp` on sw1 during a single ping from h1 to h2 shows the echo request twice: once tagged `vlan 10` on its way to r1, once tagged `vlan 20` on its way to h2. Same source and destination IP, same ICMP sequence, different tag and different MAC addresses at both ends.
+
+That is the Layer 2 / Layer 3 boundary made literal. The router did not rewrite the tag; it discarded the frame entirely, made a forwarding decision on the IP packet inside, and built a new frame for the next hop. Crossing a VLAN means crossing an IP subnet, and only a router may do that.
+
+`tcpdump` appears nowhere in `tasks.yaml`. It blocks, it needs live traffic, and it leaves nothing behind to assert on, so per the path's conventions it teaches and never grades.
+
+## The objectives
+
+Every assertion is schema-derived and **TO-CONFIRM** (see `tasks.yaml`):
+
+1. `vlan10-gateway-addressed`: r1's `eth1.10` IPv4 addresses, joined, equal `10.0.10.1/24`.
+2. `vlan20-gateway-addressed`: r1's `eth1.20` equals `10.0.20.1/24`.
+3. `inter-vlan-routing-works`: h1 to `10.0.20.12` is `reachable`.
+4. `traffic-actually-routes`: `ip -j route get 10.0.20.12` on h1 reports `gateway` = `10.0.10.1`.
+
+Objectives 3 and 4 are a deliberate pair. A ping can succeed for reasons that have nothing to do with your configuration: a surviving containerlab management route, or a mask wide enough that the two VLANs look like one subnet. Objective 4 reads the forwarding decision itself, so it passes only when h1 classified the destination as off-segment and handed it to the router. Reachability says it works; the gateway in `route get` says it works for the right reason.
+
+The address checks join **every** IPv4 address on the subinterface and compare with `equals`, so a leftover wrong address from an earlier attempt fails rather than hiding behind the correct one. Clean up with `ip addr del` or `ip addr flush dev eth1.10`.
+
+## Common ways this goes wrong
+
+- **Name and id disagree.** `ip link add link eth1 name eth1.10 type vlan id 100` creates a perfectly healthy interface in VLAN 100, which nothing on this network uses. Every listing looks right. The tell is that the gateway never answers from inside VLAN 10.
+- **Address on eth1 instead of the subinterface.** `ip addr add 10.0.10.1/24 dev eth1` puts the gateway on the untagged trunk interface, where it belongs to no VLAN. The switch tags nothing it sends r1, so nothing arrives for that address.
+- **Subinterface never brought up.** The address is present and `ip -brief addr show` looks close enough to right at a glance. Check the state column.
+- **Forwarding off.** Both gateways answer and nothing crosses. Not applicable here because the guided config sets `ip_forward` at boot, but it is the classic failure of this design and worth recognizing.
+- **A VLAN missing from the trunk.** Also not applicable here (sw1 boots finished), but this is the fault `netplus-broken-vlan-trunk` is built on, and the symptom is one VLAN working perfectly while the other is completely dark.
+
+## Honesty note
+
+This lab has **not yet been deployed**. Every output shown in `content.mdx` and above is illustrative, derived from documented iproute2, bridge and tcpdump behaviour rather than observed on a live run, and is flagged **TO-CONFIRM**. The least certain parts are environmental rather than instructional: whether `vlan_filtering` works inside a container node, and whether the `8021q` module is available from the host kernel so `ip link add ... type vlan` succeeds at all. Both are listed in `topology.clab.yml`, along with the assumption that `ip -j route get` includes a `gateway` field for an off-link destination, which objective 4 depends on entirely. See the TO-CONFIRM blocks in `topology.clab.yml` and `tasks.yaml`.

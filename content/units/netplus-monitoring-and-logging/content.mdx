@@ -1,0 +1,112 @@
+# Monitoring and Logging
+
+You cannot fix what you cannot see, and you cannot see a network by looking at it. The switch in the closet has no screen, and the branch router is three hundred miles away. Everything you know about a running network arrives through one of a handful of methods, and each is good at answering a different question.
+
+So hold this as questions, not tools. "Is the link up" and "what exactly did that host send" are different questions, and the method that answers one answers the other badly.
+
+## SNMP: asking a device what it knows
+
+**SNMP** is how a monitoring system reads values out of network gear. A **manager** (your NMS) talks to an **agent** on each device. The agent exposes values addressed by **OID** (object identifier), and the **MIB** is the dictionary saying which OID means what: the octet counter on interface 3, chassis temperature, uptime.
+
+Two directions matter.
+
+- **Polling** is the manager asking on a schedule: give me the counters on every interface, every five minutes, whether or not anything happened. **UDP 161**.
+- A **trap** is the agent volunteering something immediately, unasked. A link went down, so the device says so. **UDP 162**.
+
+Polling gives you graphs; traps give you the instant something changed. You want both: a five-minute cycle never notices a link that flapped twice in thirty seconds, and a trap says nothing about the slow climb that becomes next quarter's outage.
+
+<MessageTimeline
+  eyebrow="Polling against traps, on one clock"
+  phases={[
+    { type: "burst", label: "poll cycle", sublabel: "manager asks, every 5 min", bars: [54, 58, 52, 60, 56], accent: "blade" },
+    { type: "flat", label: "between polls", sublabel: "nothing until the next cycle", accent: "muted" },
+    { type: "pulse", label: "a link drops", sublabel: "trap sent at once, unasked", accent: "sakura" },
+  ]}
+  axisLabel="MSGS"
+  caption={<>Polling is regular and indifferent to events. A trap is irregular and nothing but events. Neither covers the other's gap.</>}
+/>
+
+Versions, at exam depth. **v1 and v2c authenticate with a community string**, a shared word sent in **cleartext**, which is barely authentication: whoever captures the packet holds your credential. **v3 adds real authentication and encryption**. Use v3, and if `public` is still configured somewhere, you have found a finding.
+
+That is all Network+ asks, and nowhere near all there is. The SNMP path takes the protocol apart properly: [why SNMP exists](/units/snmp-why-snmp-exists), the [manager, agent, and PDU exchange](/units/snmp-manager-agent-and-pdus), [how OIDs and MIBs are structured](/units/snmp-oids-and-mibs), and [what changed across the versions](/units/snmp-versions-and-communities).
+
+## Syslog: the device telling you what happened
+
+SNMP is mostly numbers. **Syslog** is text: a device narrating its own events, each line carrying a **severity** and a **facility**. Severities run 0 to 7, and the rule that catches people is that **lower is worse**.
+
+| # | Severity | Meaning |
+|---|----------|---------|
+| 0 | Emergency | System unusable |
+| 1 | Alert | Act now, critical failure |
+| 2 | Critical | Hard failure, often hardware |
+| 3 | Error | Something did not work |
+| 4 | Warning | Off, but still functioning |
+| 5 | Notice | Normal, worth noting |
+| 6 | Informational | Routine operation |
+| 7 | Debug | Everything, verbosely |
+
+Zero is the disaster and 7 is the firehose, which has a practical consequence. Logging **at** a level means that level **and everything more severe**, meaning everything numerically lower. Set logging to 4 and you get warnings, errors, criticals, alerts and emergencies, but not notices or debug.
+
+A **facility** labels which subsystem produced the line. The standard list covers the kernel, mail, auth and so on, then leaves **local0 through local7** free. Those eight are what operators actually assign, being the only ones you get to define: point routers at local5 and firewalls at local6, and the collector files them apart without parsing a message body.
+
+Syslog traditionally ships over **UDP 514**, cheap and lossy. **TCP** is available, and it is what you want when a missing log line is itself a problem.
+
+## Ship the logs off the box
+
+A log on the device that failed is a log you may never read: when a switch loses power, hangs, or is wiped by whoever just broke in, its local buffer goes with it. So centralize: every device points at a **collector** that keeps logs where the failure cannot reach. A **SIEM** (security information and event management) goes further, **correlating** across sources and alerting on patterns rather than lines. One failed login on a switch is noise; the same login walking across nine devices in four minutes is an intrusion, and no single device can see that shape.
+
+<ASTopology
+  eyebrow="Where the data goes"
+  nodes={[
+    { id: "r1", name: "R1", col: 0, row: 0, shape: "router", sublabel: "logs + SNMP agent" },
+    { id: "sw1", name: "SW1", col: 0, row: 1, shape: "switch", sublabel: "logs + SNMP agent" },
+    { id: "sw2", name: "SW2", col: 0, row: 2, shape: "switch", sublabel: ["logs + SNMP agent", "port mirror on"] },
+    { id: "nms", name: "Collector / NMS", col: 2, row: 1, shape: "host", sublabel: ["syslog UDP 514", "poll UDP 161", "traps UDP 162"] },
+    { id: "cap", name: "Capture tool", col: 2, row: 3, shape: "host", sublabel: "full packet bytes", muted: true },
+  ]}
+  links={[
+    { from: "r1", to: "nms", label: "logs, counters" },
+    { from: "sw1", to: "nms", label: "logs, counters" },
+    { from: "sw2", to: "nms", label: "logs, counters" },
+    { from: "sw2", to: "cap", label: "SPAN: mirrored copy", faint: true },
+  ]}
+  groups={[{ nodes: ["r1", "sw1", "sw2"], label: "Monitored devices" }]}
+  legend="Solid links carry syslog and SNMP to the collector. The faint link is a mirrored copy of real traffic, sent to a capture tool."
+  caption={<>Two kinds of data in one picture. The collector receives descriptions of what happened. The capture tool receives the traffic itself, which is why it hangs off a mirrored port and why nobody leaves it running.</>}
+/>
+
+## Flow data or packet capture
+
+**Flow data** (**NetFlow**, **sFlow**, **IPFIX**) records conversations, not contents: who talked to whom, on which ports, how much, for how long. No payload, so each record is tiny and cheap to keep for months, which makes it the right answer to "what is using the bandwidth".
+
+A **packet capture** records the bytes themselves. It answers "what exactly did they say": the malformed header, the failed TLS handshake. Nothing else can. It is also enormous, since a busy link fills a disk in minutes, and it holds the content of real traffic, with the privacy and compliance consequences that implies. Run captures deliberately, filtered tightly, kept briefly.
+
+Neither is the better tool. Flow data tells you where to look; a capture tells you what is there.
+
+## Getting the traffic to the tool
+
+**Port mirroring** (**SPAN**) is the switch feature that copies frames from a port or VLAN to another port, where your analyzer sits. It costs no hardware, but it consumes switch resources, drops frames under load, and is easy to misconfigure in a direction that leaves the capture quietly incomplete. A **TAP** (test access point) sits physically in the link and copies everything, including the errors a switch would discard, independent of the switch entirely. Mirroring is what you use because it is already there; a TAP is what you use when the capture has to be trusted.
+
+## Reading devices over their API
+
+Devices expose **REST APIs**, and a monitoring system that queries them gets structured data back, usually JSON, with typed fields and stable names, rather than scraped `show` output that breaks silently when a firmware upgrade moves one column. APIs also run both ways: read the state, decide, push the change.
+
+## Baselines and anomaly alerting
+
+You cannot know something is wrong without knowing what normal is. A **baseline** is that normal, recorded: utilization by hour and day, typical latency, ordinary error counts. Capture it while the network is healthy, or you bake an incident into your definition of fine. **Anomaly alerting** fires on deviation from it rather than on a fixed number, and a fixed threshold is wrong in one of two ways on any network that changes: set it at 80 percent and either it screams every weekday at 9am when backups and logins collide, so you mute it, or you raise it until it is quiet and it catches nothing short of saturation. A baseline knows 80 percent at 9am Monday is Monday, and 80 percent at 3am is somebody exfiltrating data.
+
+## Three kinds of monitoring, and the two most people skip
+
+**Availability** asks: is it up. Ping, an interface state, a trap when something drops. Easiest to build, and where almost everyone stops.
+
+**Performance** asks: is it up and fast enough. Throughput, latency, jitter, loss, error counters, CPU and memory. This catches the complaint availability monitoring cannot explain, where every light is green and the application is unusable.
+
+**Configuration** asks: has anything changed, and to what. Snapshot the running configuration, compare on a schedule, alert on the diff. Least glamorous, and it resolves a startling share of incidents, because the honest answer to "what changed" is usually "something".
+
+Availability tells you it broke. Performance tells you it is breaking. Configuration tells you what broke it.
+
+## What's next
+
+`netplus-syslog-and-snmp-monitoring` makes this real: three devices shipping logs to one rsyslog collector, a link-down event arriving with its severity, and SNMP polling with a trap to catch. To watch a walk up close first, `snmp-observe-a-walk` does that.
+
+Then `netplus-remote-access-and-vpn` covers the other half of operating a network you are not standing next to: console, SSH, GUI and API access, the jump host, in-band against out-of-band management, and the tunnels home.

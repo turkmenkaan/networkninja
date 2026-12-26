@@ -1,0 +1,37 @@
+# Solution: v3 Only
+
+The router is hardened when `netops` can read at authPriv and nothing else gets in: no community, no wrong passphrase, no lower security level.
+
+## The config
+
+```
+sysName     branch-rtr-07
+sysLocation Branch 7, comms cupboard
+sysContact  noc@networkninja.example
+
+createUser netops SHA "netops-auth-2026" AES "netops-priv-2026"
+rouser netops authpriv
+```
+
+The `rocommunity public` and `rwcommunity private` lines are **deleted**. Then:
+
+```bash
+docker exec -it clab-snmp-v3-capstone-agent pkill -HUP snmpd
+```
+
+The complete file is in `solution/agent/snmpd.conf`.
+
+## The proof
+
+| Request | Expected result |
+|---------|-----------------|
+| `netops`, authPriv, correct passphrases | `STRING: branch-rtr-07` |
+| `-v2c -c public` | `Timeout: No Response from 10.0.0.11.` |
+| `-v2c -c private` | `Timeout: No Response from 10.0.0.11.` |
+| `netops`, wrong auth passphrase | `Authentication failure (incorrect password, community or key)` |
+| `netops`, authNoPriv | `authorizationError (access denied to that object)` |
+
+## Common half-fixes
+
+- **User added, communities left in place:** the v3 objectives pass, but `public` and `private` still answer. The weakest path wins.
+- **`rouser netops` with no level, or `auth`:** authNoPriv requests succeed. Polling still works, but every value crosses the wire unencrypted.

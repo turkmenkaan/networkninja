@@ -1,0 +1,146 @@
+# Solution: Operations Capstone
+
+> Work the problem first. The value here is in the design reasoning, not in the dozen lines of configuration.
+
+## The design in one paragraph
+
+Two edge routers build a GRE tunnel between their transport addresses, give it a `/30` of its own, and each install routes describing the prefixes on the far side of it. That is the whole of the connectivity story, and it is two configurations rather than one. On top of that: both routers write an `snmpd.conf` with one read-only community and the sysName the spec asks for, both forward their logs to the collector with busybox `syslogd -R`, and all three managed devices run an sshd that is told explicitly which addresses it may answer on. The collector listens for syslog on UDP 514 and writes everything to one file. The jump host was already complete. `outside` was always going to be told no; the interesting question is by what.
+
+## What each node needs
+
+| Node | Role | What it runs | What it must be told |
+|---|---|---|---|
+| `r1` | Site A edge | gre1, snmpd, sshd, syslogd | tunnel to 203.0.113.2, routes for 192.168.20.0/24 and 192.168.21.0/24, sysName `siteA-edge`, ListenAddress 192.168.10.1 only |
+| `r2` | Site B edge | gre1, snmpd, sshd, syslogd | tunnel to 203.0.113.1, route for 192.168.10.0/24, sysName `siteB-edge`, ListenAddress on both Site B faces and never on 203.0.113.2 |
+| `collector` | management plane | rsyslogd, sshd | imudp on 514, everything to `/var/log/remote.log`, ListenAddress 192.168.20.10 |
+| `jump` | the one way in | ssh client, syslogd | nothing; it booted complete and generated its own keypair |
+| `h1` | Site A host | syslogd | nothing; it was already shipping logs into a tunnel that did not exist yet |
+| `outside` | untrusted | ssh client | nothing, ever |
+
+Completed files: `solution/r1/boot.sh`, `solution/r2/boot.sh`, `solution/collector/boot.sh`, `solution/collector/rsyslog.conf`. `configs/h1/boot.sh`, `configs/jump/boot.sh` and `configs/outside/boot.sh` are correct as shipped and are not repeated here.
+
+## Why the tunnel needs routes on both sides
+
+A GRE tunnel is not a session. Nothing is negotiated, nothing is acknowledged, and neither end ever checks that the other agrees with it. `ip link add gre1 type gre local 203.0.113.1 remote 203.0.113.2` creates a local object that says: anything sent out of this device gets a GRE header and an outer IP header addressed from me to 203.0.113.2. That is it. The device comes up whether or not there is anything at the far end at all.
+
+So "the tunnel is up" is a statement about one router's configuration and nothing else. Two more things have to be true before a packet from `h1` reaches the collector:
+
+**The far end has to terminate it.** r2 needs the matching tunnel with `local` and `remote` swapped, or our packets arrive addressed to a router that has no idea what IP protocol 47 is for and discards them.
+
+**Both ends need routes into it.** This is the half people skip, because the tunnel endpoints can ping each other the moment both sides exist, which feels like success. But `10.255.255.1` reaching `10.255.255.2` only proves the tunnel works. It says nothing about `192.168.10.11` reaching `192.168.20.10`, because nothing on r1 yet says that Site B's prefixes are reached through the tunnel rather than through the ordinary connected route out `eth2`.
+
+r1 gets routes for both Site B segments; r2 gets a route back for Site A. Miss the return route and the failure is instructive: the request crosses the tunnel, arrives, gets answered, and the answer is dropped because r2 has nowhere to send a packet destined for 192.168.10.11. From `h1` that looks exactly like a tunnel that never came up. **A reply that never comes back and a request that never arrived have the same symptom and different causes**, which is the single most reliable time sink in tunnel work. Ping the endpoints first. If they answer each other and site traffic still fails, stop looking at the tunnel and start reading routing tables.
+
+The objective `tunnel-is-actually-used` exists because of a shortcut. The two routers are directly connected, so this also joins the sites:
+
+```
+# on r1
+ip route add 192.168.20.0/24 via 203.0.113.2
+```
+
+That passes the reachability objective and builds no tunnel at all. It is a correct answer to a question nobody asked, and in the real scenario the brief describes it is worse than useless: it routes internal traffic, unencapsulated, across a link the lead told you not to trust, and it only works because this lab's untrusted middle happens to be one hop of plain IP. Grading `ip route get` on the outbound device is what distinguishes the two.
+
+## Why GRE is not encryption, stated plainly
+
+**This lab builds the tunnel and overlay half of a site-to-site VPN. It provides no confidentiality at all.**
+
+GRE wraps the original packet in a GRE header and a new IP header. It does not transform the payload. Anybody with a capture point in the middle reads the inner addresses, the inner ports and the payload in clear text, with a header in front that explains the framing. Nothing has been hidden; it has been relabelled and readdressed.
+
+What GRE does buy is real and is why it exists: an **overlay**, so two sites behave as though adjacent across a path that is not theirs, and a **delivery mechanism** for traffic that has no business being routed across the middle on its own. GRE additionally carries things IPsec alone cannot, including multicast and routing protocols, which is why "GRE inside IPsec" is such a common production shape.
+
+A real deployment adds **IPsec ESP** over exactly this design. Same two routers, same two transport addresses, same routes, with encapsulation that authenticates and encrypts what it carries. [Remote access and VPNs](/units/netplus-remote-access-and-vpn) is where AH and ESP are taught, why ESP is what you actually see, and why AH cannot survive NAT.
+
+Running strongSwan or any other real IPsec implementation inside containerlab is **deliberately out of scope** for this path: it needs kernel modules, a key-exchange daemon and a PSK or certificate story, and at Network+ depth what it would teach is a configuration file rather than a concept. The honest framing to carry out of here: you built a working site-to-site tunnel, and you did not build a VPN in the security sense. Both halves of that sentence matter.
+
+### A note on protocol 47
+
+GRE is **IP protocol 47** and has **no ports**, because ports belong to TCP and UDP and GRE is neither. It sits in the same field as TCP (6), UDP (17), ICMP (1) and ESP (50); see [ports, protocols, and traffic types](/units/netplus-ports-protocols-and-traffic-types).
+
+That has a consequence worth carrying: **PAT cannot translate it**, because PAT multiplexes many inside hosts onto one outside address using port numbers, and a portless protocol offers nothing to multiplex on. A GRE tunnel from behind a PAT device generally needs either a one-to-one static translation or protocol-specific helper support, and two tunnels from behind the same PAT device to the same peer is a genuinely hard problem rather than a configuration oversight. [NAT, PAT, and gateway redundancy](/units/netplus-nat-pat-and-gateway-redundancy) covers why. It is also the reason IPsec has a NAT traversal mode that wraps ESP in UDP: not because UDP contributes anything, but to put a port number back into a packet that never had one.
+
+## Central logging, where every failure is silent
+
+Syslog over UDP has no acknowledgement, no retransmission and no error path. A device configured to send to a collector that is not listening behaves identically to one sending to a collector that is: it succeeds, locally, forever. That is the defining property of this half of the lab and the reason to test it from the inside out.
+
+Three things must all be true, and they fail the same way:
+
+1. **The collector listens.** `module(load="imudp")` plus an `input` on port 514. rsyslog does not listen for remote messages by default, which surprises people every time: it is a local logging daemon that can be told to accept remote input, not a collector that can be told to stop.
+2. **The collector writes.** `*.*` to `/var/log/remote.log`. A listener with no action is a daemon that receives your messages and discards them.
+3. **Each sender has somewhere to send.** `syslogd -R 192.168.20.10:514`, which needs no package because busybox provides both `syslogd` and `logger`.
+
+The `imuxsock` line in the solution config earns its place by making the first test possible: run `logger` on the collector itself and the message lands in the same file through the local socket, with no network involved. If that works, the collector is correct and every remaining failure is a path or a sender. If it does not, stop thinking about the network entirely. Bisecting like that turns a problem with three silent causes into three problems with one cause each.
+
+`h1` is the interesting sender. It was shipping logs from the first second of the lab, into a tunnel that did not exist, and nothing anywhere reported a problem. When `h1`'s messages start appearing on the collector, that is the tunnel carrying real application traffic rather than ping.
+
+## SNMP, and what is actually proven here
+
+The agent config is deliberately minimal and is lifted from `content/units/snmp-observe-a-walk`, which is the one part of this lab with anything verified behind it. What was confirmed there, against a live net-snmp 5.9.4 agent **under plain Docker and not under containerlab**: the packages resolve on `alpine:3.22`, `snmpd -f -Lo -c /etc/snmp/snmpd.conf` starts and serves the `rocommunity` and `sysName` from that file, and `snmpget -Oqv` piped through `jq -R` produces the JSON the checks assert on. Everything containerlab-specific here, and polling across a tunnel in particular, is unverified.
+
+Two design notes.
+
+**The sysName is asked for explicitly because the default would pass by accident.** An agent that is running but was never told its name answers with the system hostname, which under containerlab is already `r1`. Grading on `r1` would therefore pass an agent nobody configured. Asking for `siteA-edge` makes the objective test configuration instead of coincidence.
+
+**`rocommunity nnops` is a password in clear text in every poll.** SNMPv2c has no better offer: the community string is the entire authentication model, it crosses the network unprotected, and it is usually the same on every device in the estate. v3 is the answer and the SNMP path covers it properly. v2c is here because it is what Network+ asks about and what the network you inherit will be running.
+
+**What I would harden next, and did not:** `snmpd` with no `agentaddress` directive binds every interface, including the untrusted-facing ones, so r1 answers SNMP on 198.51.100.1 to anybody who guesses the community. The fix is the same idea as the sshd scoping, one line lower in the stack: `agentaddress udp:192.168.10.1:161`. It is left out of the solution on purpose, because it would depart from the one agent config in this repo that has been run, and its syntax here would be unverified. It is not graded. It is the first thing to do after the lab.
+
+## Why one jump host beats per-device exposure
+
+The alternative to a jump host is management on every device, reachable from wherever administrators happen to be. It is easier on day one and it scales badly in every direction that matters.
+
+**It multiplies the attack surface by the device count.** Every device offering SSH to a broad network is a separate daemon to patch, a separate set of keys to rotate, a separate configuration to get right, and a separate thing to notice when it drifts. Twelve devices is twelve front doors, and your security posture is whichever one is worst.
+
+**It scatters the audit trail.** With a jump host there is one place that records who connected, when, and from where, and one place where session logging and multi-factor authentication can be imposed without touching a single router. Spread that across the estate and "who logged into the edge router last Tuesday" becomes an archaeology project.
+
+**It makes the rules changeable.** When the access policy changes, a jump host design changes in one place. A per-device design changes in as many places as you have devices, and the failure mode when somebody misses one is silent: a device that is still reachable from somewhere nobody remembers.
+
+The cost is real and worth naming: the jump host becomes a single point of failure for access and a very attractive target. That is the trade, and it is the right one, because one hardened, monitored, patched host is achievable and twelve are not. This is also why out-of-band management exists, as [Remote access and VPNs](/units/netplus-remote-access-and-vpn) covers: a jump host reached in-band is only usable while the network works.
+
+## How "reachable from jump but not from outside" is actually enforced
+
+This is the part of the lab worth being most precise about, because there are three mechanisms at work and only two of them are yours.
+
+| Layer | What it does | Whose work | How much it proves |
+|---|---|---|---|
+| Routing and topology | `outside` holds one connected route and no default, so it cannot reach r2, the collector or either site at all | shipped, not built | The correct posture, but structural: it is a property of how the lab is drawn |
+| sshd `ListenAddress` | r1 answers SSH on 192.168.10.1 and refuses on 198.51.100.1 and 203.0.113.1 | **the learner's** | The half that actually grades, and the half that survives someone adding a route later |
+| Key-based auth | Only the jump host's key opens a session anywhere | the learner's | Not graded here, and the real control in production |
+
+The first layer is why probing r2 from `outside` fails, and it is honest to say that this failure happens in `outside`'s own routing table before a packet is ever built. Nothing on r2 refused anything. That is exactly how an internet-facing management plane should be protected, and **being unroutable is a genuine control, not a lesser one**: most attackers cannot reach most of your estate, and that is doing real work every day. But it is not a test of your configuration.
+
+The second layer is why the objective probes **198.51.100.1** as well. That address is on `outside`'s own wire. No routing protects it, because no routing is involved. A freshly packaged sshd listens on every address the machine owns, so the default behaviour here is that r1 cheerfully answers an untrusted host with `Permission denied (publickey)`, which is a pass for reachability and a fail for the negative objective. Getting `Connection refused` there requires having decided which of r1's three interfaces is a management interface and having told the daemon.
+
+The two requirements are the same setting pulled in opposite directions, which is the point of pairing them. Scope sshd too broadly and objective 6 fails. Scope it too narrowly, to the tunnel address alone, and objective 5 fails. The answer is the interface facing the trusted side.
+
+Two practical notes from writing it:
+
+**`sshd_config` honours the first occurrence of a keyword.** Appending `ListenAddress` to a packaged file that already sets one does nothing, silently. That is why the solution writes the file whole rather than appending to it, and it is a mistake worth making once and never again.
+
+**A daemon cannot bind an address that does not exist yet.** If you add the tunnel address to `ListenAddress`, sshd must start after the tunnel is built, or it fails at boot with a message that scrolls past. This is why the solution's ordering is addressing, then tunnel, then daemons.
+
+To see the middle layer on its own, give `outside` a temporary route and probe again:
+
+```bash
+docker exec -it clab-netplus-operations-capstone-outside ip route add 203.0.113.0/24 via 198.51.100.1
+docker exec -it clab-netplus-operations-capstone-outside ssh -o BatchMode=yes -o ConnectTimeout=3 root@203.0.113.2
+```
+
+Expect this to keep failing, and note **why** it fails: r2 has no route back to 198.51.100.0/24, so even a probe that arrives cannot be answered. That makes it a poor test of the sshd scoping, which is precisely why the objective leans on 198.51.100.1 instead, where the path is a single wire and the only possible answer comes from r1 itself.
+
+## The unverified surface, ranked
+
+Nothing in this unit has been run: no `containerlab deploy`, no `docker run`, no command observed against live output. The one exception is the net-snmp material described above, and even that was under plain Docker. Ranked by how much collapses if the item turns out to be wrong:
+
+| # | Unverified | What depends on it | If it fails |
+|---|---|---|---|
+| 1 | **GRE `ip_gre` on the host kernel.** A container cannot load a kernel module for itself. | Objectives 1 and 2 entirely; objective 4 for r1; the `h1` half of objective 3 | The lab is unrunnable as written. `modprobe ip_gre` on the Docker host, which on macOS or Windows means the Linux VM rather than the laptop. VXLAN has the same shape and the same class of problem. |
+| 2 | **openssh on `alpine:3.22`.** No precedent in this repo: package name, `/usr/sbin/sshd`, `/etc/ssh/sshd_config`, `-D`, `ssh-keygen -A`, packaged `PermitRootLogin` default. | Objectives 5 and 6 | Substitute a busybox `httpd` listener on a management port, probed with `curl -s -o /dev/null -m 5 -w "%{http_code}"`, the idiom proven in this repo's firewall labs. The lesson survives; only the protocol changes. Not `nc -z` (inconsistent busybox builds), not `nmap` (no precedent). |
+| 3 | **SSH failure-mode grading.** That a reachable sshd says `Permission denied` and an absent one says `Connection refused`, in those words. | Objectives 5 and 6, independently of item 2 | The classifiers have an explicit third bucket so an unrecognised message fails loudly instead of scoring as a pass. Known hole: a missing `ssh` binary makes objective 6 pass for the wrong reason, and objective 5 is the canary for it. |
+| 4 | **rsyslog on `alpine:3.22`.** No precedent in this repo: package name, `/etc/rsyslog.conf`, `rsyslogd -n`, RainerScript `module()` and `input()` syntax, the default template's host field. | Objective 3 | Legacy `$ModLoad imudp` / `$UDPServerRun 514` syntax is the first fallback. The shipped collector starts nothing precisely because rsyslogd's behaviour on an actionless config is unknown. |
+| 5 | **busybox `syslogd -R` and `logger`.** Applet availability is a compile-time choice. | Objective 3, from every sender at once | If `-R` is missing, the senders need `rsyslog` too, which multiplies item 4 across four more nodes. A total logging failure with a working collector is the signature. |
+| 6 | **net-snmp under containerlab, across a tunnel**, plus the `-t` and `-r` flags. | Objective 4 | The agent side is the best-supported thing here. Poll the near router first to separate agent faults from path faults. |
+| 7 | **Package names and CDN reachability at boot**, on all six nodes. | Everything | A pre-baked image is the durable fix and is already recommended in the path's conventions doc. |
+| 8 | **`ip -j` output shapes.** `route get` reporting `dev` for a tunnel next hop; `route show default` returning `[]` rather than erroring. | Objectives 2 and 7 | Both assertions are documented rather than observed. |
+| 9 | **MTU and `rp_filter`.** GRE costs 24 bytes, so gre1 is 1476 where the underlay is 1500. | Nothing that is graded | Every check in this lab sends small packets, which is exactly why MTU faults survive testing and turn up later as "large transfers hang". Module 8 is where that gets paid off. |
+
+A clean static review of this unit is **PARTIAL**, never PASS.

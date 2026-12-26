@@ -1,0 +1,159 @@
+# Switching Capstone
+
+No VLANs. No trunks. No subinterfaces. Seven nodes boot with their links up, their bridges filtering, their hosts addressed, and not one port that belongs to anything.
+
+You get a spec and an addressing table. Everything between that and a network that satisfies all five requirements is yours to design, type, and prove.
+
+One of those requirements cannot be satisfied by configuring something. Working out which one, and what to do instead, is the lab.
+
+## The brief
+
+> **From:** Network lead
+>
+> Two closets, one router. Staff sit in VLAN 10 and they are split across both closets, so that one has to work end to end no matter which closet someone plugs into. Ops sit in VLAN 20, first closet only. Guests are VLAN 30 in the second closet, and I mean guest in the strict sense: they get each other and nothing else. Nothing routes off it, nothing routes into it, and I do not want it showing up in closets it has no business being in. Staff and Ops do need to reach each other, so route those two.
+
+The spec, as five statements your build has to make true:
+
+1. **VLAN 10 spans both switches.** h1 and h3 reach each other.
+2. **VLAN 20 exists on sw1.** h2 is in it.
+3. **VLAN 30 exists on sw2 and it is isolated.** h4 is in it. No routing, and no trunking it anywhere it does not need to go.
+4. **VLAN 10 and VLAN 20 are routed to each other**, and only those two.
+5. **h4 reaches nothing outside VLAN 30, and nothing outside VLAN 30 reaches h4.**
+
+## What is already done for you
+
+The hosts are finished. Addressing is not the exercise in this lab, so it is handed to you, along with the gateway addresses the hosts already point at.
+
+| Node | VLAN | Address | Default route |
+|---|---|---|---|
+| h1 | 10 | `10.0.10.11/24` | via `10.0.10.1` |
+| h2 | 20 | `10.0.20.12/24` | via `10.0.20.1` |
+| h3 | 10 | `10.0.10.13/24` | via `10.0.10.1` |
+| h4 | 30 | `10.0.30.14/24` | **none** |
+
+h4 having no default route is a design decision, not a missing line. Read requirement 3 again and you will see why, and you will also see why no gateway address is listed for VLAN 30.
+
+On the switches, `br0` already exists with `vlan_filtering` on and every port enslaved and up. On r1, `net.ipv4.ip_forward` is already 1 and `eth1` is up with no address. Containerlab's management default route is deleted on every node, so the only paths that exist are the ones you build.
+
+## Topology
+
+<ASTopology
+  eyebrow="Lab topology"
+  nodes={[
+    { id: "h1", name: "h1", col: 0, row: 0, shape: "host", sublabel: ["VLAN 10", "10.0.10.11/24"] },
+    { id: "h2", name: "h2", col: 0, row: 1, shape: "host", sublabel: ["VLAN 20", "10.0.20.12/24"] },
+    { id: "sw1", name: "sw1", col: 1, row: 0, shape: "switch", sublabel: "eth1-eth4, no VLANs" },
+    { id: "r1", name: "r1", col: 1, row: 1, shape: "router", sublabel: ["forwarding on", "no subinterfaces"] },
+    { id: "sw2", name: "sw2", col: 2, row: 0, shape: "switch", sublabel: "eth1-eth3, no VLANs" },
+    { id: "h3", name: "h3", col: 3, row: 0, shape: "host", sublabel: ["VLAN 10", "10.0.10.13/24"] },
+    { id: "h4", name: "h4", col: 3, row: 1, shape: "host", sublabel: ["VLAN 30", "10.0.30.14/24"] },
+  ]}
+  links={[
+    { from: "h1", to: "sw1", style: "access" },
+    { from: "h2", to: "sw1", style: "access" },
+    { from: "sw1", to: "sw2", style: "trunk", label: "trunk to build" },
+    { from: "sw1", to: "r1", style: "trunk", label: "trunk to build" },
+    { from: "sw2", to: "h3", style: "access" },
+    { from: "sw2", to: "h4", style: "access" },
+  ]}
+  legend="Cables exist. VLAN membership does not, on any port, on either switch."
+  caption={<>The VLAN labels on the hosts are the spec, not the state. Which VLANs ride each trunk, which ports are access ports, and which VLANs get a subinterface on <strong>r1</strong> are all yours to decide.</>}
+/>
+
+## Deploy the lab
+
+Download the lab and unzip it. From inside the unzipped folder:
+
+```bash
+containerlab deploy -t topology.clab.yml
+```
+
+Tools install at boot, so give it half a minute. Then confirm how empty it really is:
+
+```bash
+docker exec -it clab-netplus-switching-capstone-sw1 bridge vlan show
+docker exec -it clab-netplus-switching-capstone-r1 ip -brief addr show
+docker exec -it clab-netplus-switching-capstone-h1 ping -c 2 -W 2 10.0.10.13
+```
+
+Ports with no VLANs, a router with no addresses, and a ping that fails between two hosts in the same subnet. A VLAN-filtering bridge forwards a frame only out ports that are members of that frame's VLAN, and right now nothing is a member of anything, so this switch forwards nothing at all. That is the starting line.
+
+## The deliverable
+
+**Write the port table down before you type anything.** One row per switch port: access or trunk, which VLANs, tagged or untagged. Then one row per router subinterface. It is a fourteen-row table and it will take you five minutes, and it is much faster to find a contradiction in it than in a ping that does not come back.
+
+Ask yourself these before you touch a keyboard:
+
+- For each VLAN, **where are its members?** A VLAN with members on only one switch has no reason to be on the link between the switches.
+- For each trunk, **which VLANs actually need to cross it?** Answer per link, not once for the whole lab.
+- **Which VLANs need a gateway?** Requirement 4 says which two are routed. Give exactly those an interface on r1.
+- **What would you have to add** to make requirement 5 fail? That is the list of things not to configure.
+
+Then build it, and prove it in both directions: every flow the spec requires, and every flow it forbids.
+
+## Checking your own work
+
+Four commands cover nearly everything here.
+
+```bash
+docker exec -it clab-netplus-switching-capstone-sw1 bridge vlan show
+docker exec -it clab-netplus-switching-capstone-r1 ip -brief addr show
+docker exec -it clab-netplus-switching-capstone-h1 ip route get 10.0.20.12
+docker exec -it clab-netplus-switching-capstone-h1 ping -c 3 10.0.10.13
+```
+
+`bridge vlan show` is the one to read first and read carefully. It lists every port with its VLANs, and marks `PVID` and `Egress Untagged` on the ones configured as access ports. An access port shows one VLAN with both flags. A trunk shows its VLANs with neither.
+
+`ip route get` is the one that catches the subtle failure. It tells you whether a host believes a destination is a neighbour on its own segment or something to hand to a router, which is exactly the difference between two VLANs and one VLAN that happens to hold two subnets.
+
+If you want to see the tag itself, capture on a trunk port while a ping runs:
+
+```bash
+docker exec -it clab-netplus-switching-capstone-sw1 tcpdump -e -n -i eth4
+```
+
+Use it to understand, not to grade. Tags on the wire are transient; VLAN membership is the durable thing.
+
+## Verify
+
+✅ **Objective 1:** `h1` reaches `h3` at `10.0.10.13`, so VLAN 10 crosses the inter-switch link.
+
+✅ **Objective 2:** `h1` reaches `h2` at `10.0.20.12`, so VLAN 10 and VLAN 20 are routed to each other.
+
+✅ **Objective 3:** on `h1`, `ip route get 10.0.20.12` reports gateway `10.0.10.1`, proving the traffic is routed and not bridged into one flat VLAN.
+
+✅ **Objective 4 (negative):** `h4` cannot reach `h1` at `10.0.10.11`.
+
+✅ **Objective 5 (negative):** `h4` cannot reach `h2` at `10.0.20.12`.
+
+✅ **Objective 6 (negative):** `h1` cannot reach `h4` at `10.0.30.14`.
+
+Objectives 1 and 2 prove you built the network. Objective 3 proves you built it as two VLANs rather than as one permissive one. Objectives 4 through 6 are the actual capstone: they are what stops "trunk every VLAN on every link and give the router an interface in all three" from passing, which is a design that satisfies every positive requirement and fails the brief completely.
+
+> If the positive objectives pass and a negative one fails, you have not made a mistake in the ordinary sense. You have configured something correctly that should not have been configured at all. Work out which VLAN is somewhere it has no member, or which subnet the router has an interface in that it was never asked to serve.
+
+## If you get stuck
+
+- **Read `bridge vlan show` on both switches side by side.** Most faults in this lab are visible in those two outputs without running a single ping.
+- **Trace one flow end to end**, naming the VLAN at each hop: access port in, trunk out tagged, trunk in, access port out untagged. The hop where you cannot name the VLAN is the hop that is broken.
+- **A ping that fails between two hosts in the same subnet is never a routing problem.** It is membership, on one of the ports between them.
+- **A ping that fails between subnets** is one of three things: the VLAN not reaching the router's port, the router having no interface in that subnet, or that interface not holding the address the hosts already point at.
+- **`netplus-router-on-a-stick` and `netplus-build-vlans-and-a-trunk`** are the guided versions of the two halves of this lab. Going back to them is not cheating.
+- **A node exited instead of running.** Read `docker logs clab-netplus-switching-capstone-<node>`. A `FATAL: ... is not a regular file` message means a bind mount never landed: Docker silently creates a missing bind source as an empty directory, which on macOS happens when the lab sits outside the folders your Docker VM shares, usually only your home directory.
+- **Your work disappeared.** Live `ip` and `bridge` commands do not survive `containerlab destroy`. Put the design into `configs/<node>/boot.sh` to keep it.
+
+## Tear down
+
+```bash
+containerlab destroy -t topology.clab.yml
+```
+
+## What you learned
+
+- **You can build a segmented switched network from a written spec**, which is the shape most real network requests arrive in: an outcome, not a command list.
+- **A trunk carries the VLANs that have members on both ends of it, and no others.** Deciding that per link is the difference between a design and a pile of working config.
+- **Router on a stick is one interface per routed VLAN**, and the VLANs you route are a policy choice, not a consequence of which VLANs exist.
+- **Isolation is achieved by not configuring something**, and that is a genuinely different instinct from every lab before this one. Every previous exercise was solved by adding config until something worked. This one has a requirement that is satisfied only by a VLAN that appears on no trunk and a router that has no interface in its subnet. There is no rule to write, which also means there is no rule for someone to delete in a year without knowing what it was for.
+- **Negative tests are requirements, not extras.** A network that passes every "can reach" check and no "cannot reach" check is not a partially correct network. It is the specific wrong answer the brief was written to exclude.
+
+**Next:** the switches gave you segments and one router linked two of them. Module 4 makes the router the subject: how it chooses between several paths to the same destination, and what happens when more than one route matches. Start with `netplus-routing-and-route-selection`.

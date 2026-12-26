@@ -1,0 +1,67 @@
+# Objectives + verification for snmp-interface-table.
+# Each check is read-only and idempotent. JSON-wrap pattern as in the other
+# SNMP labs: net-snmp text on nms, wrapped as JSON with jq.
+#
+# eth1's ifIndex is the kernel interface index, which changes on every
+# deploy, so checks that need it first look it up by walking ifDescr:
+#   i=$(snmpwalk -Oqn ... ifDescr | awk '$2=="eth1"{...print last OID arc}')
+
+objectives:
+  - id: iftable-visible
+    description: "Walking ifDescr through nn-monitor returns the interfaces, including eth1."
+    display_command: "docker exec -it clab-snmp-interface-table-nms snmpwalk -v2c -c nn-monitor 10.0.0.11 ifDescr"
+    check:
+      node: nms
+      command: |-
+        snmpwalk -Oqv -v2c -c nn-monitor -t 2 -r 1 10.0.0.11 ifDescr | jq -R -s '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        contains: "eth1"
+    hint: >
+      "No more variables left in this MIB View" means the monitoring view still
+      stops at the system group. Add `view monitoring included .1.3.6.1.2.1.2`
+      and reload snmpd with `pkill -HUP snmpd`.
+
+  - id: eth1-oper-up
+    description: "eth1's ifOperStatus, read at its own ifIndex, is up."
+    display_command: "docker exec -it clab-snmp-interface-table-nms snmpget -v2c -c nn-monitor 10.0.0.11 ifOperStatus.<eth1 ifIndex>"
+    check:
+      node: nms
+      command: |-
+        i=$(snmpwalk -Oqn -v2c -c nn-monitor 10.0.0.11 ifDescr | awk '$2=="eth1"{n=split($1,a,".");print a[n]}'); snmpget -Oqv -v2c -c nn-monitor 10.0.0.11 ifOperStatus.$i | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "up"
+    hint: >
+      Find eth1's row first: walk ifDescr and read the number after the last
+      dot on the eth1 line. That number is the ifIndex for every column.
+
+  - id: eth1-in-octets
+    description: "eth1's 32-bit ifInOctets counter is readable and above zero."
+    display_command: "docker exec -it clab-snmp-interface-table-nms snmpget -v2c -c nn-monitor 10.0.0.11 ifInOctets.<eth1 ifIndex>"
+    check:
+      node: nms
+      command: |-
+        i=$(snmpwalk -Oqn -v2c -c nn-monitor 10.0.0.11 ifDescr | awk '$2=="eth1"{n=split($1,a,".");print a[n]}'); snmpget -Oqv -v2c -c nn-monitor 10.0.0.11 ifInOctets.$i | jq -R '{value: tonumber}'
+      parse: json
+      assert:
+        path: "$.value"
+        greater_than: 0
+    hint: "ifInOctets is column 10 of ifTable (.1.3.6.1.2.1.2.2.1.10), indexed by ifIndex."
+
+  - id: eth1-hc-counter
+    description: "eth1's 64-bit ifHCInOctets counter (IF-MIB ifXTable) is readable and above zero."
+    display_command: "docker exec -it clab-snmp-interface-table-nms snmpget -v2c -c nn-monitor 10.0.0.11 ifHCInOctets.<eth1 ifIndex>"
+    check:
+      node: nms
+      command: |-
+        i=$(snmpwalk -Oqn -v2c -c nn-monitor 10.0.0.11 ifDescr | awk '$2=="eth1"{n=split($1,a,".");print a[n]}'); snmpget -Oqv -v2c -c nn-monitor 10.0.0.11 ifHCInOctets.$i | jq -R '{value: tonumber}'
+      parse: json
+      assert:
+        path: "$.value"
+        greater_than: 0
+    hint: >
+      The 64-bit counters live in ifXTable under .1.3.6.1.2.1.31, a different
+      branch from ifTable. Add `view monitoring included .1.3.6.1.2.1.31` too.

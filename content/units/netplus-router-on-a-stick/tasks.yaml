@@ -1,0 +1,112 @@
+# Objectives + verification for netplus-router-on-a-stick.
+#
+# The end state this file grades:
+#   VLAN 10   10.0.10.0/24   gw 10.0.10.1 on r1 eth1.10   h1 10.0.10.11
+#   VLAN 20   10.0.20.0/24   gw 10.0.20.1 on r1 eth1.20   h2 10.0.20.12
+#   sw1: eth1 access 10, eth2 access 20, eth3 trunk carrying 10 and 20 tagged
+# sw1, h1 and h2 boot fully configured. Everything graded here is on r1, or is
+# a consequence of r1 being right.
+#
+# Each check is read-only and idempotent. Tier 1 renders these as a self-verify
+# checklist (the learner sees display_command). Tier 2 runs the `check` blocks.
+#
+# ============================ TO-CONFIRM ============================
+# NOTHING HERE HAS BEEN RUN. Every assertion is derived from documented
+# JSON schemas and tool behaviour, not from a live deploy. Confirm:
+#   - `ip -4 -j addr show eth1.10` shape: [{addr_info:[{local,prefixlen}]}],
+#     and that a VLAN subinterface reports identically to a physical one.
+#     `-4` should leave ONLY IPv4 entries in addr_info, which is what lets
+#     these checks ignore IPv6 link-local ordering entirely.
+#   - `ip -j route get <dst>` shape: [{dst,gateway,dev,prefsrc,...}], and in
+#     particular that `gateway` IS PRESENT for an off-link destination.
+#     Objective 4 depends entirely on that field name existing. If the field
+#     turns out to be absent or spelled differently, the fallback is to grade
+#     `ip -j route get` on `dev` plus the absence of an on-link answer, or to
+#     parse plain `ip route get` text for `via`.
+#   - jq present on every node running a check (installed in each boot.sh).
+#   - vlan_filtering working inside a container node at all, and the 8021q
+#     module being reachable from the host kernel: objectives 3 and 4 fail
+#     for environmental reasons if either is missing, not for learner error.
+#     See topology.clab.yml items 4 and 5.
+# `tcpdump` appears in content.mdx and in NO check here, deliberately: it
+# blocks, it needs live traffic, and it proves nothing durable. It teaches.
+# A clean static review of this file is PARTIAL, never PASS.
+# ===================================================================
+
+objectives:
+  - id: vlan10-gateway-addressed
+    description: "r1 has a VLAN 10 subinterface, eth1.10, carrying exactly 10.0.10.1/24: the default gateway h1 is already pointed at."
+    display_command: "docker exec -it clab-netplus-router-on-a-stick-r1 ip -brief addr show eth1.10"
+    check:
+      node: r1
+      # Joining every IPv4 entry (rather than reading [0]) means a leftover
+      # wrong address fails the check instead of hiding behind a right one.
+      command: >-
+        ip -4 -j addr show eth1.10 | jq '{value: ([.[0].addr_info[] | .local + "/" + (.prefixlen | tostring)] | join(" "))}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "10.0.10.1/24"   # TO-CONFIRM against real `ip -4 -j addr` output.
+    hint: >
+      Two steps, not one. The subinterface has to exist before it can hold an
+      address: `ip link add link eth1 name eth1.10 type vlan id 10`. The `link
+      eth1` part says which physical interface it rides on, and `id 10` is the
+      802.1Q tag it answers to. Then address it and bring it up. If the `ip link
+      add` itself fails, that is the 8021q module, not your typing.
+
+  - id: vlan20-gateway-addressed
+    description: "r1 has a VLAN 20 subinterface, eth1.20, carrying exactly 10.0.20.1/24: the default gateway h2 is already pointed at."
+    display_command: "docker exec -it clab-netplus-router-on-a-stick-r1 ip -brief addr show eth1.20"
+    check:
+      node: r1
+      command: >-
+        ip -4 -j addr show eth1.20 | jq '{value: ([.[0].addr_info[] | .local + "/" + (.prefixlen | tostring)] | join(" "))}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "10.0.20.1/24"   # TO-CONFIRM.
+    hint: >
+      Same shape as VLAN 10, on the same physical wire. Both subinterfaces hang
+      off eth1, because eth1 is the only link r1 has. If you find yourself
+      looking for eth2, re-read the topology: there isn't one, and that is the
+      entire idea of a router on a stick.
+
+  - id: inter-vlan-routing-works
+    description: "h1 (VLAN 10) reaches h2 (10.0.20.12, VLAN 20), so two broadcast domains that could not see each other now exchange traffic."
+    display_command: "docker exec -it clab-netplus-router-on-a-stick-h1 ping -c 3 10.0.20.12"
+    check:
+      node: h1
+      command: >-
+        sh -c 'ping -c 3 -W 2 10.0.20.12 >/dev/null 2>&1 && echo reachable || echo unreachable' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "reachable"   # TO-CONFIRM on a real deploy.
+    hint: >
+      This one ping needs the whole chain: both subinterfaces addressed,
+      ip_forward on, and the trunk carrying both VLANs tagged. Work outward from
+      h1. Can h1 reach its own gateway 10.0.10.1? If not, the problem is inside
+      VLAN 10 and nothing past it matters yet. If it can, but h2 stays silent,
+      suspect the far VLAN or forwarding rather than your own segment.
+
+  - id: traffic-actually-routes
+    description: "h1 sends VLAN 20 traffic to the router rather than treating it as a neighbour: `ip route get 10.0.20.12` names 10.0.10.1 as the gateway."
+    display_command: "docker exec -it clab-netplus-router-on-a-stick-h1 ip route get 10.0.20.12"
+    check:
+      node: h1
+      # Reachability alone is not proof that anything was ROUTED. A too-wide
+      # mask, a stray on-link route, or a surviving management path can all make
+      # a ping succeed while the router does nothing. This reads the forwarding
+      # decision itself: a `gateway` means h1 handed the packet to r1.
+      command: >-
+        ip -j route get 10.0.20.12 | jq '{value: (.[0].gateway // "on-link")}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "10.0.10.1"   # TO-CONFIRM: that `ip -j route get` emits `gateway` for an off-link destination.
+    hint: >
+      A ping that works tells you packets arrived; it does not tell you HOW. Ask
+      the kernel to show its reasoning instead. If this answers `on-link`, h1
+      believes h2 is its own neighbour and is shouting into VLAN 10 for a host
+      that lives in VLAN 20, which is what a wrong mask looks like from the
+      inside. The answer you want names the router.

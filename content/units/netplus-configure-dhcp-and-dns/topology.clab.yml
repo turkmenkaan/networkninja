@@ -1,0 +1,175 @@
+# Lab name -> containers are named
+# clab-netplus-configure-dhcp-and-dns-<node>.
+#
+# SHAPE OF THIS TOPOLOGY, AND WHY IT IS NOT ONE FLAT SEGMENT.
+# A real "DHCP and DNS server on the LAN" sits on one broadcast domain with
+# every client. Containerlab links are point-to-point veth pairs, so there is
+# no shared segment to sit on unless a node is built as a bridge. Rather than
+# add a switch that this lab would never teach, svc is given THREE interfaces
+# and each one is its own /24:
+#
+#   svc:eth1  192.168.51.1/24  <--> h1:eth1    h1 is a DHCP client, no static address
+#   svc:eth2  192.168.52.1/24  <--> h2:eth1    h2 is a DHCP client and holds the reservation
+#   svc:eth3  192.168.53.1/24  <--> srv:eth1   srv is STATIC on 192.168.53.20, the named server
+#
+# svc is therefore the router for all three segments (net.ipv4.ip_forward=1)
+# AND the dnsmasq box serving DHCP on eth1 and eth2 plus DNS for the zone
+# lab.example on all three. Two DHCP scopes instead of one is a feature here:
+# it is what makes "which scope does this client get an address from" a real
+# question, and dnsmasq picks the scope by the subnet of the interface the
+# DISCOVER arrived on.
+#
+# srv gets no DHCP on purpose. A server that answers by name needs an address
+# that does not move, which is exactly the argument for static addressing (or
+# for a reservation, which is what h2 shows).
+#
+# ============================ TO-CONFIRM ============================
+# This lab has NOT been run through a `containerlab deploy`. Confirm all
+# of the following on a Linux + Docker host during verification:
+#
+#   1. IMAGE: alpine:3.22 is the only tag verified in this repo (see
+#      content/units/snmp-observe-a-walk). The base image ships busybox
+#      only, so every node `apk add`s its tools at boot, which needs CDN
+#      reachability from inside the lab. A pre-baked image is the fix.
+#   2. PACKAGES: iproute2 (busybox `ip` has no `-j` JSON output), iputils,
+#      jq, bind-tools (for `dig`), tcpdump, and dnsmasq on svc. The DHCP
+#      CLIENT is busybox `udhcpc`, which is in the base image and is NOT
+#      installed by any of these. TO-CONFIRM that `apk add iproute2` does
+#      not shadow or remove busybox's udhcpc.
+#   3. DHCP INSIDE CONTAINERLAB IS THE LEAST CERTAIN PART OF THIS LAB.
+#      Nothing else in this repo has run a DHCP exchange. Confirm, in this
+#      order, because each one invalidates the rest:
+#        a) THE CLIENT HANDLER RUNS. busybox udhcpc does not configure
+#           anything itself: it execs a handler script on every lease
+#           event, and that handler is what applies the address, installs
+#           the option-3 default route and writes /etc/resolv.conf from
+#           option 6. This lab ships its OWN handler at /udhcpc.script
+#           rather than using Alpine's /usr/share/udhcpc/default.script,
+#           because the packaged one writes resolv.conf by renaming a temp
+#           file over it, and Docker bind-mounts /etc/resolv.conf, where a
+#           rename fails with EBUSY. Confirm the handler runs, that
+#           /etc/resolv.conf is writable in place, and that this busybox
+#           build exports `mask` as a prefix length (the handler falls back
+#           to `subnet`). netplus-broken-name-resolution and
+#           netplus-services-capstone use the same handler.
+#        b) BROADCAST OVER A VETH. A DISCOVER is sent from 0.0.0.0 to
+#           255.255.255.255 before the client has an address. Confirm it
+#           reaches dnsmasq across a containerlab veth pair and that the
+#           OFFER gets back (dnsmasq unicasts to the hardware address
+#           unless the broadcast flag is set).
+#        c) CONTAINERLAB'S MANAGEMENT NETWORK DOES NOT INTERFERE. eth0 is
+#           on Docker's management bridge. Docker addresses that interface
+#           itself rather than running a DHCP server on it, so there
+#           should be no second server answering, but confirm it: a rogue
+#           OFFER from the management side would make this lab lie. svc's
+#           dnsmasq is pinned to eth1/eth2/eth3 with `bind-interfaces` so
+#           it can never serve the management network in the other
+#           direction.
+#        d) udhcpc FLAGS. Each client runs `udhcpc -i eth1 -f` as PID 1,
+#           i.e. foreground, retrying forever until a server answers.
+#           Confirm `-f` is supported by this busybox build and that a
+#           failed lease does NOT make it exit (which would stop the
+#           container). The retry loop is deliberate: the clients boot
+#           broken and are supposed to pick up a lease on their own the
+#           moment the learner's scope goes live.
+#   4. APPLYING A CONFIG CHANGE MEANS RESTARTING svc, and that is the
+#      second big unknown. dnsmasq is PID 1 here (repo convention), and it
+#      does not re-read its config file on SIGHUP, so the lab tells the
+#      learner to run `docker restart clab-netplus-configure-dhcp-and-dns-svc`
+#      after each edit. CONFIRM that a containerlab node survives a
+#      `docker restart` with its eth1/eth2/eth3 veths intact. Docker can
+#      rebuild a container's network sandbox on restart, which would
+#      destroy containerlab-injected links. If that happens, the fallback
+#      (already written into content.mdx) is a full
+#      `containerlab destroy && containerlab deploy` after each edit.
+#      Note that `apk add --no-cache` runs again on every restart and
+#      needs the CDN again.
+#   5. PRIVILEGES: svc sets net.ipv4.ip_forward, which needs a writable
+#      /proc/sys. dnsmasq also needs to bind port 67 and port 53 and to
+#      write /var/lib/misc/dnsmasq.leases.
+#   6. MANAGEMENT DEFAULT ROUTE: containerlab attaches eth0 to its own
+#      management network with a default route out of it. Every boot.sh
+#      deletes it AFTER `apk add`, since the package install needs it.
+#      It matters twice over in this lab: it would give a client a way off
+#      its segment without the option-3 default route the learner is
+#      supposed to hand out, and it points /etc/resolv.conf at Docker's
+#      resolver instead of at dnsmasq. Objective `no-management-leak`
+#      exists to catch it.
+#   7. INTERFACE NAMING: each node's veths are assumed to appear under the
+#      exact names in the `endpoints` below, i.e. svc gets eth1, eth2 and
+#      eth3 in declaration order.
+#   8. MAC ADDRESSES ARE ASSIGNED BY CONTAINERLAB and are different on
+#      every deploy, which is why no reservation is hardcoded anywhere in
+#      this lab. Reading h2's MAC is a step the learner performs.
+#
+# Every node's `cmd` guards its own bind mount: Docker silently creates
+# the host side of a bind as an empty DIRECTORY when it cannot see the
+# source path, so without this a node boots on defaults, silently.
+# ===================================================================
+
+name: netplus-configure-dhcp-and-dns
+
+topology:
+  nodes:
+    # svc = the services host. Router for all three segments, DHCP server for
+    # two of them, DNS server for the zone lab.example. dnsmasq starts from a
+    # GUIDED config that boots but hands out nothing: the scopes, the options,
+    # the reservation and the records are the learner's job.
+    svc:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/svc/boot.sh:/boot.sh
+        - configs/svc/dnsmasq.conf:/etc/dnsmasq.conf
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - on macOS this happens when the lab directory sits outside the
+        paths your Docker VM shares (usually only your home directory).
+        Move the lab under your home directory and redeploy.';
+        exit 1; fi; exec sh /boot.sh"
+
+    # h1 = a DHCP client with nothing. No address, no gateway, no resolver.
+    # It boots broken on purpose and stays broken until svc has a scope.
+    h1:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/h1/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+    # h2 = the second DHCP client, on its own segment, and the one that ends
+    # up with the MAC reservation.
+    h2:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/h2/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+    # srv = the named server. Fully configured and STATIC on 192.168.53.20,
+    # because the thing DNS points at is not allowed to move. Nothing on this
+    # node is the learner's job.
+    srv:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/srv/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+  links:
+    # client segment 1   svc eth1 <----> h1 eth1    192.168.51.0/24
+    - endpoints: ["svc:eth1", "h1:eth1"]
+    # client segment 2   svc eth2 <----> h2 eth1    192.168.52.0/24
+    - endpoints: ["svc:eth2", "h2:eth1"]
+    # server segment     svc eth3 <----> srv eth1   192.168.53.0/24
+    - endpoints: ["svc:eth3", "srv:eth1"]

@@ -21,7 +21,7 @@ Learners work between the browser and a terminal. Labs need Docker and Container
 
 ## Capabilities and Constraints
 - Free. No account required. GitHub sign-in is optional.
-- BGP Fundamentals: all 32 units published (18 lessons, 14 labs). SNMP Fundamentals is partly published. Production BGP and OSPF are planned.
+- BGP Fundamentals, SNMP Fundamentals and Network+ Hands-On Labs have every unit live. Production BGP and OSPF Fundamentals are planned.
 - Labs run locally. There is no hosted lab and no auto-grader.
 - Content lives in `content/`; counts must be read from it, never hard-coded.
 

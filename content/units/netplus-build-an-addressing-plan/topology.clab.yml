@@ -1,0 +1,109 @@
+# Lab name -> containers are named clab-netplus-build-an-addressing-plan-<node>.
+#
+# ============================ TO-CONFIRM ============================
+# This lab has NOT been run through a `containerlab deploy`. Confirm all
+# of the following on a Linux + Docker host during verification:
+#
+#   1. IMAGE: alpine:3.22 is the only tag verified in this repo (see
+#      content/units/snmp-observe-a-walk). The base image ships busybox
+#      only, so every node `apk add`s its tools at boot, which needs CDN
+#      reachability from inside the lab. A pre-baked image is the fix.
+#   2. PACKAGES: iproute2 (busybox `ip` has no `-j` JSON output and there
+#      is no busybox `ss`), iputils, jq, and dnsmasq on r1. TO-CONFIRM.
+#   3. PRIVILEGES: r1 sets net.ipv4.ip_forward and
+#      net.ipv6.conf.all.forwarding, which need a writable /proc/sys.
+#   4. MANAGEMENT DEFAULT ROUTE: containerlab attaches eth0 to its own
+#      management network with a default route out of it. Every boot.sh
+#      deletes it. This matters more here than anywhere: with it in place
+#      a wrong mask or a missing default route can still appear to work.
+#   5. INTERFACE NAMING: r1's veths are assumed to appear as eth1..eth4 in
+#      the order the links are declared below.
+#   6. IPv6 / SLAAC IS THE LEAST CERTAIN PART OF THIS LAB. It needs: IPv6
+#      not disabled in the container, accept_ra on h1 (which does not
+#      forward, so the default of 1 should be enough, but it is set
+#      explicitly), forwarding plus an RA source on r1, and dnsmasq's
+#      `enable-ra` with an `ra-only` dhcp-range being accepted by the
+#      packaged version. The curriculum doc lists container SLAAC as an
+#      open question. The IPv6 objective is written to pass for ANY global
+#      2001:db8:0:10:: address on h1, so a static fallback also satisfies
+#      it if RAs turn out not to work here.
+#
+# Every node's `cmd` guards its own bind mount: Docker silently creates
+# the host side of a bind as an empty DIRECTORY when it cannot see the
+# source path, so without this a node boots on defaults, silently.
+# ===================================================================
+
+name: netplus-build-an-addressing-plan
+
+topology:
+  nodes:
+    # r1 = the router. One interface per department segment. Boots with
+    # forwarding on and the IPv6 scenery pre-staged; the IPv4 gateway
+    # addresses are the learner's job.
+    r1:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/r1/boot.sh:/boot.sh
+        - configs/r1/dnsmasq.conf:/etc/dnsmasq.conf
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - on macOS this happens when the lab directory sits outside the
+        paths your Docker VM shares (usually only your home directory).
+        Move the lab under your home directory and redeploy.';
+        exit 1; fi; exec sh /boot.sh"
+
+    # h1 = Sales. Also the dual-stack segment.
+    h1:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/h1/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+    # h2 = Engineering.
+    h2:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/h2/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+    # h3 = Ops.
+    h3:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/h3/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+    # h4 = Guest, the smallest segment and the tightest arithmetic.
+    h4:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/h4/boot.sh:/boot.sh
+      cmd: >
+        sh -c "if [ ! -f /boot.sh ]; then
+        echo 'FATAL: /boot.sh is not a regular file. The bind mount did not
+        land - see the note in topology.clab.yml.'; exit 1; fi; exec sh /boot.sh"
+
+  links:
+    # Sales        r1 eth1 <----> h1 eth1   (also 2001:db8:0:10::/64)
+    - endpoints: ["r1:eth1", "h1:eth1"]
+    # Engineering  r1 eth2 <----> h2 eth1
+    - endpoints: ["r1:eth2", "h2:eth1"]
+    # Ops          r1 eth3 <----> h3 eth1
+    - endpoints: ["r1:eth3", "h3:eth1"]
+    # Guest        r1 eth4 <----> h4 eth1
+    - endpoints: ["r1:eth4", "h4:eth1"]

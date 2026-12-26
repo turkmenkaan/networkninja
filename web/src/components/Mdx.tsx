@@ -24,6 +24,9 @@ import { MessageTimeline } from "./diagrams/MessageTimeline";
 import { HierarchyTree } from "./diagrams/HierarchyTree";
 import { ASPathFlow } from "./diagrams/ASPathFlow";
 import { StateMachine } from "./diagrams/StateMachine";
+import { PacketExchange } from "./diagrams/PacketExchange";
+import { LayerStack } from "./diagrams/LayerStack";
+import { AddressBlock } from "./diagrams/AddressBlock";
 
 const prettyCodeOptions: PrettyCodeOptions = {
   // A dark Shiki theme close to our terminal palette; CSS in globals.css
@@ -155,6 +158,9 @@ const components: MDXComponents = {
   HierarchyTree,
   ASPathFlow,
   StateMachine,
+  PacketExchange,
+  LayerStack,
+  AddressBlock,
 };
 
 export async function Mdx({ source }: { source: string }) {

@@ -1,0 +1,107 @@
+# VLANs and Trunking
+
+A switch out of the box is one flat broadcast domain. Every port hears every broadcast, and the only way to separate the finance team from the guest laptops is to buy a second switch and run a second set of cables. VLANs are how you stop solving policy problems with hardware purchases.
+
+They are also where real networks break silently. Learn the tag and the native VLAN properly now and you will diagnose in minutes what costs other people an afternoon.
+
+## A broadcast domain you drew in software
+
+A **VLAN** is a number you stamp on a switch port. The switch then forwards frames only among ports carrying the same number, keeps a separate MAC address table per VLAN, and floods unknown unicast and broadcast only within that VLAN. One physical switch becomes several logical switches that happen to share a chassis.
+
+That gives you the single most important consequence: **traffic cannot leave a VLAN without a router**. Two VLANs on the same switch are exactly as connected as two switches with no cable between them, which is to say not at all. That is the security benefit people buy VLANs for, and the thing that surprises them when the printer in VLAN 20 stops answering the PC in VLAN 10.
+
+## Access ports and trunk ports
+
+Every switch port is doing one of two jobs.
+
+An **access port** belongs to exactly one VLAN and carries **untagged** frames. It faces an end device: a PC, a printer, a camera, a server. That device has no idea VLANs exist, and that is the point. The switch handles the VLAN on the way in and out, so the host sees ordinary Ethernet.
+
+A **trunk port** carries **many VLANs** over one link, to another switch or to a router. Because the far end has to tell the VLANs apart, frames leaving a trunk get a VLAN **tag** inserted into the header. A trunk is a port that speaks tags. People often assume it means a faster port or a port channel; it means neither.
+
+<ASTopology
+  eyebrow="One link, many VLANs"
+  nodes={[
+    { id: "pc1", name: "PC A", col: 0, row: 0, shape: "host", sublabel: "VLAN 10" },
+    { id: "pc3", name: "Printer", col: 0, row: 2, shape: "host", sublabel: "VLAN 20" },
+    { id: "sw1", name: "SW1", col: 1, row: 1, shape: "switch" },
+    { id: "sw2", name: "SW2", col: 2, row: 1, shape: "switch" },
+    { id: "pc2", name: "PC B", col: 3, row: 0, shape: "host", sublabel: "VLAN 10" },
+    { id: "pc4", name: "Scanner", col: 3, row: 2, shape: "host", sublabel: "VLAN 20" },
+  ]}
+  links={[
+    { from: "pc1", to: "sw1", style: "access", label: "untagged" },
+    { from: "pc3", to: "sw1", style: "access", label: "untagged" },
+    { from: "sw1", to: "sw2", style: "trunk", label: "VLANs 10, 20 tagged" },
+    { from: "sw2", to: "pc2", style: "access", label: "untagged" },
+    { from: "sw2", to: "pc4", style: "access", label: "untagged" },
+  ]}
+  legend="Access ports carry one VLAN untagged. The trunk carries both, tagged."
+  caption={<>PC A reaches PC B across the trunk because both sit in VLAN 10. PC A cannot reach the scanner at all, on either switch, until a router gets involved.</>}
+/>
+
+## Inside the 802.1Q tag
+
+**IEEE 802.1Q** is the standard every vendor uses. The tag is **4 bytes**, and it is **inserted into the Ethernet header**, not wrapped around the frame. It goes in right after the source MAC address, ahead of the EtherType field, so the addresses stay exactly where a NIC expects them.
+
+<LayerStack
+  eyebrow="A tagged frame on a trunk"
+  frame={[
+    { label: "Ethernet header", sublabel: "dst + src MAC", width: 2 },
+    { label: "802.1Q tag", sublabel: "4 bytes", width: 2, highlight: true },
+    { label: "IP header", sublabel: "src IP, dst IP", width: 2 },
+    { label: "TCP header", sublabel: "ports, seq", width: 2 },
+    { label: "Payload", width: 5, muted: true },
+    { label: "FCS", width: 1 },
+  ]}
+  caption={<>The tag is a 4-byte insertion inside the layer 2 header. Strip it at the far end and you have the original frame back, byte for byte.</>}
+/>
+
+Those 4 bytes split into four fields.
+
+<LayerStack
+  eyebrow="The 4-byte tag, field by field"
+  frame={[
+    { label: "TPID", sublabel: "0x8100, a tag follows", width: 16, highlight: true },
+    { label: "PCP", width: 3 },
+    { label: "DEI", width: 1 },
+    { label: "VID", sublabel: "12 bits, 1 to 4094", width: 12, highlight: true },
+  ]}
+  caption={<>Sixteen bits of TPID, three of priority, one drop-eligible bit, and only twelve bits for the VLAN itself. That twelve is where the 4094 limit comes from.</>}
+/>
+
+- **TPID**, 16 bits, always `0x8100`. A receiver that sees `0x8100` where the EtherType normally sits knows a tag follows.
+- **PCP**, 3 bits. Priority code point, eight classes of service. This is the layer 2 half of QoS, the field that lets voice jump the queue ahead of a file copy.
+- **DEI**, 1 bit. Drop eligible indicator: mark this frame as the one to discard first under congestion.
+- **VID**, 12 bits. The VLAN ID itself. Twelve bits give 4096 values, and 0 and 4095 are reserved, so you get **4094 usable VLANs**.
+
+One practical consequence: a tagged frame is **1522 bytes** where an untagged one was 1518. Gear that has not been told to expect it drops the oversized frames, which is why MTU and "baby giant" support come up the moment you build trunks.
+
+## The native VLAN, and the trap
+
+Every 802.1Q trunk has one VLAN that travels **untagged**: the **native VLAN**. It exists for backward compatibility: a device that does not understand tags can still get something useful off a trunk, and untagged frames arriving on a trunk are assumed to belong to it.
+
+Now the trap. If SW1 calls VLAN 1 native and SW2 calls VLAN 99 native, nothing complains. Untagged frames leave SW1 believing they are VLAN 1 and arrive at SW2, which files them in VLAN 99. Traffic lands in the wrong broadcast domain, silently, with no error anywhere and every interface showing up and up. A **native VLAN mismatch** is the classic exam question and a genuinely common real-world fault, and it also enables VLAN hopping by double tagging. The fix is boring and absolute: both ends of a trunk must agree, so configure the native VLAN explicitly at both ends and write it down.
+
+## VLAN 1 hygiene
+
+VLAN 1 is the default. Every port starts there, it is the native VLAN out of the box, and switch control protocols use it. That makes it the one VLAN an attacker can assume exists everywhere. The standing advice is short: do not put user traffic in VLAN 1, and do not leave VLAN 1 as your native VLAN. Move users into VLANs you chose, and set the native VLAN to an unused one.
+
+## Voice VLANs
+
+An IP phone with a PC plugged into the back of it puts two devices on one cable. The **voice VLAN** handles it: the phone tags its own traffic with the voice VLAN, and the PC's traffic passes untagged in the data VLAN. The phone learns which VLAN to use from the switch, usually over LLDP-MED or CDP.
+
+You get two wins. Voice lands in its own broadcast domain, away from whatever the PC is broadcasting, and arrives with a PCP value so QoS can prioritize it end to end. A port doing this is still an access port with a voice VLAN attached, not a full trunk, though the wire carries both tagged and untagged frames.
+
+## Getting between VLANs
+
+You separated the VLANs on purpose, and now you need to selectively reconnect them. Two ways.
+
+**Router-on-a-stick** runs one trunk from the switch to a router and gives the router a **subinterface per VLAN**, each with the gateway address for that VLAN. Frames come in tagged, the router strips the tag, routes, re-tags for the destination VLAN, and sends them back down the same link. It is cheap, and every bit of inter-VLAN traffic crosses that one link, which is exactly its limitation.
+
+A **layer 3 switch** does it internally with an **SVI**, a switched virtual interface: a virtual routed interface per VLAN, living inside the switch, forwarding in hardware. No trunk to a router, no shared uplink, no bottleneck.
+
+In practice: SVIs on a layer 3 switch are what campus networks actually run, and router-on-a-stick is what you find in small offices, in branch routers, and on every exam. Which is why the next lab builds one.
+
+## What's next
+
+Enough theory. `netplus-build-vlans-and-a-trunk` puts hosts into VLANs 10 and 20 on two real bridges, trunks them together, and has you capture the tag on the wire, then watch a ping fail for exactly the right reason.

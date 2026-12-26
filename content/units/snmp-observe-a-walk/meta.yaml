@@ -17,5 +17,7 @@ runtime:
   images: [alpine]
   est_boot_seconds: 15
 
+# Keep in agreement with paths/snmp-fundamentals.yaml. Published after a real
+# `containerlab deploy` passed all three tasks.yaml checks.
 status: published
 version: 1

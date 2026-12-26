@@ -1,0 +1,102 @@
+# IPv6 and Dual Stack
+
+IPv4 has about 4.3 billion addresses, which was an absurd surplus in 1981 and ran out in 2011. NAT bought the internet an extra decade by hiding whole networks behind one public address, at the cost of breaking the end-to-end model that made the internet simple. IPv6 is the actual fix: 128 bits instead of 32, which is not four times bigger but roughly 340 undecillion addresses, a number with no useful intuition attached.
+
+Here is the surprise for anyone dreading it. IPv6 addresses are longer to read, but IPv6 **subnetting is easier**, because in practice you stop doing arithmetic altogether.
+
+## Reading the address
+
+128 bits, written as eight groups of four hex digits separated by colons. Each hex digit is 4 bits.
+
+```
+2001:0db8:0000:0010:0000:0000:0000:0001
+```
+
+Nobody writes that. Two compression rules shorten it, and the exam will test both.
+
+**Drop leading zeros in any group.** `0db8` becomes `db8`, `0010` becomes `10`, `0001` becomes `1`.
+
+```
+2001:db8:0:10:0:0:0:1
+```
+
+**Replace one run of all-zero groups with `::`.** This may be used only once per address, because otherwise the address would be ambiguous.
+
+```
+2001:db8:0:10::1
+```
+
+To expand a compressed address, count the groups you can see; the `::` stands for however many all-zero groups are missing to reach eight.
+
+## Three scopes, three jobs
+
+An IPv6 interface normally has several addresses at once, which is normal and not a fault. What matters is which kind each one is.
+
+| Scope | Range | Analogous to | What it does |
+|---|---|---|---|
+| Global unicast | 2000::/3 (so anything starting 2 or 3) | A public IPv4 address | Routable on the internet |
+| Unique local (ULA) | fd00::/8 in practice | RFC 1918 private space | Internal only, not routed on the internet |
+| Link-local | fe80::/10 | 169.254.0.0/16, but mandatory | Only valid on one link, used for neighbor discovery and as a next-hop |
+
+Link-local is the one with no IPv4 equivalent in spirit. Every IPv6 interface generates one automatically and always has one, whether or not anything else is configured. It never leaves the link. Routing protocols, neighbor discovery, and router advertisements all run over it, which means IPv6 neighbors can find each other before any addressing has been handed out at all.
+
+For documentation and labs, `2001:db8::/32` is the reserved example prefix, the IPv6 equivalent of using 203.0.113.0/24 in a diagram. Every address in this path's labs comes from it.
+
+## Every subnet is a /64
+
+The convention is close to absolute: **an IPv6 subnet is a /64**. Not because 64 bits of host space is a sane number of devices for one VLAN, but because the lower 64 bits are reserved for the interface identifier, and autoconfiguration depends on that.
+
+So the arithmetic disappears. A site typically gets a /48 from its provider, which leaves 16 bits of subnet space, which is 65,536 subnets. You allocate them by writing a different number in the fourth group, usually matching the VLAN id, and that is the whole plan.
+
+<AddressBlock
+  parent="2001:db8:0::/48"
+  blocks={[
+    { cidr: "2001:db8:0:10::/64", label: "VLAN 10, Sales", accent: "blade" },
+    { cidr: "2001:db8:0:20::/64", label: "VLAN 20, Engineering", accent: "sakura" },
+    { cidr: "2001:db8:0:30::/64", label: "VLAN 30, Ops" },
+    { cidr: "2001:db8:0:31::/64", label: "65,533 more /64s free", free: true },
+  ]}
+  caption={<>A /48 site allocation carved into /64 segments by VLAN id. No block sizes, no borrowed bits, no host-count math. Compare that with the VLSM carve you did in IPv4.</>}
+/>
+
+Note the difference from IPv4 habits: you do not size an IPv6 subnet to its host count, and you do not subtract two. IPv6 has **no broadcast address**, so there is nothing to reserve at the top, and the all-zeros address is reserved as the subnet-router anycast address rather than as a "network address" you must avoid. Everything IPv4 did with broadcast, IPv6 does with multicast, using well-known groups like `ff02::1` for all nodes on the link and `ff02::2` for all routers.
+
+## SLAAC: addressing with no server
+
+IPv4 hands out addresses with DHCP, which needs a server, a scope, and a relay if the server is not on the segment. IPv6 can do it with no server at all, using **stateless address autoconfiguration**.
+
+<PacketExchange
+  eyebrow="A host addressing itself with SLAAC"
+  actors={[
+    { id: "host", label: "Host", sublabel: "link-local only, so far" },
+    { id: "router", label: "Router", sublabel: "fe80::1 on this link" },
+    { id: "link", label: "The link", sublabel: "multicast groups" },
+  ]}
+  messages={[
+    { from: "host", to: "router", label: "Router Solicitation", note: "to ff02::2, all routers: is anyone advertising here?" },
+    { from: "router", to: "host", label: "Router Advertisement", note: "prefix 2001:db8:0:10::/64, I am your default gateway", dashed: true, accent: "blade" },
+    { from: "host", to: "link", label: "Neighbor Solicitation", note: "duplicate address detection: is this address already taken?" },
+    { from: "link", to: "host", label: "No answer", note: "silence means it is free, so the host keeps it", dashed: true, accent: "muted" },
+  ]}
+  caption={<>The router supplies the prefix; the host invents its own interface identifier and checks it is unique. No lease, no server state, which is exactly what "stateless" means.</>}
+/>
+
+The router advertisement carries the prefix and the fact that the router is a gateway, and the host builds the rest of the address itself. The interface identifier used to be derived from the MAC address (EUI-64, which was a privacy problem because it followed your laptop between networks), and modern hosts generate random, periodically rotating identifiers instead.
+
+**DHCPv6** still exists, and you use it when you need what SLAAC cannot give you: a record of which host got which address, or options beyond the basics. The two are often used together, with RAs providing the prefix and the gateway while DHCPv6 supplies DNS and bookkeeping. The exam's short version: SLAAC is stateless and needs only a router, DHCPv6 is stateful and needs a server.
+
+One more piece of the same machinery: **there is no ARP in IPv6**. Neighbor Discovery, running over ICMPv6 and link-local multicast, does the address-to-MAC job that ARP does in IPv4, and it also does duplicate address detection, router discovery, and redirects.
+
+## Living with both: the coexistence toolkit
+
+Nobody flips a network from IPv4 to IPv6 over a weekend. Three mechanisms carry you through the middle years, and the exam wants all three.
+
+**Dual stack** is the preferred approach, and it is exactly what it sounds like: every host and router runs both protocols with both sets of addresses, and each conversation uses whichever version both ends support. There is no translation, so nothing subtle breaks. The cost is that you are now operating, securing, and troubleshooting two networks. The practical consequence: on a dual-stack host, an application usually prefers IPv6, so a broken IPv6 path can make an application feel slow or dead even though IPv4 is perfectly healthy. Always ask which stack a failing connection actually used.
+
+**Tunneling** carries IPv6 packets inside IPv4 packets across a network that only speaks IPv4 (or the reverse). It is how an IPv6 island reaches the IPv6 internet over an IPv4-only provider. It works, it adds encapsulation overhead, and it lowers the effective MTU, which is a classic cause of "small requests work, large transfers hang".
+
+**NAT64** translates between the two, usually paired with DNS64, so that an IPv6-only client can reach an IPv4-only server. It is the pragmatic option for IPv6-only networks that still have to reach the old internet, and like all translation it breaks anything that embeds addresses in its payload.
+
+## What's next
+
+Time to type some of this into real interfaces. `netplus-build-an-addressing-plan` has you carve a `10.0.0.0/24` with VLSM against a requirements sheet, address four segments and a router, prove full reachability, and then add a `2001:db8` /64 to one segment and watch a host autoconfigure itself from a router advertisement.

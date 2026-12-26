@@ -1,0 +1,136 @@
+# Routing and Route Selection
+
+A switch asks one question about a frame: which port owns this destination MAC? A router asks a harder one. It holds a table of destinations, several entries may match the packet in front of it, and it has to choose exactly one. The order those comparisons run in is most of what routing is.
+
+Get that order wrong and you will "fix" a routing problem by raising a number nothing was consulting.
+
+## The table answers one question at a time
+
+Here is a small table on a router at the edge of a campus:
+
+```
+0.0.0.0/0        via 203.0.113.1     static, default
+10.0.0.0/8       via 10.0.12.2       OSPF
+10.0.20.0/24     via 10.0.13.3       static
+10.0.20.14/32    via 10.0.14.4       static
+```
+
+A packet arrives for `10.0.20.14`. All four entries match it. The router picks the one with the **longest prefix**, the mask carrying the most 1 bits, because that is the most specific claim anybody has made about where the destination lives. The /32 wins.
+
+Move the destination and the winner slides down the list:
+
+| Destination | Entry chosen | Why |
+|---|---|---|
+| `10.0.20.14` | `10.0.20.14/32` | the most specific match there is |
+| `10.0.20.50` | `10.0.20.0/24` | the /32 no longer matches |
+| `10.7.3.9` | `10.0.0.0/8` | only the /8 and the default cover it |
+| `8.8.8.8` | `0.0.0.0/0` | nothing else matches |
+
+**Longest prefix match runs first, every time.** It is not a tie-break, it is the opening question. An OSPF-learned /32 beats a hand-typed static /24 even though static is the more trusted source: those entries are not competing for the same job, they describe different amounts of address space. Sources get compared only when two entries carry the identical prefix.
+
+## Where entries come from
+
+- **Connected.** An address on an interface that is up. Nobody configures these; they appear and disappear with the link.
+- **Static.** A human typed a destination and a next hop. It stays until another human deletes it.
+- **Dynamic.** A protocol learned it from a neighbor and updates or withdraws it as the network changes.
+- **Default.** `0.0.0.0/0`, the "everything else" route, often called the gateway of last resort. Its prefix length is zero, so it matches everything and loses to every other matching entry. Static or learned.
+
+## Administrative distance ranks sources, metric ranks routes
+
+Learners mix these up constantly, so hold them apart.
+
+**Administrative distance ranks sources.** When OSPF and RIP both offer you `10.0.20.0/24`, distance answers "which one do I believe?" Lower wins.
+
+| Source | AD |
+|---|---|
+| Connected | 0 |
+| Static | 1 |
+| External BGP | 20 |
+| EIGRP | 90 |
+| OSPF | 110 |
+| RIP | 120 |
+
+**Metric ranks routes within one source.** OSPF alone may see four ways to reach that /24; it compares its own cost and installs the cheapest. RIP counts hops, EIGRP a composite of bandwidth and delay.
+
+So the sequence is: prefix length, then administrative distance, then metric. Comparing metrics across protocols would be gibberish, since an OSPF cost of 3 and a RIP hop count of 3 measure nothing in common. That incompatibility is why administrative distance exists at all.
+
+## The Linux caveat, because your labs run on Linux
+
+Administrative distance is a **vendor concept**, originally Cisco's and since adopted by others. The Linux kernel routing table has no such field: it does longest prefix match, then takes the lowest **metric** among entries of equal prefix length. That is the whole comparison.
+
+A daemon such as FRR keeps distance values internally to pick which protocol's route it hands the kernel, but the kernel only sees the winner plus a metric. So when a lab here builds a backup route that stays dormant until the primary fails, it uses a **higher metric**, not a higher distance. Same idea, different knob.
+
+## The four protocols the exam names
+
+**RIP** is distance vector: each router periodically tells its neighbors its whole table, and the metric is hop count. The maximum is 15, with 16 meaning unreachable, which caps how large a RIP network can get. Simple, slow, effectively obsolete.
+
+**OSPF** is link state. Every router floods a description of its own links, all of them build the same map, and each runs Dijkstra against it. The metric is cost derived from bandwidth, so a gigabit path beats a slow one without counting hops. Open standard, scales through areas, the IGP most enterprises run.
+
+**EIGRP** is Cisco's, published as an informational RFC in 2013. It is the hybrid: distance vector mechanics, a composite metric from bandwidth and delay, and precomputed backup paths that fail over fast.
+
+**BGP** is path vector. It carries the full list of autonomous systems a prefix crossed and selects on policy rather than speed. It runs between organizations and holds the internet's routing table together. Go deeper in [why BGP exists](/units/bgp-why-bgp-exists), and on the two flavors of session in [eBGP vs iBGP](/units/bgp-ebgp-vs-ibgp).
+
+That splits the four cleanly. RIP, OSPF and EIGRP are **IGPs**, interior gateway protocols, running inside one administrative domain and optimizing for the shortest path. BGP is the **EGP**, running between them, where the goal is not the shortest path but the one your business agreed to carry.
+
+## Static versus dynamic
+
+Static routing is predictable, silent and cheap. No hellos, no adjacencies, no protocol to secure, and the table says exactly what you typed. Its weakness is that it does not react: if a link two hops away dies, a static route pointing at a still-reachable next hop sits in the table black-holing every packet.
+
+Dynamic routing scales to networks nobody could hand-maintain and reconverges on its own, at the cost of CPU, bandwidth, complexity and one more thing an attacker can talk to.
+
+The hybrid is the **floating static**: a route deliberately made less preferred, so it stays out of the table until the primary disappears, then floats up and takes over. On Cisco gear you raise its administrative distance above the protocol's; on Linux you raise its metric. Backup WAN links are its classic home, and a lab later in this module builds one.
+
+## Where routers sit
+
+<ASTopology
+  eyebrow="Hub and spoke"
+  nodes={[
+    { id: "b1", name: "Branch A", col: 0, row: 0, shape: "router", sublabel: "10.1.0.0/16" },
+    { id: "b2", name: "Branch B", col: 2, row: 0, shape: "router", sublabel: "10.2.0.0/16" },
+    { id: "hq", name: "HQ", col: 1, row: 1, shape: "router", sublabel: "10.0.0.0/16" },
+    { id: "b3", name: "Branch C", col: 0, row: 2, shape: "router", sublabel: "10.3.0.0/16" },
+    { id: "b4", name: "Branch D", col: 2, row: 2, shape: "router", sublabel: "10.4.0.0/16" },
+  ]}
+  links={[
+    { from: "b1", to: "hq", label: "WAN" },
+    { from: "b2", to: "hq", label: "WAN" },
+    { from: "b3", to: "hq", label: "WAN" },
+    { from: "b4", to: "hq", label: "WAN" },
+  ]}
+  legend="Each branch needs exactly one route: a default pointing at HQ."
+  caption={<>Cheap to configure and easy to reason about. Branch A to Branch D costs two WAN hops, and HQ is a single point of failure for the entire estate.</>}
+/>
+
+**Hub and spoke** centralizes everything on one site, as above. **Three-tier** is the classic campus hierarchy: access faces users, distribution aggregates and applies policy, core moves traffic between distribution blocks.
+
+<HierarchyTree
+  eyebrow="Three-tier campus"
+  nodes={[
+    { id: "c1", label: "Core 1", tier: 0 },
+    { id: "c2", label: "Core 2", tier: 0 },
+    { id: "d1", label: "Dist A", sublabel: "building 1", tier: 1 },
+    { id: "d2", label: "Dist B", sublabel: "building 2", tier: 1 },
+    { id: "a1", label: "Access", sublabel: "floors 1-3", tier: 2 },
+    { id: "a2", label: "Access", sublabel: "floors 4-6", tier: 2 },
+    { id: "a3", label: "Access", sublabel: "floors 1-4", tier: 2 },
+  ]}
+  edges={[
+    { from: "c1", to: "d1" },
+    { from: "c1", to: "d2" },
+    { from: "c2", to: "d1", faint: true },
+    { from: "c2", to: "d2", faint: true },
+    { from: "d1", to: "a1" },
+    { from: "d1", to: "a2" },
+    { from: "d2", to: "a3" },
+  ]}
+  tierLabels={{ 0: "Core", 1: "Distribution", 2: "Access" }}
+  caption={<>Each tier has one job, and a failure at the access layer is contained to the floors it serves.</>}
+/>
+
+**Collapsed core** folds core and distribution into one pair of switches, which is what most single-building campuses genuinely need. **Spine and leaf** is the datacenter shape: every leaf connects to every spine and never to another leaf, so any server sits two hops from any other.
+
+That shape exists because of traffic direction. **North-south** traffic enters and leaves the datacenter: a client on the internet reaching a web server. **East-west** traffic stays inside it, server to server, an app tier hitting a database or a hypervisor migrating a VM. Three-tier hierarchies were built when north-south dominated. Virtualization and distributed applications flipped the ratio, and hauling that much east-west traffic up to an aggregation layer and back down wastes latency and uplink capacity alike. Spine and leaf flattens the path.
+
+## What's next
+
+`netplus-nat-pat-and-gateway-redundancy` takes the other half of the edge router's job: translating private addresses into something the internet will route back, and making the default gateway survive a failure without any host noticing.

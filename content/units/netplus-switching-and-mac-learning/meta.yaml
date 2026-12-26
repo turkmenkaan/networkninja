@@ -1,0 +1,12 @@
+id: netplus-switching-and-mac-learning
+type: lesson
+title: "Switching and MAC Learning"
+summary: "How a switch learns where everything is, why it floods what it does not know, and why a loop at layer 2 has nothing to stop it."
+path: network-plus-labs
+module: switching
+difficulty: beginner
+estimated_minutes: 14
+prerequisites: [netplus-osi-and-encapsulation]
+tags: [network-plus, switching, ethernet, mac, arp]
+status: published
+version: 1

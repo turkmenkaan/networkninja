@@ -1,0 +1,257 @@
+# Solution: Broken: The Redundant Link
+
+> Work the problem first. The value here is in the symptom-to-cause mapping, not in the one word that changes.
+
+## The faults
+
+One root cause, present on two devices. Both switches build their bridge with spanning tree explicitly disabled, and there are two cables between them.
+
+| # | Node | File | What was wrong | Symptom it caused |
+|---|---|---|---|---|
+| 1a | sw1 | `configs/sw1/boot.sh` | The bridge is created with `ip link add name br0 type bridge stp_state 0`, so sw1 sends and processes no BPDUs and holds no port back. | Together with 1b: a live forwarding loop. Broadcast storm, duplicated ICMP replies, h1's MAC flapping between `eth1` and the uplinks, both uplink counters climbing with no traffic offered, saturated switch CPU, saturated host CPU. |
+| 1b | sw2 | `configs/sw2/boot.sh` | Identical: `stp_state 0`. | Identical. Spanning tree is an agreement between neighbours, so a switch whose neighbour is silent cannot block anything on its own even if it wanted to. |
+
+Nothing else in the lab is wrong. The two cables between the switches are correct and intended, the host addressing is correct, the access ports are correct, and `topology.clab.yml` describes exactly the cabling the weekend job sheet describes. The physical loop is not the fault. **The absence of anything managing the loop is the fault.**
+
+Corrected files: `solution/sw1/boot.sh` and `solution/sw2/boot.sh`. The repair is `stp_state 0` becoming `stp_state 1` on both. Those files additionally set a deliberate bridge priority, 4096 on sw1 and 8192 on sw2, which is **not part of the repair**: it is the thing that should have been done at install time and is discussed below.
+
+### Why this counts as one fault and not two
+
+Fixing one switch alone gets you nothing measurable. Spanning tree converges because two neighbours exchange BPDUs and agree; a bridge that runs the protocol while its only neighbour ignores it receives no BPDUs, concludes it is the root of a network containing nothing but itself, and puts every port into forwarding. The storm continues, unchanged. So this is one root cause presented on two devices, and both have to move before anything happens, which is itself a useful thing for a learner to discover:
+
+| State | Storm | Objective 4 |
+|---|---|---|
+| `stp_state 0` on both | yes | fails, both uplinks forwarding |
+| `stp_state 1` on sw1 only | yes, unchanged | fails, both uplinks forwarding |
+| `stp_state 1` on sw2 only | yes, unchanged | fails, both uplinks forwarding |
+| `stp_state 1` on both | no | passes after convergence |
+
+That is a property the verification pass must actually check, because it is the difference between a learner who understands the protocol and one who edited a file until a symptom went away.
+
+### The wrong fix, and why the objectives block it
+
+The obvious fix takes one second and closes all three tickets:
+
+```bash
+docker exec -it clab-netplus-broken-layer2-loop-sw2 ip link set eth3 down
+```
+
+Symptoms gone. The building is back to exactly where it was on Friday, which is to say with a single point of failure between two floors, and with the second cable that somebody installed to remove that single point of failure now hanging out of a switch doing nothing. Worse, the next person who plugs it back in, months later, with no context, reproduces this outage exactly.
+
+That is why `tasks.yaml` grades objective 3, both inter-switch ports up, together with objective 4, exactly one of them forwarding. Neither is satisfiable by the shortcut, and the pair of them is only satisfiable by a protocol that leaves the cable in and declines to use it.
+
+It is still the correct **first** move. Stopping a broadcast storm before diagnosing it is right, and `content.mdx` tells the learner to do it deliberately, early, and to understand it as a tourniquet.
+
+---
+
+## Fault: spanning tree disabled on both switches
+
+### Symptom
+
+Three tickets that do not sound like a network fault: "it's there and then it isn't", replies arriving twice, and warm cabinets with the fans flat out. One change over the weekend, documented, physical, and by the book: a second cable between the two switches, with no configuration touched.
+
+The symptom set is worth naming precisely, because its shape is the diagnosis:
+
+- **Intermittent, not down.** Some things work, then the same thing fails, then works. Nothing is cleanly unreachable.
+- **Duplicated ICMP replies.** `ping` prints the same sequence number twice, the second marked `(DUP!)`.
+- **The cabinets are working hard.** Switch CPU, and, in this lab, the learner's own host CPU, because these bridges are in their kernel.
+- **It started when a cable was added, not when a config was changed.**
+
+Any one of those four is ambiguous. All four together are a loop.
+
+### Evidence
+
+**1. The duplicate reply, which is the single most specific artifact in the lab.**
+
+```bash
+docker exec -it clab-netplus-broken-layer2-loop-h1 ping -c 10 10.0.10.12
+```
+
+```
+64 bytes from 10.0.10.12: seq=0 ttl=64 time=0.412 ms
+64 bytes from 10.0.10.12: seq=0 ttl=64 time=0.688 ms (DUP!)
+64 bytes from 10.0.10.12: seq=1 ttl=64 time=0.377 ms
+64 bytes from 10.0.10.12: seq=1 ttl=64 time=0.701 ms (DUP!)
+```
+
+One request, two answers. h2 is not answering twice out of enthusiasm: it was asked twice, because two copies of the request reached it by two different paths. That single line narrows the entire investigation to "how many ways can a frame currently get across this building", and the answer to that is visible in `topology.clab.yml` and on the job sheet.
+
+**2. Counters climbing with nothing offered.**
+
+```bash
+docker exec -it clab-netplus-broken-layer2-loop-sw1 ip -s link show eth2
+docker exec -it clab-netplus-broken-layer2-loop-sw1 ip -s link show eth3
+```
+
+Read twice, five seconds apart, and subtract. Both uplinks are moving large and roughly equal volumes of traffic. Ten pings is twenty frames; the delta is orders of magnitude larger than that, and it keeps growing after the ping has finished. Traffic that continues after the last thing you asked for has stopped is traffic the network is generating for itself.
+
+**3. The MAC address table cannot make up its mind.**
+
+```bash
+docker exec -it clab-netplus-broken-layer2-loop-sw1 bridge fdb show
+docker exec -it clab-netplus-broken-layer2-loop-sw1 bridge fdb show
+```
+
+h1's MAC address appears on `eth1` in one output and on `eth2` or `eth3` in the next. This is the mechanism spelled out: h1's frames are travelling round the loop and coming back to sw1 from sw2, so sw1 learns h1 in the direction of the uplink, which is wrong, then relearns it correctly, then gets it wrong again. While that is happening, ordinary unicast traffic is being sent towards the loop instead of towards the host, which is why the symptom reads as "intermittent" rather than "broken".
+
+**4. Then stop the storm, so the rest of the diagnosis is calm.**
+
+```bash
+docker exec -it clab-netplus-broken-layer2-loop-sw2 ip link set eth3 down
+```
+
+Instant silence. Note what this already proves: the fault is not in a host, not in addressing, and not in either access port, because taking one inter-switch cable out of service fixed everything. The problem is the pair of paths, and therefore the thing that is supposed to arbitrate between them.
+
+**5. Ask each switch what it is actually running.**
+
+```bash
+docker exec -it clab-netplus-broken-layer2-loop-sw1 ip -d link show br0
+docker exec -it clab-netplus-broken-layer2-loop-sw2 ip -d link show br0
+```
+
+```
+5: br0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc noqueue state UP
+    link/ether ... promiscuity 0 allmulti 0 minmtu 68 maxmtu 65535
+    bridge forward_delay 1500 hello_time 200 max_age 2000 ageing_time 30000
+    stp_state 0 priority 32768 vlan_filtering 0 ...
+```
+
+`stp_state 0`, on both. That is the answer, and it took one command per device once the question was the right one. Two things about reading it this way are worth keeping as habits: the detailed form prints settings nobody touched today, which is exactly where a fault that has been latent for months lives; and running it on both neighbours and diffing tells you whether you have a mismatch (two devices disagreeing) or a shared wrong default (two devices agreeing about the wrong thing). This is the second, and the second is usually a standard-build problem rather than a typo.
+
+**6. The port view, before and after.**
+
+```bash
+docker exec -it clab-netplus-broken-layer2-loop-sw1 bridge link show
+```
+
+With spanning tree off, both `eth2` and `eth3` are forwarding. There is no port anywhere in the broadcast domain that is not forwarding, which, in a topology with a physical loop, is the definition of the problem.
+
+### Root cause
+
+Both `configs/sw1/boot.sh` and `configs/sw2/boot.sh` build their bridge like this:
+
+```sh
+ip link add name br0 type bridge stp_state 0
+```
+
+`stp_state 0` disables spanning tree. Written explicitly, as it is here, it reads like a considered choice, and on a switch with a single uplink it is very nearly a defensible one: no loops are possible, so the protocol has nothing to do, and turning it off removes 30 to 50 seconds of delay from every port that comes up. Plenty of real standard builds carry exactly this line for exactly that reason, and it is harmless right up to the moment somebody adds a second cable.
+
+Which is the actual lesson. **The change was correct. The configuration was already wrong.** The weekend work did not break the network, it removed the condition under which a pre-existing misconfiguration had been survivable. Latent faults are the ones that turn routine changes into incidents, and "what did you change" is a question that finds the trigger rather than the cause.
+
+### Fix
+
+Enable spanning tree on **both** switches. Live:
+
+```bash
+docker exec -it clab-netplus-broken-layer2-loop-sw1 ip link set br0 type bridge stp_state 1
+docker exec -it clab-netplus-broken-layer2-loop-sw2 ip link set br0 type bridge stp_state 1
+```
+
+Do this while `eth3` is still down. Enabling spanning tree into a live storm may still converge, but BPDUs are competing with the storm for the same saturated ports, and there is no reason to make the protocol fight for airtime when you can hand it a quiet network and then hand it the loop.
+
+Then restore the redundancy and let the protocol do its job:
+
+```bash
+docker exec -it clab-netplus-broken-layer2-loop-sw2 ip link set eth3 up
+```
+
+**Now wait, roughly 30 to 50 seconds.** An 802.1D port moves blocking, listening, learning, forwarding, and each of the middle two takes a 15-second forward delay. Anything you read inside that window is mid-flight. The storm should not return at any point: the newly enabled port comes up blocking, which is the entire design.
+
+Durably, change `stp_state 0` to `stp_state 1` in both `configs/*/boot.sh` to match `solution/sw1/boot.sh` and `solution/sw2/boot.sh`, and redeploy. A live fix that dies on the next reboot reproduces this outage at 03:00.
+
+### Verify
+
+```bash
+docker exec -it clab-netplus-broken-layer2-loop-h1 ping -c 10 10.0.10.12
+docker exec -it clab-netplus-broken-layer2-loop-sw1 ip -brief link show
+docker exec -it clab-netplus-broken-layer2-loop-sw1 bridge link show
+docker exec -it clab-netplus-broken-layer2-loop-sw1 ip -d link show br0
+```
+
+What the four should show: replies arriving once, with no `(DUP!)`; `eth2` and `eth3` both UP; exactly one of `eth2` and `eth3` in a forwarding state and the other one not; and `stp_state 1`.
+
+The genuinely satisfying check is the last one on the list of things to try, and it is the one that proves you built redundancy rather than just silence:
+
+```bash
+docker exec -it clab-netplus-broken-layer2-loop-sw1 ip link set eth2 down   # break the active path
+# wait for convergence, then ping again
+docker exec -it clab-netplus-broken-layer2-loop-h1 ping -c 5 10.0.10.12
+docker exec -it clab-netplus-broken-layer2-loop-sw1 ip link set eth2 up
+```
+
+The port that was held back takes over, and the building keeps working through a cable failure. That is what the weekend work was for, and until spanning tree was enabled it could never have happened: the second cable was not a backup path, it was a second simultaneous path, which is a different and much worse thing.
+
+---
+
+## Set the root bridge deliberately
+
+Enabling spanning tree fixes the outage. It does not make the topology yours, and the objectives do not grade this part, so it is easy to skip and worth not skipping.
+
+The **bridge ID** is **priority first, MAC address second**. Priority defaults to 32768 nearly everywhere, so if nobody sets it, the root election is decided entirely by MAC address, and the lowest wins. MAC addresses correlate loosely with age, so the default outcome is that the root bridge of your Layer 2 network is **whichever switch you have owned the longest**: often the cheapest, slowest, most awkwardly placed box in the building. Every path in the broadcast domain is then computed towards it, which means traffic between two floors may be routed through a switch nobody would ever have chosen.
+
+It is also unstable in a way that is hard to debug: replace that old switch and the root silently moves, the whole topology recomputes, and ports you have never thought about change state.
+
+So pick. `solution/sw1/boot.sh` sets `priority 4096` and `solution/sw2/boot.sh` sets `priority 8192`, which names an intended root and an intended backup root:
+
+```bash
+docker exec -it clab-netplus-broken-layer2-loop-sw1 ip link set dev br0 type bridge priority 4096
+docker exec -it clab-netplus-broken-layer2-loop-sw2 ip link set dev br0 type bridge priority 8192
+```
+
+Lower wins, so sw1 becomes root and sw2 takes over if sw1 dies. Two commands, once, at install time, and the topology is a decision instead of an accident. On the exam this is the answer to "how do you influence the root bridge election", and in the field it is the difference between a Layer 2 design and a Layer 2 outcome.
+
+Note that changing priority triggers a re-election and another convergence delay, so expect the 30 to 50 seconds again.
+
+## The honesty note: 802.1D states here, RSTP roles on the exam
+
+This is the same note as in `content.mdx`, repeated because it is the single easiest thing to get wrong when writing this incident up.
+
+A Linux bridge implements **802.1D**, the original spanning tree, and reports port **states**: `disabled`, `blocking`, `listening`, `learning`, `forwarding`. That is what `bridge link show` prints and it is the only vocabulary available in this lab.
+
+N10-009 teaches **RSTP**, 802.1w, which is what production networks have run for two decades. RSTP describes ports by **role**, root, designated, alternate and backup, and collapses the states to three: discarding, learning, forwarding.
+
+| | 802.1D, this lab | RSTP, the exam |
+|---|---|---|
+| Vocabulary | port **states** | port **roles**, plus three states |
+| Idle redundant port | `blocking` | role `alternate` or `backup`, state `discarding` |
+| Active uplink | `forwarding` | role `root` or `designated`, state `forwarding` |
+| Convergence after a change | 30 to 50 seconds | typically under a second |
+
+**A `blocking` port in this lab is not an RSTP `alternate` port, and this solution does not claim it is.** They are adjacent ideas on different axes, and a `blocking` Linux port tells you nothing about whether RSTP would have called it alternate or backup. Getting real RSTP roles would mean building these switches on Open vSwitch, which doubles the setup of the lab to gain one column of vocabulary, so it is deliberately out of scope here. This choice settles the open question recorded in `docs/curriculum/network-plus-labs.md`: teach the roles conceptually, observe the states empirically, and never let the two blur.
+
+What does carry over completely, and is most of what the exam wants: why a Layer 2 loop is unbounded, what a broadcast storm does to bandwidth, CPU and the MAC table, that the second link is only redundancy once something is declining to use it, and that the root election is a number you should set.
+
+## The write-up
+
+> **Incident: floor-to-floor network unusable, Monday 09:00.**
+>
+> Symptoms: intermittent connectivity between floors, ICMP replies duplicated, switch CPU saturated in both cabinets, MAC address table entries flapping between access and uplink ports.
+>
+> Trigger: a second patch cable was installed between the ground floor and first floor cabinets over the weekend, creating a physical loop between sw1 and sw2. The change was correct and was carried out properly.
+>
+> Root cause: neither switch was running spanning tree. Both standard builds create their bridge with spanning tree explicitly disabled, which is survivable with a single uplink and immediately fatal with two. With no protocol arbitrating the loop, broadcast frames circulated and multiplied indefinitely, since an Ethernet frame carries no TTL.
+>
+> Evidence: duplicated ICMP replies from a single request; both uplink counters climbing with no traffic offered; the same MAC learned alternately on the access port and the uplinks; `ip -d link show br0` reporting `stp_state 0` on both switches.
+>
+> Immediate mitigation: took one uplink out of service, which stopped the storm within a second and restored service with no redundancy.
+>
+> Fix: enabled spanning tree on both switches and persisted it in both boot configurations, then returned the second uplink to service and checked that it came up blocking rather than forwarding. Proved the redundancy by failing the active uplink and watching the standby path take over.
+>
+> Follow-up, raised separately: bridge priority was left at the default on both switches, so the root bridge was being chosen by MAC address. Priorities are now set explicitly, 4096 and 8192, naming an intended root and backup root. The wider action is the standard build itself: it disables spanning tree, and every other switch installed from it carries the same latent fault. That is a change-management finding, not a networking one.
+
+## Honesty note on this lab
+
+This lab has **not yet been deployed**. Every command output above is illustrative, derived from documented Linux bridge, iproute2 and 802.1D behaviour rather than observed on a live run, and every one of them is **TO-CONFIRM**.
+
+Ranked by how much depends on it:
+
+1. **That a Linux bridge inside a containerlab node runs spanning tree at all.** `stp_state` has no precedent anywhere in this repository. Confirm that the option is accepted by the iproute2 build on `alpine:3.22`, that the kernel STP state machine actually runs inside a container network namespace, and that BPDUs (destination `01:80:c2:00:00:00`) traverse the containerlab veth pairs rather than being filtered. If BPDUs do not cross, nothing converges and this lab needs Open vSwitch, which would also change the honesty note above from a limitation into a non-issue.
+2. **The port-state readback.** `bridge link show` prints both an operational state and an STP state, both spelled "state", in its text form. Confirm what `bridge -j link show` actually emits: the key name, whether `-d` is required, and the exact spelling of `forwarding` and `blocking`. Objective 4 in `tasks.yaml` asserts on `.state == "forwarding"`. Fallback if that is wrong: `/sys/class/net/<port>/brport/state`, which is numeric (0 disabled, 1 listening, 2 learning, 3 forwarding, 4 blocking).
+3. **The storm's real cost on a learner's machine.** Measure host CPU during the unmitigated loop, and how quickly it climbs, before this lab goes in front of anyone. If it can wedge a laptop, the warning in `content.mdx` needs hardening or the lab should boot with one uplink already down.
+4. **Convergence timing.** "Roughly 30 to 50 seconds" is the textbook figure for two 15-second forward delays plus notice time. Measure it once and put the real number in `content.mdx`, and check whether an auto-grader needs a settle delay before objective 4.
+5. **`ip -d -j link show dev br0` shape.** Objective 5 assumes `[{"linkinfo":{"info_data":{"stp_state":1}}}]`, and that `-d` is what produces `info_data`.
+6. **That `ping` prints `(DUP!)`.** Objective 2 greps for `DUP`. iputils prints it; confirm which `ping` wins in PATH on `alpine:3.22` once `iputils` is installed alongside busybox.
+7. **`ip link set dev br0 type bridge priority N`** on this iproute2 build. `solution/*/boot.sh` guards it with a warning rather than a hard failure precisely because it is unverified, so a failure there does not cost the learner the lab.
+8. **`ip -j link show` flags and operstate shape** for objective 3, and `jq` present on every node running a check.
+
+Verification must prove both halves of a broken lab: that it boots exhibiting the symptoms `content.mdx` describes (duplicated replies, a flapping FDB entry, climbing counters on both uplinks, measurable host CPU load), and that applying `solution/` makes every objective in `tasks.yaml` pass, with both uplinks up and exactly one forwarding. It must additionally confirm the single-switch case from the table above: enabling spanning tree on one switch only must **not** stop the storm. A clean static review is PARTIAL, never PASS. See the TO-CONFIRM blocks in `topology.clab.yml` and `tasks.yaml`.

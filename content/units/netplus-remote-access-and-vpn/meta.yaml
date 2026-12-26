@@ -1,0 +1,12 @@
+id: netplus-remote-access-and-vpn
+type: lesson
+title: "Remote Access and VPNs"
+summary: "How you reach a device you are not standing next to, and why the answer changes completely when the device is the thing that broke."
+path: network-plus-labs
+module: operations
+difficulty: beginner
+estimated_minutes: 17
+prerequisites: [netplus-monitoring-and-logging]
+tags: [network-plus, ssh, vpn, ipsec, jump-host, out-of-band]
+status: published
+version: 1

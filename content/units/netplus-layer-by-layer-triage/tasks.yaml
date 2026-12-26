@@ -1,0 +1,159 @@
+# Objectives + verification for netplus-layer-by-layer-triage (BROKEN mode).
+#
+# These objectives describe the FIXED END STATE only. None of them names or
+# implies the fault, so any correct fix passes and the learner gets no free
+# hint from reading this file. Hints below nudge toward a *method*, never
+# toward a file, a node, or a layer.
+#
+# Two of the objectives are negative: they assert that something stays off.
+# Without them, "open everything up" or "let traffic escape through the
+# management interface" would look like a fix.
+#
+# Each check is read-only and idempotent. Tier 1 renders these as a self-verify
+# checklist (the learner sees display_command). Tier 2 runs the `check` blocks.
+#
+# ============================ TO-CONFIRM ============================
+# NOTHING HERE HAS BEEN RUN. Every assertion is derived from documented
+# JSON schemas and tool behaviour, not from a live deploy. Confirm:
+#   - `ip -4 -j addr show eth1` shape: [{addr_info:[{local,prefixlen}]}],
+#     and that -4 leaves only IPv4 entries in addr_info.
+#   - `ip -j route show default` shape: [{dst:"default", gateway, dev}].
+#   - That `ip route show default` prints the device name, so the eth0
+#     grep in mgmt-path-not-used behaves as expected.
+#   - jq present on every node running a check (installed in each boot.sh).
+# Verification must prove BOTH halves of a broken lab: that it boots with
+# the documented symptom, and that applying solution/ makes all of these
+# pass. A clean static review is PARTIAL, never PASS.
+# ===================================================================
+
+objectives:
+  - id: eng-host-addressed
+    description: "h2 carries exactly one IPv4 address on eth1: its documented 10.0.20.11/24."
+    display_command: "docker exec -it clab-netplus-layer-by-layer-triage-h2 ip -brief addr show eth1"
+    check:
+      node: h2
+      command: >-
+        ip -4 -j addr show eth1 | jq '{value: ([.[0].addr_info[] | .local + "/" + (.prefixlen | tostring)] | join(" "))}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "10.0.20.11/24"   # TO-CONFIRM against real `ip -4 -j addr` output.
+    hint: >
+      h2 is documented as 10.0.20.11/24 on the Engineering segment, and it must
+      end up there. Moving a host to a different address to make a symptom go
+      away is not a fix, it is a second fault.
+
+  - id: eng-default-route
+    description: "h2's default route is via 10.0.20.1 out of eth1."
+    display_command: "docker exec -it clab-netplus-layer-by-layer-triage-h2 ip route show"
+    check:
+      node: h2
+      command: >-
+        ip -j route show default | jq '{value: ([.[] | (.gateway // "none") + " dev " + .dev] | join(" "))}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "10.0.20.1 dev eth1"   # TO-CONFIRM: `ip -j route` field names.
+    hint: >
+      Compare every rung of the ladder on the failing host against the same rung
+      on a host that works. Two machines built from the same template should
+      show you the same shape of output; the first place they differ is where to
+      dig.
+
+  - id: eng-reaches-gateway
+    description: "h2 reaches its default gateway 10.0.20.1."
+    display_command: "docker exec -it clab-netplus-layer-by-layer-triage-h2 ping -c 3 10.0.20.1"
+    check:
+      node: h2
+      command: >-
+        sh -c 'ping -c 3 -W 2 10.0.20.1 >/dev/null 2>&1 && echo reachable || echo unreachable' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "reachable"   # TO-CONFIRM on a real deploy.
+    hint: >
+      Work bottom-up: link, then addressing, then gateway, then names. Each rung
+      depends on the one below it, so the lowest thing that looks wrong is the
+      only thing worth fixing first. Do not skip a rung because it seems too
+      obvious to check.
+
+  - id: eng-reaches-sales-host
+    description: "h2 reaches h1 (10.0.10.11) on another segment, through r1."
+    display_command: "docker exec -it clab-netplus-layer-by-layer-triage-h2 ping -c 3 10.0.10.11"
+    check:
+      node: h2
+      command: >-
+        sh -c 'ping -c 3 -W 2 10.0.10.11 >/dev/null 2>&1 && echo reachable || echo unreachable' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "reachable"   # TO-CONFIRM on a real deploy.
+    hint: >
+      An off-segment ping needs four things at once: a way out of h2, a router
+      that forwards, a route back, and a healthy far end. Prove the nearest one
+      first so you are not debugging four things in one command.
+
+  - id: eng-web-request-succeeds
+    description: "h2 gets HTTP 200 from the web server on h3 (10.0.30.11)."
+    display_command: "docker exec -it clab-netplus-layer-by-layer-triage-h2 curl -v http://10.0.30.11/"
+    check:
+      node: h2
+      command: >-
+        sh -c 'curl -s -o /dev/null -w "%{http_code}" http://10.0.30.11/' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "200"   # TO-CONFIRM on a real deploy.
+    hint: >
+      This is the user's actual complaint, so it is the objective that decides
+      whether you are finished. Verifying your own ping is not the same as
+      verifying the thing that was reported broken.
+
+  - id: mgmt-path-not-used
+    description: "NEGATIVE: h2 has no default route out of the management interface eth0, so lab traffic cannot leak around the lab's routing."
+    display_command: "docker exec -it clab-netplus-layer-by-layer-triage-h2 ip route show default"
+    check:
+      node: h2
+      command: >-
+        sh -c 'if ip route show default | grep -q eth0; then echo mgmt-default-present; else echo mgmt-default-absent; fi' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "mgmt-default-absent"   # TO-CONFIRM: route output prints the dev name.
+    hint: >
+      Containerlab wires every node an eth0 on its own management network, with
+      a default route out of it. This lab deletes that on purpose. Restoring it
+      can make a broken host look reachable while the fault is still there, so
+      it must stay gone.
+
+  - id: unrouted-space-stays-unreachable
+    description: "NEGATIVE: 10.0.99.1, which is not a segment in this lab, stays unreachable from h2."
+    display_command: "docker exec -it clab-netplus-layer-by-layer-triage-h2 ping -c 2 -W 2 10.0.99.1"
+    check:
+      node: h2
+      command: >-
+        sh -c 'ping -c 2 -W 2 10.0.99.1 >/dev/null 2>&1 && echo reachable || echo unreachable' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "unreachable"   # TO-CONFIRM on a real deploy.
+    hint: >
+      A fix should restore exactly what was documented and nothing more. Broad
+      catch-all routes or on-link shortcuts can paper over a fault and will fail
+      this objective.
+
+  - id: other-hosts-still-healthy
+    description: "h1 still reaches h3 (10.0.30.11), so nothing you changed broke the hosts that were already fine."
+    display_command: "docker exec -it clab-netplus-layer-by-layer-triage-h1 ping -c 3 10.0.30.11"
+    check:
+      node: h1
+      command: >-
+        sh -c 'ping -c 3 -W 2 10.0.30.11 >/dev/null 2>&1 && echo reachable || echo unreachable' | jq -R '{value: .}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "reachable"   # TO-CONFIRM on a real deploy.
+    hint: >
+      Step 6 of the method is verify FULL system functionality, not just the
+      part you touched. A change that fixes one host and breaks two others has
+      not been verified.
