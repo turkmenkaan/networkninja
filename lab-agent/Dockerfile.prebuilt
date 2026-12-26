@@ -1,0 +1,4 @@
+# Packages dist/lab-agent, a Linux binary cross-compiled on the host.
+FROM scratch
+COPY dist/lab-agent /lab-agent
+ENTRYPOINT ["/lab-agent"]
