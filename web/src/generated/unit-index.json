@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-25T22:59:06.330Z",
+  "generatedAt": "2026-12-26T01:10:38.782Z",
   "paths": [
     {
       "id": "bgp-fundamentals",
@@ -1067,6 +1067,66 @@
       ]
     },
     {
+      "id": "snmp-configure-v3-user",
+      "title": "Your First SNMPv3 User",
+      "type": "lab",
+      "mode": "guided",
+      "difficulty": "intermediate",
+      "estimated_minutes": 30,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "snmp-fundamentals",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "snmp-enable-the-agent",
+      "title": "Switch On the Agent",
+      "type": "lab",
+      "mode": "guided",
+      "difficulty": "beginner",
+      "estimated_minutes": 25,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "snmp-fundamentals",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "snmp-get-walk-bulk",
+      "title": "GET, WALK and BULK in Practice",
+      "type": "lab",
+      "mode": "guided",
+      "difficulty": "beginner",
+      "estimated_minutes": 30,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "snmp-fundamentals",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "snmp-interface-table",
+      "title": "Reading the Interface Table",
+      "type": "lab",
+      "mode": "guided",
+      "difficulty": "beginner",
+      "estimated_minutes": 35,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "snmp-fundamentals",
+          "status": "published"
+        }
+      ]
+    },
+    {
       "id": "snmp-manager-agent-and-pdus",
       "title": "Managers, Agents, and PDUs",
       "type": "lesson",
@@ -1082,17 +1142,32 @@
       ]
     },
     {
+      "id": "snmp-monitoring-capstone",
+      "title": "Path Capstone: Watch the Link Fall",
+      "type": "lab",
+      "mode": "challenge",
+      "difficulty": "advanced",
+      "estimated_minutes": 45,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "snmp-fundamentals",
+          "status": "published"
+        }
+      ]
+    },
+    {
       "id": "snmp-observe-a-walk",
       "title": "Observe an SNMP Walk",
       "type": "lab",
       "mode": "guided",
       "difficulty": "beginner",
       "estimated_minutes": 20,
-      "metaStatus": "planned",
+      "metaStatus": "published",
       "manifests": [
         {
           "pathId": "snmp-fundamentals",
-          "status": "planned"
+          "status": "published"
         }
       ]
     },
@@ -1102,6 +1177,81 @@
       "type": "lesson",
       "mode": null,
       "difficulty": "beginner",
+      "estimated_minutes": 14,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "snmp-fundamentals",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "snmp-polling-capstone",
+      "title": "Capstone: Make It Pollable",
+      "type": "lab",
+      "mode": "challenge",
+      "difficulty": "intermediate",
+      "estimated_minutes": 30,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "snmp-fundamentals",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "snmp-receive-a-trap",
+      "title": "Catch Your First Trap",
+      "type": "lab",
+      "mode": "guided",
+      "difficulty": "intermediate",
+      "estimated_minutes": 30,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "snmp-fundamentals",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "snmp-traps-and-informs",
+      "title": "Traps and Informs: When the Agent Speaks First",
+      "type": "lesson",
+      "mode": null,
+      "difficulty": "intermediate",
+      "estimated_minutes": 12,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "snmp-fundamentals",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "snmp-v3-capstone",
+      "title": "Capstone: v3 Only",
+      "type": "lab",
+      "mode": "challenge",
+      "difficulty": "intermediate",
+      "estimated_minutes": 30,
+      "metaStatus": "published",
+      "manifests": [
+        {
+          "pathId": "snmp-fundamentals",
+          "status": "published"
+        }
+      ]
+    },
+    {
+      "id": "snmp-v3-security-model",
+      "title": "SNMPv3: Users, Not Passwords on a Postcard",
+      "type": "lesson",
+      "mode": null,
+      "difficulty": "intermediate",
       "estimated_minutes": 14,
       "metaStatus": "published",
       "manifests": [

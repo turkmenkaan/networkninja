@@ -22,6 +22,13 @@ npm run build    # next build (fully static — every page/route is prerendered)
 npm run start    # serve the production build
 ```
 
+Lab Console (served by the local lab agent, see `../lab-agent/README.md`):
+
+```bash
+npm run build:console  # bundle src/components/lab-console into ../lab-agent
+npm test               # its layout and connection tests (Node 22.19+)
+```
+
 ## Where content comes from
 
 By default the loaders read from `../content` (the repo's `content/` directory,
