@@ -19,7 +19,7 @@ export function AvailablePathCard({ path, stats }: PathCardProps) {
   return (
     <Link
       href={`/paths/${path.id}`}
-      className="group flex flex-col overflow-hidden rounded-2xl border border-ink-line bg-ink-raised/60 p-6 shadow-panel transition-colors hover:border-blade/40 hover:bg-ink-glow/40"
+      className="group flex flex-col overflow-hidden rounded-2xl border border-ink-line bg-ink-raised p-6 shadow-panel transition-colors hover:border-blade/40 hover:bg-ink-glow/40"
     >
       <div className="flex items-center justify-between">
         <span className="font-mono text-xs uppercase tracking-[0.18em] text-blade-dim">
@@ -33,7 +33,7 @@ export function AvailablePathCard({ path, stats }: PathCardProps) {
       <p className="mt-2 flex-1 leading-relaxed text-paper-muted">
         {path.summary}
       </p>
-      <div className="mt-5 flex flex-wrap gap-2 font-mono text-xs text-paper-faint">
+      <div className="mt-5 flex flex-wrap gap-2 font-mono text-xs text-paper-muted">
         <span className="rounded-full border border-ink-line px-2.5 py-1">
           {stats.published} live units
           {stats.planned > 0 ? ` · ${stats.planned} coming` : ""}
@@ -76,7 +76,7 @@ export function ComingSoonPathCard({ path, stats }: PathCardProps) {
       <p className="mt-2 flex-1 text-sm leading-relaxed text-paper-muted">
         {path.summary}
       </p>
-      <div className="mt-4 flex flex-wrap gap-2 font-mono text-xs text-paper-faint">
+      <div className="mt-4 flex flex-wrap gap-2 font-mono text-xs text-paper-muted">
         <span className="rounded-full border border-ink-line px-2.5 py-1">
           {path.modules.length} modules · {plannedCount} units planned
         </span>
