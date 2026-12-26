@@ -8,7 +8,7 @@
 - **Network OS:** Linux (the learner's own Docker host kernel). Nodes are `alpine:3.22` with full `iproute2` and friends installed at boot (see the lab conventions below). No FRR.
 - **Module rhythm:** theory → guided practice → blank-slate `challenge` capstone. Module 1 is conceptual and closes with an observation lab.
 - **IPv6:** IPv4 throughout, with IPv6 taught inside the units where it changes the picture: link-local addresses and neighbour discovery (1.5, 2.2), `ip -6 route` (3.1), and the `inet` family in nftables (4.3).
-- **Out of scope:** hands-on eBPF/XDP programming (taught conceptually in 6.3), distro persistence layers (netplan, NetworkManager, systemd-networkd, `/etc/network/interfaces`; this path is about runtime kernel state), legacy iptables as a primary tool (mentioned, nftables is taught), Open vSwitch, SR-IOV and DPDK, and kernel internals below the level of hooks and queues.
+- **Out of scope:** hands-on eBPF/XDP programming (taught conceptually in 6.3), hands-on VRFs (taught conceptually in 3.3; the module is missing on some platforms), distro persistence layers (netplan, NetworkManager, systemd-networkd, `/etc/network/interfaces`; this path is about runtime kernel state), legacy iptables as a primary tool (mentioned, nftables is taught), Open vSwitch, SR-IOV and DPDK, and kernel internals below the level of hooks and queues.
 
 Legend: `L` = lesson · `G` = guided lab · `C` = challenge lab
 
@@ -55,7 +55,7 @@ Legend: `L` = lesson · `G` = guided lab · `C` = challenge lab
 |---|-----|------|------|----------------|
 | 3.1 | `linux-routing-tables` | L | | The FIB and longest-prefix match; the `local` and `main` tables; route types (unicast, local, blackhole, unreachable, prohibit); scope and preferred `src`; metrics; `ip route get`; `ip -6 route`. |
 | 3.2 | `linux-host-as-router` | G | guided | Three nodes, two subnets: enable `net.ipv4.ip_forward`, add static routes, prove the path with `ip route get` and `traceroute`. Then break it with asymmetric routing and watch `rp_filter` drop the replies. |
-| 3.3 | `linux-policy-routing` | L | | Routing policy database: `ip rule` priorities, multiple tables, selectors (`from`, `iif`, `fwmark`); why a policy table needs its own connected routes; VRFs as the bigger version of the same idea (conceptual: see the spike findings). |
+| 3.3 | `linux-policy-routing` | L | | Routing policy database: `ip rule` priorities, multiple tables, selectors (`from`, `iif`, `fwmark`); why a policy table needs its own connected routes; VRFs as the bigger version of the same idea. **Concept only, by decision:** no VRF lab, because the `vrf` module is missing on some learner platforms (Colima). Examples may show `ip vrf` commands and output, but the lesson must not ask the learner to run them. |
 | 3.4 | `linux-source-based-routing` | G | guided | A host with two uplinks: send traffic from each source subnet out its own uplink with `ip rule` + per-uplink tables. Includes the verified trap: a policy table without a route back to the LAN, plus strict `rp_filter`, silently drops the return traffic. |
 | 3.5 | `linux-routing-capstone` | C | challenge | **Blank slate:** a small site with two uplinks and two internal subnets; route each subnet out its designated uplink, keep internal traffic internal, and prove every path with `ip route get` and pings. |
 
@@ -125,6 +125,5 @@ These are the deltas from the FRR lab pattern in `.claude/skills/network-ninja-m
 ## Open questions
 
 - **Platform coverage.** The spike passed on Colima (kernel 6.8.0-50, aarch64) and native Linux (Ubuntu 24.04, kernel 6.8.0-147, x86_64). Re-run it on Docker Desktop for Mac (LinuxKit kernel) and WSL2 before Module 1 ships, and adjust which labs are promised.
-- **VRF.** It works on native Linux but the module is missing on Colima. Decide between keeping VRF conceptual (3.3, current plan) and adding an optional "Linux host only" VRF lab. Docker Desktop and WSL2 results may settle it.
 - **Bonding.** LACP negotiated and failed over on native Linux, between a node and a namespace inside it. Confirm it between two containerlab nodes, and on Colima, when authoring 5.2.
 - **Phasing.** About 28 units. Ship Modules 1-3 first, then 4-6.
