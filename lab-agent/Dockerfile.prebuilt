@@ -1,4 +1,5 @@
-# Packages dist/lab-agent, a Linux binary cross-compiled on the host.
+# Packages lab-agent/dist/lab-agent, a Linux binary cross-compiled on the host.
+# Run it from the repository root, like Dockerfile.
 FROM scratch
-COPY dist/lab-agent /lab-agent
+COPY lab-agent/dist/lab-agent /lab-agent
 ENTRYPOINT ["/lab-agent"]

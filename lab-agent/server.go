@@ -21,8 +21,12 @@ import (
 	"github.com/coder/websocket"
 )
 
+// The Lab Console, built from web/ (see static/README.md).
+//
 //go:embed static
 var staticFiles embed.FS
+
+const uiMissing = "This agent was built without its page. See lab-agent/static/README.md."
 
 const (
 	maxMessage   = 1 << 20 // one frame from the UI; bounds a single paste
@@ -38,6 +42,7 @@ type server struct {
 	cookie   string   // value of the browser's cookie
 	name     string   // name of that cookie
 	hosts    []string // accepted Host values, e.g. 127.0.0.1:7690
+	ui       fs.FS    // the built page
 	ctx      context.Context
 
 	labsMu sync.Mutex
@@ -46,7 +51,12 @@ type server struct {
 }
 
 func newServer(ctx context.Context, b backend, timeout time.Duration, port string) *server {
+	ui, err := fs.Sub(staticFiles, "static/ui")
+	if err != nil {
+		panic(err) // the path is a constant
+	}
 	return &server{
+		ui:      ui,
 		backend: b, sessions: newSessions(b, timeout), ctx: ctx, conns: map[*conn]bool{},
 		token: randomHex(32), cookie: randomHex(32),
 		// Browsers do not separate cookies by port, so the name has to.
@@ -62,15 +72,15 @@ func randomHex(n int) string {
 }
 
 func (s *server) handler() http.Handler {
-	static, err := fs.Sub(staticFiles, "static")
-	if err != nil {
-		panic(err)
-	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
-		http.ServeFileFS(w, r, static, "index.html")
+		if _, err := fs.Stat(s.ui, "index.html"); err != nil {
+			refuse(w, r, http.StatusNotImplemented, uiMissing)
+			return
+		}
+		http.ServeFileFS(w, r, s.ui, "index.html")
 	})
-	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(static)))
+	mux.Handle("GET /assets/", http.FileServerFS(s.ui))
 	mux.HandleFunc("GET /labs", s.getLabs)
 	mux.HandleFunc("GET /labs/{lab}", s.getLab)
 	mux.HandleFunc("GET /ws", s.serveSocket)
@@ -90,7 +100,7 @@ func (s *server) guard(next http.Handler) http.Handler {
 		h.Set("X-Content-Type-Options", "nosniff")
 		// xterm.js injects <style> elements, hence unsafe-inline for styles.
 		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; "+
-			"style-src 'self' 'unsafe-inline'; img-src data:; connect-src 'self'; "+
+			"style-src 'self' 'unsafe-inline'; img-src data:; font-src 'self'; connect-src 'self'; "+
 			"base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 
 		// Another name for this address means DNS rebinding.

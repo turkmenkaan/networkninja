@@ -1,6 +1,11 @@
+# For lab-agent/Dockerfile and lab-agent/Dockerfile.prebuilt.
 *
-!*.go
-!go.mod
-!go.sum
-!static
-!dist
+!lab-agent
+!web
+lab-agent/protocol/node_modules
+lab-agent/static/ui
+web/node_modules
+web/.next
+web/.data
+web/.admin-drafts
+**/.env*

@@ -1,28 +1,30 @@
 # lab-agent
 
 A small Go server that lists the containerlab labs running on a machine and puts
-browser terminals into their nodes. This is phase 1 (agent MVP) of
-[`docs/plans/lab-console.md`](../docs/plans/lab-console.md). The page it serves is a
-plain test page; the real UI comes in phase 2.
+browser terminals into their nodes. It serves the Lab Console: the lab's topology,
+where a click on a node opens its terminal. These are phases 1 and 2 of
+[`docs/plans/lab-console.md`](../docs/plans/lab-console.md).
 
 Access to the Docker socket is effectively root on the machine that runs Docker.
 Run this only on your own machine, and treat the URL it prints like a password.
 
 ## Build
 
-From this directory, with only Docker installed:
+From the repository root, with only Docker installed:
 
 ```sh
-docker build -t networkninja/lab-agent:phase1 .
+docker build -f lab-agent/Dockerfile -t networkninja/lab-agent:phase2 .
 ```
 
-The compiler needs roughly 300 MB of free memory. If your Docker VM is short of
-that, cross-compile with Go 1.26 or later and package the result. Set `GOARCH` to
-the VM's architecture (`arm64` on Apple silicon, usually `amd64` elsewhere):
+This compiles the page and the agent. The Go compiler alone needs roughly 300 MB of
+free memory. If your Docker VM is short of that, build on the host with Node 22.19 and
+Go 1.26 or later, and package the result. Set `GOARCH` to the VM's architecture
+(`arm64` on Apple silicon, usually `amd64` elsewhere):
 
 ```sh
-CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o dist/lab-agent .
-docker build -f Dockerfile.prebuilt -t networkninja/lab-agent:phase1 .
+(cd web && npm ci && npm run build:console)
+(cd lab-agent && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o dist/lab-agent .)
+docker build -f lab-agent/Dockerfile.prebuilt -t networkninja/lab-agent:phase2 .
 ```
 
 ## Run
@@ -35,7 +37,7 @@ docker run --rm --name lab-agent --network host \
   --read-only --cap-drop ALL --security-opt no-new-privileges \
   -v /var/run/docker.sock:/var/run/docker.sock \
   -v "$PWD":"$PWD":ro \
-  networkninja/lab-agent:phase1
+  networkninja/lab-agent:phase2
 ```
 
 Open the URL it prints. Labs may be deployed or destroyed while it runs. Stop it
@@ -68,18 +70,37 @@ and the agent listens on the VM's own `127.0.0.1`.
 Use the same port number on both sides. The agent compares the `Host` header with
 its own port and answers `403 host not allowed` if they differ.
 
+## The page
+
+The React components are in `web/src/components/lab-console/`, so the website can show
+the same console later. `web/lab-console/` is the entry that bundles them for the
+agent, fonts included: the page loads nothing from the internet.
+
+- **Tabs:** a click on a node opens its tab. Tabs stay attached while hidden, so
+  scrollback and programs such as `vi` are untouched when you come back. A reload keeps
+  the tabs.
+- **Layout:** a lab whose nodes all have the labels `graph-posX` and `graph-posY` is
+  drawn at those positions. Any other lab is laid out automatically. `graph-icon`
+  chooses the glyph; without it the image and name decide.
+- **Copy and paste:** Cmd+C and Cmd+V on a Mac. Elsewhere Ctrl+C copies if text is
+  selected and interrupts otherwise, Ctrl+Shift+C always copies, and Ctrl+V pastes.
+- **Lost agent:** the page reconnects by itself. A restarted agent has a new token, so
+  the page asks you to open the new URL; doing that in any window of the same browser is
+  enough.
+
 ## How terminals behave
 
-- **One session per node.** FRR images open `vtysh`, all others `sh`. Switching to
-  another node detaches; the session keeps running, and coming back replays its
-  last 256 KiB of output.
-- **Two tabs on the same node** share that session. The tab that opened it first
-  can type and sets the size. Later tabs watch, read-only, at that size. When the
-  first tab leaves the node, the next one takes over. No tab can take a node away
-  from another, and a reloaded tab goes to the back of the queue.
-- **Unattended sessions** end after 10 minutes. That covers a reload, a closed
-  laptop lid or a look at another node, without leaving shells in routers forever.
-  A session with a tab attached never times out.
+- **One session per node.** FRR images open `vtysh`, all others `sh`. After a reload or
+  a lost connection the session is still there, and its last 256 KiB of output are
+  replayed.
+- **Two windows on the same node** share that session. The window that opened it first
+  can type and sets the size. Later ones watch, read-only, at that size. When the first
+  window closes its terminal for that node, the next one takes over; showing another
+  node is not enough. No window can take a node away from another, and a reloaded one
+  goes to the back of the queue.
+- **Unattended sessions** end after 10 minutes. That covers a reload or a closed laptop
+  lid, without leaving shells in routers forever. A session with a window attached
+  never times out.
 - **What ending a session kills:** the shell and everything still on its terminal,
   `&` jobs included. Daemons started from it keep running. Typing `exit` kills
   nothing else, as with `docker exec`.
@@ -88,7 +109,7 @@ its own port and answers `403 host not allowed` if they differ.
   agents (on different ports) each have their own session per node.
 
 Limits: replay is raw output, so lines printed at another width wrap differently,
-and a full-screen program such as `vi` may need a redraw (Ctrl-L) after a switch.
+and a full-screen program such as `vi` may need a redraw (Ctrl-L) after a reload.
 
 ## API
 
@@ -144,20 +165,20 @@ is still visible in the terminal and in `docker logs`.
 go vet ./... && go test -race ./...
 ```
 
-The tests use a fake Docker, so they need neither Docker nor a lab.
+The tests use a fake Docker, so they need neither Docker nor a lab. The page's layout
+and connection logic have their own: `cd web && npm test` (Node 22.19 or later).
 
-## Vendored files
+## Third-party files
 
-In `static/vendor/`, from the npm packages `@xterm/xterm` 6.0.0 and
-`@xterm/addon-fit` 0.11.0 (both MIT), with the `sourceMappingURL` line removed.
+The page contains React, xterm.js, Tailwind's reset and the fonts Hanken Grotesk and
+JetBrains Mono. The build collects their licenses in `/assets/licenses.txt`.
 
-## Notes for phase 2
+## Notes for phase 3
 
-- Nodes carry `icon` and `position` only if the topology sets the labels
-  `graph-icon`, `graph-posX` and `graph-posY`. No lab does yet.
-- A link endpoint's node may be a containerlab name such as `host` or `mgmt-net`
-  instead of a node of the lab.
-- The page must handle a read-only terminal: show it, and render at the size in
-  `term.status` instead of fitting the window.
+- Deploying from the page needs `--privileged` and more mounts. Everything until now
+  runs with every capability dropped.
 - `vtysh` prints a warning about a missing `/etc/frr/vtysh.conf` on every open. It
   comes from the lab image. An empty file in the labs would remove it.
+- No lab sets the `graph-*` labels yet. The automatic layout draws all labs in
+  `content/` without overlaps (a test checks this), so labels are only needed where an
+  author wants a different picture.

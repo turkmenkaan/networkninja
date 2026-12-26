@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/coder/websocket"
@@ -97,6 +98,7 @@ func start(t *testing.T, timeout time.Duration) *fixture {
 	b.set(fakeNode("1", "demo", "r1", "running"), fakeNode("2", "demo", "r2", "running"), fakeNode("3", "demo", "off", "exited"))
 	ctx, cancel := context.WithCancel(context.Background())
 	s := newServer(ctx, b, timeout, "0")
+	s.ui = fstest.MapFS{"index.html": {Data: []byte("page")}, "assets/app.js": {Data: []byte("script")}}
 	srv := httptest.NewUnstartedServer(s.handler())
 	s.hosts = []string{srv.Listener.Addr().String()}
 	srv.Start()
@@ -235,7 +237,7 @@ func TestEveryEndpointIsGuarded(t *testing.T) {
 		}, 403},
 		{"all good", func(*http.Request) {}, 200},
 	}
-	for _, path := range []string{"/", "/static/app.js", "/labs", "/labs/demo", "/ws"} {
+	for _, path := range []string{"/", "/assets/app.js", "/labs", "/labs/demo", "/ws"} {
 		for _, c := range cases {
 			req, _ := http.NewRequest("GET", f.URL+path, nil)
 			good(req)
