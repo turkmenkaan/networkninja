@@ -172,6 +172,7 @@ function readUnitIndex() {
     }
     const pathId = manifest?.id ?? file.replace(/\.yaml$/, "");
     paths.push({ id: pathId, title: manifest?.title ?? pathId });
+    let position = 0;
     for (const mod of manifest?.modules ?? []) {
       for (const u of mod.units ?? []) {
         if (!u?.id) continue;
@@ -180,6 +181,9 @@ function readUnitIndex() {
           pathId,
           // Mirrors loadPath(): a manifest entry with no status is not live.
           status: u.status ?? "planned",
+          // Where the unit sits in the path, counted across modules. The admin
+          // panel lists units in this order.
+          position: position++,
         });
       }
     }

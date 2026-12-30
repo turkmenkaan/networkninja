@@ -20,6 +20,7 @@ import {
 import {
   adminCounts,
   loadAdminState,
+  sortByCurriculum,
   type AdminBucket,
   type AdminUnitRow,
 } from "@/lib/admin/units";
@@ -100,13 +101,14 @@ export default async function AdminPage({
   const pathFilter = searchParams?.path ?? "";
   const q = (searchParams?.q ?? "").trim().toLowerCase();
 
-  const rows = all.filter((r) => {
+  const matching = all.filter((r) => {
     if (pathFilter && !r.manifests.some((m) => m.pathId === pathFilter)) return false;
     if (q && !r.id.includes(q) && !r.title.toLowerCase().includes(q)) {
       return false;
     }
     return true;
   });
+  const rows = sortByCurriculum(matching, pathFilter || undefined);
   const counts = adminCounts(rows);
 
   const paths = [...new Map(all.flatMap((r) => r.manifests).map((m) => [m.pathId, m])).values()]

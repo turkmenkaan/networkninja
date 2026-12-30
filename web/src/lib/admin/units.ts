@@ -40,6 +40,8 @@ export type AdminBucket =
 export interface ManifestRef {
   pathId: string;
   status: PublishStatus;
+  /** Where the unit sits in this path, counted across modules. */
+  position: number;
 }
 
 export interface AdminUnitRow {
@@ -86,7 +88,7 @@ interface IndexUnit {
   difficulty: string;
   estimated_minutes: number;
   metaStatus: string;
-  manifests: { pathId: string; status: string }[];
+  manifests: { pathId: string; status: string; position: number }[];
 }
 
 const INDEX = unitIndex as unknown as {
@@ -105,41 +107,62 @@ function bucketFor(row: Omit<AdminUnitRow, "bucket">): AdminBucket {
 
 function buildRows(db: Record<string, PublishStatus> | null): AdminUnitRow[] {
   const baked = allStatusOverrides();
-  return INDEX.units
-    .map((u) => {
-      const metaStatus = u.metaStatus as PublishStatus;
-      const manifests = u.manifests.map((m) => ({
-        pathId: m.pathId,
-        status: m.status as PublishStatus,
-      }));
-      const bakedStatus = baked[u.id] ?? null;
-      const dbStatus = db ? (db[u.id] ?? null) : null;
-      const liveStatus = bakedStatus ?? metaStatus;
-      // When the store is unreadable, assume nothing changed rather than
-      // guessing: the panel says so separately.
-      const targetStatus = db ? (dbStatus ?? metaStatus) : liveStatus;
-      const override = db ? dbStatus : bakedStatus;
-      const mismatch =
-        override == null && manifests.some((m) => m.status !== metaStatus);
-      const row = {
-        id: u.id,
-        title: u.title,
-        type: u.type as UnitType,
-        mode: (u.mode as LabMode | null) ?? null,
-        difficulty: u.difficulty as Difficulty,
-        estimatedMinutes: u.estimated_minutes,
-        metaStatus,
-        manifests,
-        mismatch,
-        dbStatus,
-        bakedStatus,
-        liveStatus,
-        targetStatus,
-        pending: targetStatus !== liveStatus,
-      };
-      return { ...row, bucket: bucketFor(row) } satisfies AdminUnitRow;
-    })
-    .sort((a, b) => a.id.localeCompare(b.id));
+  const rows = INDEX.units.map((u) => {
+    const metaStatus = u.metaStatus as PublishStatus;
+    const manifests = u.manifests.map((m) => ({
+      pathId: m.pathId,
+      status: m.status as PublishStatus,
+      position: m.position,
+    }));
+    const bakedStatus = baked[u.id] ?? null;
+    const dbStatus = db ? (db[u.id] ?? null) : null;
+    const liveStatus = bakedStatus ?? metaStatus;
+    // When the store is unreadable, assume nothing changed rather than
+    // guessing: the panel says so separately.
+    const targetStatus = db ? (dbStatus ?? metaStatus) : liveStatus;
+    const override = db ? dbStatus : bakedStatus;
+    const mismatch =
+      override == null && manifests.some((m) => m.status !== metaStatus);
+    const row = {
+      id: u.id,
+      title: u.title,
+      type: u.type as UnitType,
+      mode: (u.mode as LabMode | null) ?? null,
+      difficulty: u.difficulty as Difficulty,
+      estimatedMinutes: u.estimated_minutes,
+      metaStatus,
+      manifests,
+      mismatch,
+      dbStatus,
+      bakedStatus,
+      liveStatus,
+      targetStatus,
+      pending: targetStatus !== liveStatus,
+    };
+    return { ...row, bucket: bucketFor(row) } satisfies AdminUnitRow;
+  });
+  return sortByCurriculum(rows);
+}
+
+/**
+ * Rows in the order a learner meets them: path by path (alphabetical, like the
+ * filter chips), then by position in the path. A unit listed in several paths
+ * sorts under the first one, or under `pathId` when the list is filtered to it.
+ * Units in no path go last, by id.
+ */
+export function sortByCurriculum(
+  rows: AdminUnitRow[],
+  pathId?: string,
+): AdminUnitRow[] {
+  const place = (r: AdminUnitRow) =>
+    r.manifests.find((m) => m.pathId === pathId) ??
+    [...r.manifests].sort((a, b) => a.pathId.localeCompare(b.pathId))[0];
+  return [...rows].sort((a, b) => {
+    const x = place(a);
+    const y = place(b);
+    if (!x || !y) return x ? -1 : y ? 1 : a.id.localeCompare(b.id);
+    return x.pathId.localeCompare(y.pathId) || x.position - y.position;
+  });
 }
 
 /** Everything the list and unit pages need, in one read of the store. */
