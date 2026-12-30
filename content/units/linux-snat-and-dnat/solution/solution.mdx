@@ -1,0 +1,24 @@
+# Solution: masquerade and port forwarding
+
+The full solution is `solution/gw/solution.sh`. Run it on a fresh lab with:
+
+```bash
+docker exec -i clab-linux-snat-and-dnat-gw sh < solution/gw/solution.sh
+```
+
+```bash
+nft add table ip edge_nat
+
+nft add chain ip edge_nat postrouting '{ type nat hook postrouting priority srcnat; }'
+nft add rule ip edge_nat postrouting oifname "eth3" masquerade
+
+nft add chain ip edge_nat prerouting '{ type nat hook prerouting priority dstnat; }'
+nft add rule ip edge_nat prerouting iifname "eth3" tcp dport 8080 dnat to 192.168.2.20:80
+```
+
+## Why each piece matters
+
+- **Its own table.** Docker keeps a `table ip nat` in each node for DNS. A separate table keeps your NAT apart from it.
+- **Masquerade on `oifname "eth3"`** covers every inside network (both pc and srv need it) but only traffic towards the internet. inet has no route to 192.168.0.0/16, so without it no reply ever returns.
+- **DNAT in prerouting** rewrites 203.0.113.2:8080 to 192.168.2.20:80 before the routing decision, so gw forwards the packet to srv instead of delivering it to itself.
+- **No reverse rules.** Replies are translated back by conntrack, which remembers each connection's NAT.

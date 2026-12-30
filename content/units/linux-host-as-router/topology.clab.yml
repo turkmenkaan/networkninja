@@ -1,0 +1,68 @@
+# Lab name -> containers are named clab-linux-host-as-router-<node>.
+#
+# Linux Networking lab pattern (docs/curriculum/linux-networking.md,
+# "Linux lab conventions"):
+#   - alpine:3.22 + packages installed at boot with apk. Full iproute2 is
+#     required: BusyBox `ip` has no -j JSON output.
+#   - After apk (which needs the management network), the containerlab
+#     management default route via eth0 is deleted, so the lab's own routes
+#     are the only ones in play.
+#   - Then configs/<node>/setup.sh runs (it waits for its lab links itself).
+#   - The [ -f ... ] guard fails loudly if the bind mount did not land.
+
+name: linux-host-as-router
+
+topology:
+  nodes:
+    client:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/client/setup.sh:/lab/setup.sh
+      cmd: >
+        sh -c "apk add -q --no-progress --no-cache iproute2 jq iputils tcpdump &&
+        if [ ! -f /lab/setup.sh ]; then
+        echo 'FATAL: /lab/setup.sh is not a regular file. The bind mount did
+        not land - on macOS this happens when the lab directory sits outside
+        the paths your Docker VM shares (usually only your home directory).';
+        exit 1; fi &&
+        ip route del default && (ip -6 route del default 2>/dev/null; true) &&
+        sh /lab/setup.sh &&
+        tail -f /dev/null"
+
+    router:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/router/setup.sh:/lab/setup.sh
+      cmd: >
+        sh -c "apk add -q --no-progress --no-cache iproute2 jq iputils tcpdump &&
+        if [ ! -f /lab/setup.sh ]; then
+        echo 'FATAL: /lab/setup.sh is not a regular file. The bind mount did
+        not land - on macOS this happens when the lab directory sits outside
+        the paths your Docker VM shares (usually only your home directory).';
+        exit 1; fi &&
+        ip route del default && (ip -6 route del default 2>/dev/null; true) &&
+        sh /lab/setup.sh &&
+        tail -f /dev/null"
+
+    server:
+      kind: linux
+      image: alpine:3.22
+      binds:
+        - configs/server/setup.sh:/lab/setup.sh
+      cmd: >
+        sh -c "apk add -q --no-progress --no-cache iproute2 jq iputils tcpdump &&
+        if [ ! -f /lab/setup.sh ]; then
+        echo 'FATAL: /lab/setup.sh is not a regular file. The bind mount did
+        not land - on macOS this happens when the lab directory sits outside
+        the paths your Docker VM shares (usually only your home directory).';
+        exit 1; fi &&
+        ip route del default && (ip -6 route del default 2>/dev/null; true) &&
+        sh /lab/setup.sh &&
+        tail -f /dev/null"
+
+  links:
+    - endpoints: ["client:eth1", "router:eth1"]
+    - endpoints: ["router:eth2", "server:eth1"]
+    - endpoints: ["client:eth2", "server:eth2"]

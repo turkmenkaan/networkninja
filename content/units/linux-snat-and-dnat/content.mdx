@@ -1,0 +1,235 @@
+# Masquerade and port forwarding
+
+## Scenario
+
+Your home router does two things you probably never think about. Every device in your house shares one public IP address, and if you've ever opened a port for a game or a camera, the router forwards traffic arriving on that port to one device inside. The first is **source NAT** (masquerade, specifically); the second is **destination NAT** (a port forward).
+
+In this lab, **gw** is that router. Behind it are a PC and a small web server on private addresses. In front of it is **inet**, standing in for the internet, which, like the real one, has no route to private addresses. Nothing inside can reach the internet, and nothing outside can reach the server, until you add the NAT rules.
+
+## Topology
+
+<ASTopology
+  nodeShape="router"
+  eyebrow="Lab topology"
+  nodes={[
+    { id: "pc", name: "pc", shape: "host", sublabel: ["eth1 192.168.1.10/24"], col: 0, row: 0 },
+    { id: "srv", name: "srv", shape: "host", sublabel: ["eth1 192.168.2.20/24", "httpd :80"], col: 0, row: 1 },
+    { id: "gw", name: "gw", sublabel: ["eth1 192.168.1.1", "eth2 192.168.2.1", "eth3 203.0.113.2 (public)"], col: 1, row: 0 },
+    { id: "inet", name: "inet", shape: "host", sublabel: ["the internet", "eth1 203.0.113.10/24", "httpd :80"], col: 2, row: 0 },
+  ]}
+  links={[
+    { from: "pc", to: "gw", label: "LAN" },
+    { from: "srv", to: "gw", label: "server LAN" },
+    { from: "gw", to: "inet", label: "WAN" },
+  ]}
+  legend="Private 192.168.1.0/24 and 192.168.2.0/24 behind gw; gw's one public address is 203.0.113.2."
+  caption={<>gw forwards and has a default route to inet, but no NAT. inet has <strong>no route</strong> to 192.168.0.0/16: from the internet's point of view, only <code>203.0.113.2</code> exists.</>}
+/>
+
+## Deploy the lab
+
+```bash
+containerlab deploy -t topology.clab.yml
+```
+
+Give it about 20 seconds, then open a shell on gw:
+
+```bash
+docker exec -it clab-linux-snat-and-dnat-gw sh
+```
+
+Tests run from the other nodes with `docker exec` from your own terminal.
+
+## Step 1: Why private addresses can't reach the internet
+
+From pc, fetch inet's page:
+
+```bash
+docker exec clab-linux-snat-and-dnat-pc wget -qO- -T 3 http://203.0.113.10/
+```
+
+```
+wget: download timed out
+```
+
+The request does get there. Watch on **inet** while you retry (run the capture in one terminal, the wget in another):
+
+```bash
+docker exec -it clab-linux-snat-and-dnat-inet tcpdump -ni eth1 tcp port 80
+```
+
+```
+IP 192.168.1.10.36088 > 203.0.113.10.80: Flags [S], seq 2084359212, win 56760, ...
+IP 192.168.1.10.36088 > 203.0.113.10.80: Flags [S], seq 2084359212, win 56760, ...
+IP 192.168.1.10.36088 > 203.0.113.10.80: Flags [S], seq 2084359212, win 56760, ...
+```
+
+SYNs from `192.168.1.10` arrive, and inet never answers. Ask inet why:
+
+```bash
+docker exec clab-linux-snat-and-dnat-inet ip route get 192.168.1.10
+```
+
+```
+RTNETLINK answers: Network unreachable
+```
+
+Private addresses aren't routed on the internet, so inet has nowhere to send the reply. The fix isn't a route on inet: it's making pc's traffic come from an address inet *can* reach.
+
+## Step 2: Masquerade
+
+NAT rules live in base chains of type `nat`. Docker already keeps a `table ip nat` inside this node for its DNS resolver (see `nft list tables`), so give yours its own name. On **gw**:
+
+```bash
+nft add table ip edge_nat
+nft add chain ip edge_nat postrouting '{ type nat hook postrouting priority srcnat; }'
+nft add rule ip edge_nat postrouting oifname "eth3" masquerade
+```
+
+`masquerade` means "rewrite the source to the address of the interface the packet is leaving by". It runs in **postrouting**, after the routing decision has chosen eth3. Matching `oifname "eth3"` limits it to traffic heading for the internet: traffic between the two private LANs keeps its real addresses.
+
+Retry from pc and srv:
+
+```bash
+docker exec clab-linux-snat-and-dnat-pc wget -qO- -T 3 http://203.0.113.10/
+docker exec clab-linux-snat-and-dnat-srv wget -qO- -T 3 http://203.0.113.10/
+```
+
+```
+internet ok
+internet ok
+```
+
+✅ **Objective: gw masquerades traffic leaving eth3.**
+✅ **Objective: pc reaches the internet.**
+✅ **Objective: srv reaches the internet.**
+
+## Step 3: See the translation
+
+Capture the same SYN on both sides of gw. In two terminals:
+
+```bash
+docker exec -it clab-linux-snat-and-dnat-gw tcpdump -ni eth1 'tcp[tcpflags] & tcp-syn != 0 and dst port 80'
+docker exec -it clab-linux-snat-and-dnat-gw tcpdump -ni eth3 'tcp[tcpflags] & tcp-syn != 0 and dst port 80'
+```
+
+Then fetch from pc again:
+
+```
+IP 192.168.1.10.36092 > 203.0.113.10.80: Flags [S], seq 847213110, ...
+IP 203.0.113.2.36092 > 203.0.113.10.80: Flags [S], seq 847213110, ...
+```
+
+The same packet (look at the sequence number) arrives on eth1 from `192.168.1.10` and leaves eth3 from `203.0.113.2`. The kernel kept the source port here; it only changes ports when two inside hosts would otherwise collide.
+
+How does the reply find its way back to pc? Connection tracking. On gw:
+
+```bash
+conntrack -L -p tcp --dport 80
+```
+
+```
+tcp      6 117 TIME_WAIT src=192.168.1.10 dst=203.0.113.10 sport=36092 dport=80 src=203.0.113.10 dst=203.0.113.2 sport=80 dport=36092 [ASSURED] mark=0 use=1
+```
+
+The original direction is from pc; the expected reply is addressed to `203.0.113.2`. When it arrives, conntrack matches it to this entry and rewrites the destination back to `192.168.1.10`. The NAT rule only ever saw the first packet.
+
+You'll probably see more entries than this one, including the failed attempts from Step 1:
+
+```
+tcp      6 108 SYN_SENT src=192.168.1.10 dst=203.0.113.10 sport=36088 dport=80 [UNREPLIED] src=203.0.113.10 dst=192.168.1.10 sport=80 dport=36088 mark=0 use=1
+```
+
+Its reply tuple still expects `192.168.1.10`: no translation, even though the masquerade rule exists now. The NAT decision was made (as "none") when that connection's first packet passed, and it sticks for the life of the entry. That's worth remembering in production: a NAT rule you add doesn't fix connections that are already being tracked. `conntrack -D` deletes entries, so the next attempt starts fresh.
+
+## Step 4: Port forwarding
+
+Now publish srv's web server to the internet on gw's public port 8080. That's destination NAT, and it belongs in **prerouting**, before the routing decision, so the kernel routes the packet to its new destination. On **gw**:
+
+```bash
+nft add chain ip edge_nat prerouting '{ type nat hook prerouting priority dstnat; }'
+nft add rule ip edge_nat prerouting iifname "eth3" tcp dport 8080 dnat to 192.168.2.20:80
+nft list table ip edge_nat
+```
+
+```
+table ip edge_nat {
+	chain postrouting {
+		type nat hook postrouting priority srcnat; policy accept;
+		oifname "eth3" masquerade
+	}
+
+	chain prerouting {
+		type nat hook prerouting priority dstnat; policy accept;
+		iifname "eth3" tcp dport 8080 dnat to 192.168.2.20:80
+	}
+}
+```
+
+From the internet:
+
+```bash
+docker exec clab-linux-snat-and-dnat-inet wget -qO- -T 3 http://203.0.113.2:8080/
+```
+
+```
+srv ok
+```
+
+✅ **Objective: 203.0.113.2:8080 is forwarded to srv.**
+
+What does srv see? Capture on srv while inet fetches again:
+
+```bash
+docker exec -it clab-linux-snat-and-dnat-srv tcpdump -ni eth1 'tcp[tcpflags] & tcp-syn != 0'
+```
+
+```
+IP 203.0.113.10.50750 > 192.168.2.20.80: Flags [S], seq 16299515, ...
+IP 192.168.2.20.80 > 203.0.113.10.50750: Flags [S.], seq 6695304, ...
+```
+
+The destination was rewritten to srv's own address and port, but the **source** is still the real client, and srv answers it directly (the second line is its SYN-ACK). That's why web servers behind a port forward can log their visitors' addresses. srv's reply goes to its default gateway, gw, and conntrack reverses the translation on the way out:
+
+```bash
+conntrack -L -p tcp --dport 8080
+```
+
+```
+tcp      6 117 TIME_WAIT src=203.0.113.10 dst=203.0.113.2 sport=47788 dport=8080 src=192.168.2.20 dst=203.0.113.10 sport=80 dport=47788 [ASSURED] mark=0 use=1
+```
+
+`conntrack -L -n` lists only source-NATed flows, `-g` only destination-NATed ones.
+
+## Verify
+
+- ✅ gw masquerades traffic leaving eth3.
+- ✅ pc can fetch http://203.0.113.10/.
+- ✅ srv can fetch http://203.0.113.10/.
+- ✅ http://203.0.113.2:8080/ from inet returns srv's page.
+
+## Troubleshooting
+
+- **`Error: No such file or directory; did you mean table 'nat' in family ip?`**: the table doesn't exist (here, a typo in `edge_nat`). A missing chain gives `Error: Could not process rule: No such file or directory`. Create the table, then the chain, then rules.
+- **Masquerade works for pc but the port forward times out**: check the prerouting rule's interface (`iifname "eth3"`) and port, and that srv's default route points at gw (`docker exec clab-linux-snat-and-dnat-srv ip route`).
+- **`Connection refused` on 8080**: no DNAT rule matched, so the packet reached gw itself, where nothing listens on 8080.
+- **You added rules twice**: `nft -a list table ip edge_nat` shows handles; delete one with `nft delete rule ip edge_nat <chain> handle <n>`.
+- **Kernel modules:** `nf_tables`, `nf_nat` and `nf_conntrack`, which every Docker host has.
+
+## Tear down
+
+```bash
+containerlab destroy -t topology.clab.yml
+```
+
+## What you learned
+
+- Private addresses can't be routed on the internet, so replies never come back without NAT.
+- **Masquerade** (SNAT) rewrites the source in **postrouting**, to the outgoing interface's address.
+- **DNAT** rewrites the destination in **prerouting**, before routing, so the packet is routed to the inside server. The source stays the real client's.
+- NAT rules see only the **first packet**; **conntrack** applies the translation to the rest of the connection, in both directions.
+- Keep your NAT in its own table: Docker and others may already have a `table ip nat`.
+
+## Next
+
+Time to combine filtering and NAT. In `linux-edge-gateway-capstone` you'll build a complete edge gateway from a blank slate: a LAN, a DMZ, one published service, and everything else dropped.

@@ -1,0 +1,27 @@
+# Solution: route each LAN out its own uplink
+
+The full solution is `solution/gw/solution.sh`. Run it on a fresh lab with:
+
+```bash
+docker exec -i clab-linux-source-based-routing-gw sh < solution/gw/solution.sh
+```
+
+```bash
+mkdir -p /etc/iproute2/rt_tables.d
+echo "200 isp_b" > /etc/iproute2/rt_tables.d/lab.conf
+
+ip route add default via 100.64.2.1 table isp_b
+ip rule add from 192.168.2.0/24 lookup isp_b
+
+ip route add 192.168.1.0/24 dev eth1 table isp_b
+ip route add 192.168.2.0/24 dev eth2 table isp_b
+```
+
+## Why each piece matters
+
+- **The name** lets `ip route ... table isp_b` and `ip rule ... lookup isp_b` work, and makes `ip rule` readable. The check expects `isp_b`.
+- **The default route in isp_b** is the whole point: guest internet traffic leaves via isp-b.
+- **The rule** selects that table for packets sourced from the guest LAN. Staff traffic doesn't match, so it falls through to `main` and isp-a.
+- **The two LAN routes** fix the trap. Without them, every packet from the guest LAN, including traffic to the staff LAN, follows isp_b's default route to the ISP. gw's strict reverse-path filter then drops it when isp-b sends it back.
+
+The equivalent alternative to the LAN routes is `ip rule add to 192.168.0.0/16 lookup main priority 100`.

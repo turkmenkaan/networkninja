@@ -1,0 +1,92 @@
+# GUIDED LAB. fw starts with no firewall at all, so everything is reachable.
+# Objectives describing new work (drop policies, blocked ports) fail at start.
+# GUARD objectives ("still works") pass at start and must still pass once the
+# firewall is in place: a drop-by-default firewall that breaks them is wrong.
+# Reachability uses busybox wget with a 3-second timeout, mapped to
+# {"value": "allowed"|"blocked"}. Confirmed on live deploys (Colima aarch64 and
+# native Linux x86_64): see docs/verification/linux-networking-labs.md.
+
+objectives:
+  - id: drop-policies
+    description: "fw has table inet filter whose input and forward chains both default to drop."
+    display_command: "docker exec -it clab-linux-stateful-firewall-fw nft list table inet filter"
+    check:
+      node: fw
+      command: >-
+        nft -j list table inet filter |
+        jq '{value: ([.nftables[] | select(.chain) | "\(.chain.name)=\(.chain.policy)"] | sort | join(" "))}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "forward=drop input=drop"
+    hint: "Base chains take `type filter hook <hook> priority filter; policy drop;`. The table must be family inet and named filter."
+
+  - id: outside-reaches-website
+    description: "Guard: client can still fetch the website at 10.10.0.10:80."
+    display_command: "docker exec -it clab-linux-stateful-firewall-client wget -qO- -T 3 http://10.10.0.10/"
+    check:
+      node: client
+      command: >-
+        wget -qO- -T 3 http://10.10.0.10/ >/dev/null 2>&1 &&
+        echo '{"value":"allowed"}' || echo '{"value":"blocked"}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "allowed"
+    hint: "Forward needs a rule for new connections from eth1 to 10.10.0.10 port 80, AND a ct state established,related rule so the replies get back."
+
+  - id: outside-blocked-from-admin
+    description: "client can NOT reach web's admin page on 10.10.0.10:8080."
+    display_command: "docker exec -it clab-linux-stateful-firewall-client wget -qO- -T 3 http://10.10.0.10:8080/"
+    check:
+      node: client
+      command: >-
+        wget -qO- -T 3 http://10.10.0.10:8080/ >/dev/null 2>&1 &&
+        echo '{"value":"allowed"}' || echo '{"value":"blocked"}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "blocked"
+    hint: "With a drop policy on forward, port 8080 is blocked as long as no rule accepts it."
+
+  - id: outside-blocked-from-fw-mgmt
+    description: "client can NOT reach fw's own management page on 203.0.113.1:9000."
+    display_command: "docker exec -it clab-linux-stateful-firewall-client wget -qO- -T 3 http://203.0.113.1:9000/"
+    check:
+      node: client
+      command: >-
+        wget -qO- -T 3 http://203.0.113.1:9000/ >/dev/null 2>&1 &&
+        echo '{"value":"allowed"}' || echo '{"value":"blocked"}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "blocked"
+    hint: "Traffic TO fw itself goes through the input hook, not forward."
+
+  - id: inside-reaches-fw-mgmt
+    description: "Guard: web (inside) can still reach fw's management page on 10.10.0.1:9000."
+    display_command: "docker exec -it clab-linux-stateful-firewall-web wget -qO- -T 3 http://10.10.0.1:9000/"
+    check:
+      node: web
+      command: >-
+        wget -qO- -T 3 http://10.10.0.1:9000/ >/dev/null 2>&1 &&
+        echo '{"value":"allowed"}' || echo '{"value":"blocked"}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "allowed"
+    hint: "Accept tcp port 9000 on input, but only when it arrives on the inside interface (iifname \"eth2\")."
+
+  - id: inside-reaches-outside
+    description: "Guard: web can still open connections to the outside (client's web server at 203.0.113.10)."
+    display_command: "docker exec -it clab-linux-stateful-firewall-web wget -qO- -T 3 http://203.0.113.10/"
+    check:
+      node: web
+      command: >-
+        wget -qO- -T 3 http://203.0.113.10/ >/dev/null 2>&1 &&
+        echo '{"value":"allowed"}' || echo '{"value":"blocked"}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "allowed"
+    hint: "Allow new connections from eth2 out to eth1. The replies come back through the established rule."

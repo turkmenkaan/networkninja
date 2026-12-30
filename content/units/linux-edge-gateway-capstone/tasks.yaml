@@ -1,0 +1,109 @@
+# CHALLENGE LAB: blank slate. gw starts with no firewall and no NAT, so the
+# "allowed" objectives that need NAT fail at start (inet has no route to
+# private addresses) and the "blocked" ones fail because everything is open.
+# Reachability uses busybox wget with a 3-second timeout. Confirmed on live
+# deploys (Colima aarch64 and native Linux x86_64): see
+# docs/verification/linux-networking-labs.md.
+
+objectives:
+  - id: drop-policies
+    description: "gw has table inet filter whose input and forward chains both default to drop."
+    display_command: "docker exec -it clab-linux-edge-gateway-capstone-gw nft list table inet filter"
+    check:
+      node: gw
+      command: >-
+        nft -j list table inet filter |
+        jq '{value: ([.nftables[] | select(.chain) | "\(.chain.name)=\(.chain.policy)"] | sort | join(" "))}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "forward=drop input=drop"
+
+  - id: lan-reaches-internet
+    description: "pc can fetch http://203.0.113.10/."
+    display_command: "docker exec -it clab-linux-edge-gateway-capstone-pc wget -qO- -T 3 http://203.0.113.10/"
+    check:
+      node: pc
+      command: >-
+        wget -qO- -T 3 http://203.0.113.10/ >/dev/null 2>&1 &&
+        echo '{"value":"allowed"}' || echo '{"value":"blocked"}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "allowed"
+
+  - id: website-published
+    description: "inet fetching http://203.0.113.2/ gets srv's website."
+    display_command: "docker exec -it clab-linux-edge-gateway-capstone-inet wget -qO- -T 3 http://203.0.113.2/"
+    check:
+      node: inet
+      command: "wget -qO- -T 3 http://203.0.113.2/ 2>/dev/null | jq -R '{value: .}'"
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "srv ok"
+
+  - id: dmz-reaches-internet
+    description: "srv can fetch http://203.0.113.10/ (for its updates)."
+    display_command: "docker exec -it clab-linux-edge-gateway-capstone-srv wget -qO- -T 3 http://203.0.113.10/"
+    check:
+      node: srv
+      command: >-
+        wget -qO- -T 3 http://203.0.113.10/ >/dev/null 2>&1 &&
+        echo '{"value":"allowed"}' || echo '{"value":"blocked"}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "allowed"
+
+  - id: dmz-cannot-reach-lan
+    description: "srv can NOT open connections into the LAN (pc's web server at 192.168.1.10)."
+    display_command: "docker exec -it clab-linux-edge-gateway-capstone-srv wget -qO- -T 3 http://192.168.1.10/"
+    check:
+      node: srv
+      command: >-
+        wget -qO- -T 3 http://192.168.1.10/ >/dev/null 2>&1 &&
+        echo '{"value":"allowed"}' || echo '{"value":"blocked"}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "blocked"
+
+  - id: lan-reaches-dmz-admin
+    description: "Guard: pc can reach srv's admin page at 172.16.0.20:8080."
+    display_command: "docker exec -it clab-linux-edge-gateway-capstone-pc wget -qO- -T 3 http://172.16.0.20:8080/"
+    check:
+      node: pc
+      command: >-
+        wget -qO- -T 3 http://172.16.0.20:8080/ >/dev/null 2>&1 &&
+        echo '{"value":"allowed"}' || echo '{"value":"blocked"}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "allowed"
+
+  - id: internet-blocked-from-gw-mgmt
+    description: "inet can NOT reach gw's management page at 203.0.113.2:9000."
+    display_command: "docker exec -it clab-linux-edge-gateway-capstone-inet wget -qO- -T 3 http://203.0.113.2:9000/"
+    check:
+      node: inet
+      command: >-
+        wget -qO- -T 3 http://203.0.113.2:9000/ >/dev/null 2>&1 &&
+        echo '{"value":"allowed"}' || echo '{"value":"blocked"}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "blocked"
+
+  - id: lan-reaches-gw-mgmt
+    description: "Guard: pc can reach gw's management page at 192.168.1.1:9000."
+    display_command: "docker exec -it clab-linux-edge-gateway-capstone-pc wget -qO- -T 3 http://192.168.1.1:9000/"
+    check:
+      node: pc
+      command: >-
+        wget -qO- -T 3 http://192.168.1.1:9000/ >/dev/null 2>&1 &&
+        echo '{"value":"allowed"}' || echo '{"value":"blocked"}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "allowed"

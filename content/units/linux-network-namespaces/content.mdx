@@ -1,0 +1,97 @@
+# Network namespaces: one kernel, many network stacks
+
+Here's a puzzle. In the last lab, each of the two hosts had its own interfaces, its own routing table and its own neighbour table. But they weren't two machines. They were two containers, sharing one kernel: yours. How can one kernel have two completely separate routing tables, two separate sets of interfaces, and two `eth1`s that don't clash?
+
+The answer is the **network namespace**, and it's the foundation of every container network you'll ever debug.
+
+## What a namespace is
+
+A Linux **namespace** wraps a global resource so that a group of processes sees its own private copy. There are several kinds: process IDs, mount points, hostnames, users, and **network**.
+
+A **network namespace** is a complete, separate copy of the network stack. Each one has its own:
+
+- **Links**: interfaces live in exactly one namespace at a time.
+- **Addresses**, **routing tables**, **routing rules** and **neighbour tables**.
+- **Netfilter rules** and **connection tracking**: a firewall in one namespace doesn't see packets in another.
+- **Sockets and ports**: two namespaces can both listen on port 80 without conflict.
+- **Network sysctls**: `net.ipv4.ip_forward` and friends are per namespace.
+
+What namespaces *share* is the kernel itself: the same code, the same kernel modules, the same CPU. That's why they're cheap. Creating a namespace takes milliseconds and almost no memory, compared with booting a virtual machine.
+
+When Linux boots, every process lives in the **initial** (or root) network namespace: that's "the host". Everything else is created later, usually by a container runtime.
+
+## Containers are namespaces
+
+When Docker starts a container, it creates a new network namespace (along with the other kinds), puts the container's processes in it, and then wires it to the outside world. A process inside sees only the container's interfaces, because to it, those are the only interfaces that exist.
+
+You can see the namespace a process belongs to. Every process has a set of namespace links under `/proc/<pid>/ns/`:
+
+```bash
+$ readlink /proc/self/ns/net
+net:[4026532384]
+```
+
+That number identifies the namespace. Two processes showing the same number share a network stack; different numbers, different stacks. Each of your lab nodes is one of these: run that command in two containers and you'll get two different numbers.
+
+## A new namespace is empty
+
+Make a new namespace and look inside:
+
+```bash
+$ ip netns add red
+$ ip -n red link
+1: lo: <LOOPBACK> mtu 65536 qdisc noop state DOWN mode DEFAULT group default qlen 1000
+    link/loopback 00:00:00:00:00:00 brd 00:00:00:00:00:00
+```
+
+A fresh namespace has exactly one interface, its own loopback, and it's **down**. No addresses, no routes, no way out. (On some hosts you'll also see `gre0`, `tunl0` and similar placeholder devices, created automatically when the kernel's tunnel modules are loaded. They're harmless and stay down.)
+
+Two consequences catch people out:
+
+- **Loopback starts down.** Until you run `ip -n red link set lo up`, nothing in the namespace can even reach its own addresses: pinging the namespace's own IP fails.
+- **A namespace is isolated until you connect it.** To give it a network you have to move an interface into it, and the usual choice is one end of a **veth pair**: a virtual cable whose other end stays outside. That's the next lab.
+
+## The `ip netns` toolbox
+
+`iproute2` manages namespaces with a handful of commands:
+
+```bash
+ip netns add red                 # create a named namespace
+ip netns list                    # list named namespaces
+ip netns exec red <command>      # run any command inside it
+ip -n red addr                   # shortcut: run an ip command inside it
+ip link set veth-red netns red   # move an interface into it
+ip netns del red                 # delete it
+```
+
+`ip netns exec red sh` opens a whole shell inside the namespace: every command you run there, from `ping` to `ss` to `tcpdump`, sees only red's network. `ip -n red ...` is a convenient shortcut for `ip` commands alone.
+
+### Where named namespaces live
+
+A namespace exists as long as something refers to it: a process running inside, or an open file. `ip netns add` creates a file under `/var/run/netns/` and pins the namespace to it, so it survives with no processes inside. That's also the only place `ip netns list` looks.
+
+Which explains a common surprise: on a Docker host, `ip netns list` shows **nothing**, even with ten containers running. Docker's namespaces are real, but Docker doesn't create files in `/var/run/netns`, so `ip netns` can't name them.
+
+To get into a namespace that isn't named, use `nsenter` with a process ID inside it:
+
+```bash
+# On a Linux Docker host: find a container's PID, then run a command in its network namespace
+pid=$(docker inspect -f '{{.State.Pid}}' my-container)
+nsenter -t "$pid" -n ip -br addr
+```
+
+`-n` means "enter only the network namespace". The command runs with the *host's* tools and filesystem but the *container's* network, which is handy when the container image has no `ip` or `tcpdump` of its own. (`nsenter` can also take a namespace file directly: `nsenter --net=/var/run/netns/red`.)
+
+## Deleting a namespace
+
+`ip netns del red` removes the name. Once nothing else holds the namespace, the kernel tears it down, and every virtual interface inside it is destroyed. A veth pair never outlives either end: delete the namespace holding one end and the other end disappears too, wherever it was. Physical interfaces aren't destroyed; they move back to the initial namespace.
+
+## Nesting: namespaces inside your lab nodes
+
+Everything in Module 2 happens *inside* a lab node, which is itself a container, which is itself a network namespace. When you run `ip netns add red` inside the node, you create a namespace alongside it, managed from within it. The kernel doesn't care about the nesting: every network namespace is a peer, and the names are just files in the node's own `/var/run/netns`.
+
+That's exactly how Kubernetes nodes work, too: the node is (often) a VM or container, and each pod on it gets a namespace. You're about to build the same structure by hand.
+
+## What's next
+
+An empty namespace is useless until it's connected. In `linux-veth-pairs` you'll create two namespaces inside one host, wire them together with a veth pair, and get IPv4 and IPv6 talking across it.

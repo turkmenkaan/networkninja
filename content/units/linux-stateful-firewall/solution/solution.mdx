@@ -1,0 +1,52 @@
+# Solution: build a stateful firewall with nftables
+
+The full solution is `solution/fw/solution.sh`, which writes `/root/firewall.nft` and loads it. Run it on a fresh lab with:
+
+```bash
+docker exec -i clab-linux-stateful-firewall-fw sh < solution/fw/solution.sh
+```
+
+```
+destroy table inet filter
+
+table inet filter {
+    chain input {
+        type filter hook input priority filter; policy drop;
+
+        ct state established,related accept
+        ct state invalid drop
+        iifname "lo" accept
+        meta l4proto { icmp, ipv6-icmp } accept
+
+        # Management page: inside only.
+        iifname "eth2" tcp dport 9000 accept
+
+        counter comment "input: dropped by policy"
+    }
+
+    chain forward {
+        type filter hook forward priority filter; policy drop;
+
+        ct state established,related accept
+        ct state invalid drop
+
+        # Inside hosts may start connections to the outside.
+        iifname "eth2" oifname "eth1" accept
+
+        # Outside may reach the public website, and ping for diagnostics.
+        iifname "eth1" oifname "eth2" ip daddr 10.10.0.10 tcp dport 80 accept
+        icmp type echo-request accept
+
+        counter comment "forward: dropped by policy"
+    }
+}
+```
+
+## Why each piece matters
+
+- **`destroy table inet filter`, not `flush ruleset`.** The file replaces only its own table. Docker keeps a `table ip nat` inside the node for its DNS resolver, and `flush ruleset` would delete it too.
+- **Two base chains.** Traffic to fw (port 9000) only passes input; traffic to web only passes forward.
+- **`policy drop`** blocks the admin page and the management page from outside without naming them: nothing accepts them.
+- **The established rule in each chain** carries every reply. During verification, removing it from forward made the inside-to-outside guard fail, because the outside host's replies had nothing to accept them.
+- **The management rule matches the interface.** `iifname "eth2"` is what makes 9000 inside-only.
+- **ICMPv6** is accepted in input so IPv6 neighbour discovery keeps working on a dual-stack host.

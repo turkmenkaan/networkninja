@@ -1,0 +1,12 @@
+id: linux-iproute2-model
+type: lesson
+title: "Links, Addresses, Routes, Neighbours: the Kernel's Objects"
+summary: "The handful of kernel objects behind all Linux networking, the netlink interface that manages them, and the ip command that reads and writes them."
+path: linux-networking
+module: linux-packet-path-foundations
+difficulty: intermediate
+estimated_minutes: 14
+prerequisites: [linux-packet-path]
+tags: [linux, fundamentals, iproute2, netlink]
+status: published
+version: 1

@@ -1,0 +1,123 @@
+# Challenge: build an edge gateway
+
+## Scenario
+
+A small office has three networks and one Linux box, **gw**, in the middle of them:
+
+- The **LAN** (192.168.1.0/24), where **pc** lives.
+- A **DMZ** (172.16.0.0/24), where **srv** runs the public website on port 80 and an admin page on port 8080.
+- The **WAN**, where gw holds the office's one public address, 203.0.113.2, and **inet** stands in for the internet.
+
+gw has its addresses, a default route and forwarding turned on. That's all: no firewall, no NAT. Build the rest.
+
+This is a challenge lab: no steps, just the requirements and the checks. Everything you need was covered in `linux-stateful-firewall` and `linux-snat-and-dnat`.
+
+## Topology
+
+<ASTopology
+  nodeShape="router"
+  eyebrow="Lab topology"
+  nodes={[
+    { id: "pc", name: "pc", shape: "host", sublabel: ["LAN", "eth1 192.168.1.10/24"], col: 0, row: 0 },
+    { id: "srv", name: "srv", shape: "host", sublabel: ["DMZ", "eth1 172.16.0.20/24", "httpd :80 and :8080"], col: 0, row: 1 },
+    { id: "gw", name: "gw", sublabel: ["eth1 192.168.1.1", "eth2 172.16.0.1", "eth3 203.0.113.2", "mgmt httpd :9000"], col: 1, row: 0 },
+    { id: "inet", name: "inet", shape: "host", sublabel: ["the internet", "eth1 203.0.113.10/24", "httpd :80"], col: 2, row: 0 },
+  ]}
+  links={[
+    { from: "pc", to: "gw", label: "LAN" },
+    { from: "srv", to: "gw", label: "DMZ" },
+    { from: "gw", to: "inet", label: "WAN" },
+  ]}
+  legend="LAN 192.168.1.0/24 on eth1, DMZ 172.16.0.0/24 on eth2, WAN 203.0.113.0/24 on eth3."
+  caption={<>inet has no route to private addresses: from the internet, only <code>203.0.113.2</code> exists. pc and srv each run a web server so you can test both directions.</>}
+/>
+
+## Deploy the lab
+
+```bash
+containerlab deploy -t topology.clab.yml
+```
+
+Give it about 20 seconds, then open a shell on gw:
+
+```bash
+docker exec -it clab-linux-edge-gateway-capstone-gw sh
+```
+
+## Requirements
+
+**Default deny.** gw has a `table inet filter` whose `input` and `forward` chains both have `policy drop`.
+
+**The LAN:**
+
+- pc can browse the internet (`http://203.0.113.10/`).
+- pc can reach srv's admin page (`http://172.16.0.20:8080/`).
+- pc can reach gw's management page (`http://192.168.1.1:9000/`).
+
+**The DMZ:**
+
+- srv can reach the internet, for its updates.
+- srv can **not** open connections into the LAN. If the website is ever compromised, the attacker must not get a path to the office PCs.
+
+**The internet:**
+
+- `http://203.0.113.2/` serves srv's website.
+- gw's management page (`http://203.0.113.2:9000/`) is **not** reachable.
+- Nothing else inside is reachable either.
+
+Test each requirement with `wget -qO- -T 3 <url>` from the node named in it.
+
+## Hints
+
+<details>
+<summary>Where to start</summary>
+
+Write one file, starting with `destroy table` lines for every table it defines, and load it with `nft -f`. You'll want two tables: `inet filter` for filtering and an `ip` table of your own for NAT (Docker already keeps a `table ip nat` in each node).
+
+</details>
+
+<details>
+<summary>The published website is dropped by forward</summary>
+
+DNAT happens in prerouting, before forward. By the time the packet reaches your forward chain, its destination is already `172.16.0.20`, not `203.0.113.2`. Match the inside address. (`ct status dnat` additionally limits the rule to packets that really were translated.)
+
+</details>
+
+<details>
+<summary>The internet can reach pc, or the DMZ can</summary>
+
+Rules like `oifname "eth1" accept` let anything **into** the LAN. Write forward rules about who may **start** connections, keyed on the incoming interface, and let `ct state established,related` carry the replies.
+
+</details>
+
+<details>
+<summary>Nothing inside reaches the internet</summary>
+
+inet can't reply to private addresses. Masquerade everything leaving eth3, and only eth3: traffic between the LAN and the DMZ keeps its real addresses.
+
+</details>
+
+## Verify
+
+- ✅ gw's input and forward chains both default to drop.
+- ✅ pc can reach the internet.
+- ✅ `http://203.0.113.2/` from inet returns srv's website.
+- ✅ srv can reach the internet.
+- ✅ srv can NOT reach pc.
+- ✅ pc can reach srv's admin page.
+- ✅ inet can NOT reach gw's management page.
+- ✅ pc can reach gw's management page.
+
+## Tear down
+
+```bash
+containerlab destroy -t topology.clab.yml
+```
+
+## What you proved
+
+You built a complete edge gateway from nothing: default-deny filtering on both the host and the networks behind it, stateful return traffic, masquerade for outbound access, one published service through DNAT, and a DMZ that can't reach back into the LAN. That's the same design as most office firewalls and home routers, written by hand.
+
+## Next
+
+Module 5 is about encapsulation: VLANs and bonds, VXLAN overlays like the ones Kubernetes uses, WireGuard tunnels, and the MTU problems all of them bring. Start with `linux-tunnels-and-mtu`.

@@ -1,0 +1,37 @@
+# Solution: route a dual-homed site
+
+The full solution is `solution/gw/solution.sh`. Run it on a fresh lab with:
+
+```bash
+docker exec -i clab-linux-routing-capstone-gw sh < solution/gw/solution.sh
+```
+
+```bash
+sysctl -w net.ipv4.ip_forward=1
+
+ip route add default via 100.64.1.1
+
+mkdir -p /etc/iproute2/rt_tables.d
+printf '100 isp_a\n200 isp_b\n' > /etc/iproute2/rt_tables.d/lab.conf
+for t in isp_a isp_b; do
+  ip route add 192.168.1.0/24 dev eth1 table $t
+  ip route add 192.168.2.0/24 dev eth2 table $t
+done
+ip route add default via 100.64.1.1 table isp_a
+ip route add default via 100.64.2.1 table isp_b
+
+ip rule add from 192.168.1.0/24 lookup isp_a
+ip rule add from 192.168.2.0/24 lookup isp_b
+```
+
+## Why each piece matters
+
+- **Forwarding** is off at the start. Without it no LAN traffic leaves gw.
+- **The main default route via isp-a** covers gw's own traffic, which isn't sourced from either LAN, so no rule matches it.
+- **One table per uplink, each with both LAN routes.** The LAN routes keep staff-guest traffic inside the building. Without them, every packet from a LAN follows its table's default route to an ISP, and strict `rp_filter` drops it when it comes back.
+- **The staff table** isn't strictly required, because main already sends staff to isp-a. It makes the policy explicit and symmetric: each LAN has its own table, and changing a LAN's uplink is a one-line change.
+- **Strict rp_filter passes everything here.** For a reply to guest arriving from isp-b on eth4, the reverse-path check looks up the route back towards the internet address. That lookup also walks the rules, and the guest rule sends it out eth4, so the check passes.
+
+## Verified failure modes
+
+On a solved lab, removing the LAN routes from both tables makes only the guest-to-staff objective fail. Every internet path still works.

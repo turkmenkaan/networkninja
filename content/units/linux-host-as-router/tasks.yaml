@@ -1,0 +1,74 @@
+# GUIDED LAB: the starting state has addresses only, the router does not
+# forward, and the server filters strictly, so every objective fails until you
+# work through both parts. The objectives describe the FINAL state, after
+# Part 2 (asymmetric return path, loose filtering on server eth1).
+#
+# Reachability uses a plain ping, not `ping -I eth1`: in the final state the
+# replies come back on client eth2, which a socket bound to eth1 never sees.
+# That is safe because each node's management default route is deleted at boot.
+# Confirmed on live deploys (Colima aarch64 and native Linux x86_64): see
+# docs/verification/linux-networking-labs.md.
+
+objectives:
+  - id: router-forwarding-on
+    description: "router forwards IPv4 packets between its interfaces."
+    display_command: "docker exec -it clab-linux-host-as-router-router sysctl net.ipv4.ip_forward"
+    check:
+      node: router
+      command: "sysctl -n net.ipv4.ip_forward | jq '{value: .}'"
+      parse: json
+      assert:
+        path: "$.value"
+        equals: 1
+    hint: "A packet for someone else is dropped at the routing decision unless forwarding is on. nstat's IpInAddrErrors counts those drops."
+
+  - id: client-route-to-lan-b
+    description: "client sends traffic for 10.2.0.0/24 to router (10.1.0.1) out eth1."
+    display_command: "docker exec -it clab-linux-host-as-router-client ip route get 10.2.0.10"
+    check:
+      node: client
+      command: "ip -j route get 10.2.0.10 | jq '{value: \"\\(.[0].gateway) dev \\(.[0].dev)\"}'"
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "10.1.0.1 dev eth1"
+    hint: "`ip route add 10.2.0.0/24 via 10.1.0.1` on client."
+
+  - id: server-return-via-backup
+    description: "server sends replies for 10.1.0.0/24 over the backup link (via 10.9.0.1, eth2)."
+    display_command: "docker exec -it clab-linux-host-as-router-server ip route get 10.1.0.10"
+    check:
+      node: server
+      command: "ip -j route get 10.1.0.10 | jq '{value: \"\\(.[0].gateway) dev \\(.[0].dev)\"}'"
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "10.9.0.1 dev eth2"
+    hint: "This is Part 2's change: `ip route replace 10.1.0.0/24 via 10.9.0.1` on server."
+
+  - id: server-rp-filter-loose-on-eth1
+    description: "server keeps strict filtering globally (all=1) but uses loose mode (2) on eth1."
+    display_command: "docker exec -it clab-linux-host-as-router-server sysctl net.ipv4.conf.all.rp_filter net.ipv4.conf.eth1.rp_filter"
+    check:
+      node: server
+      command: >-
+        echo "{\"value\": \"all=$(sysctl -n net.ipv4.conf.all.rp_filter) eth1=$(sysctl -n net.ipv4.conf.eth1.rp_filter)\"}"
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "all=1 eth1=2"
+    hint: "The kernel uses the stricter of `all` and the interface value, but loose (2) counts as stricter than off (0). Change eth1 only; leave all=1."
+
+  - id: client-reaches-server
+    description: "client can ping server at 10.2.0.10, with the asymmetric return path in place."
+    display_command: "docker exec -it clab-linux-host-as-router-client ping -c 3 10.2.0.10"
+    check:
+      node: client
+      command: >-
+        ping -c1 -W2 10.2.0.10 >/dev/null 2>&1 &&
+        echo '{"value":"reachable"}' || echo '{"value":"unreachable"}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "reachable"
+    hint: "If it fails, check server's TcpExtIPReversePathFilter counter with `nstat -az TcpExtIPReversePathFilter`. Rising means rp_filter is dropping the requests."

@@ -1,0 +1,76 @@
+# Path manifest - machine-readable source of truth for the Linux Networking Stack path.
+# Human-readable outline lives in docs/curriculum/linux-networking.md.
+# Units are referenced by id; their content lives in content/units/<id>/.
+# `status` lets the app render unbuilt units as "coming soon".
+#
+# NOTE: Modules 1-4 are authored and published; their labs were verified on
+# Colima (aarch64) and native Linux (x86_64). Every other unit is `planned`.
+# Flip a lab to published only after a real containerlab deploy
+# in which its checks fail on the starting state and pass on the solution.
+#
+# NOTE: labs run on the learner's own Docker host kernel (alpine:3.22 nodes with
+# iproute2/nftables/tc installed at boot). See "Linux lab conventions" in the
+# outline and docs/verification/linux-networking-spike.md for which kernel
+# features were confirmed.
+
+id: linux-networking
+title: "Linux Networking Stack"
+summary: >
+  What the Linux kernel actually does with a packet: namespaces and virtual
+  links, routing tables and policy routing, netfilter, conntrack and NAT,
+  overlays and tunnels, and queueing - built by hand, one layer at a time.
+network_os: linux
+status: in-progress
+
+modules:
+  - id: linux-packet-path-foundations
+    title: "How Linux Moves a Packet"
+    units:
+      - { id: linux-kernel-as-network-os,  status: published }
+      - { id: linux-packet-path,           status: published }
+      - { id: linux-iproute2-model,        status: published }
+      - { id: lab-environment-setup,       status: published }
+      - { id: linux-observe-a-host,        status: published }
+
+  - id: linux-namespaces-and-virtual-links
+    title: "Namespaces and Virtual Links"
+    units:
+      - { id: linux-network-namespaces,  status: published }
+      - { id: linux-veth-pairs,          status: published }
+      - { id: linux-bridge-by-hand,      status: published }
+      - { id: linux-build-docker0,       status: published }
+
+  - id: linux-kernel-routing
+    title: "Routing in the Kernel"
+    units:
+      - { id: linux-routing-tables,        status: published }
+      - { id: linux-host-as-router,        status: published }
+      - { id: linux-policy-routing,        status: published }
+      - { id: linux-source-based-routing,  status: published }
+      - { id: linux-routing-capstone,      status: published }
+
+  - id: linux-netfilter-and-nat
+    title: "Netfilter, Conntrack and NAT"
+    units:
+      - { id: linux-netfilter-hooks,        status: published }
+      - { id: linux-conntrack,              status: published }
+      - { id: linux-stateful-firewall,      status: published }
+      - { id: linux-snat-and-dnat,          status: published }
+      - { id: linux-edge-gateway-capstone,  status: published }
+
+  - id: linux-overlays-and-tunnels
+    title: "Overlays and Tunnels"
+    units:
+      - { id: linux-tunnels-and-mtu,    status: planned }
+      - { id: linux-vlans-and-bonding,  status: planned }
+      - { id: linux-vxlan-overlay,      status: planned }
+      - { id: linux-wireguard-tunnel,   status: planned }
+      - { id: linux-overlay-capstone,   status: planned }
+
+  - id: linux-queues-and-troubleshooting
+    title: "Queues, Performance and Troubleshooting"
+    units:
+      - { id: linux-qdiscs-and-tc,             status: planned }
+      - { id: linux-netem-and-shaping,         status: planned }
+      - { id: linux-observability-and-ebpf,    status: planned }
+      - { id: linux-troubleshooting-gauntlet,  status: planned }

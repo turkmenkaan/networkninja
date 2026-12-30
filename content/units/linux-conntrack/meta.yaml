@@ -1,0 +1,12 @@
+id: linux-conntrack
+type: lesson
+title: "Connection Tracking: How a Firewall Remembers"
+summary: "How the kernel tracks every connection, the states firewalls match on, timeouts and table limits, and why NAT is impossible without conntrack."
+path: linux-networking
+module: linux-netfilter-and-nat
+difficulty: intermediate
+estimated_minutes: 12
+prerequisites: [linux-netfilter-hooks]
+tags: [linux, conntrack, netfilter, nat, stateful]
+status: published
+version: 1

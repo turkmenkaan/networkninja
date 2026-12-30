@@ -1,0 +1,108 @@
+# Challenge: route a dual-homed site
+
+## Scenario
+
+A branch office is moving to a new gateway, and the old one's configuration was lost. You have the cabling and the addresses, and a one-page brief from the network team:
+
+- Staff use the business line, **isp-a**. Guests use the consumer line, **isp-b**.
+- Traffic between the two LANs stays inside the building.
+- The gateway's own traffic (updates, monitoring) uses isp-a.
+- Security policy: **strict reverse-path filtering stays on**. No exceptions.
+
+No step-by-step this time.
+
+## Topology
+
+<ASTopology
+  nodeShape="router"
+  eyebrow="Lab topology"
+  nodes={[
+    { id: "staff", name: "staff", shape: "host", sublabel: ["eth1 192.168.1.10/24"], col: 0, row: 0 },
+    { id: "guest", name: "guest", shape: "host", sublabel: ["eth1 192.168.2.10/24"], col: 0, row: 1 },
+    { id: "gw", name: "gw", sublabel: ["eth1 192.168.1.1", "eth2 192.168.2.1", "eth3 100.64.1.2", "eth4 100.64.2.2"], col: 1, row: 0 },
+    { id: "ispa", name: "isp-a", sublabel: ["100.64.1.1/30", "internet 198.51.100.1"], col: 2, row: 0 },
+    { id: "ispb", name: "isp-b", sublabel: ["100.64.2.1/30", "internet 198.51.100.1"], col: 2, row: 1 },
+  ]}
+  links={[
+    { from: "staff", to: "gw", label: "staff LAN" },
+    { from: "guest", to: "gw", label: "guest LAN" },
+    { from: "gw", to: "ispa", label: "uplink A" },
+    { from: "gw", to: "ispb", label: "uplink B" },
+  ]}
+  legend="Two LANs, one gateway, two uplinks. Both ISPs reach 198.51.100.1."
+  caption={<>staff, guest and both ISPs are fully configured: the hosts have default routes to gw, and the ISPs route the office LANs back to gw. <strong>gw</strong> is a blank slate.</>}
+/>
+
+## Deploy the lab
+
+```bash
+containerlab deploy -t topology.clab.yml
+```
+
+After about 15 seconds:
+
+```bash
+docker exec -it clab-linux-routing-capstone-gw sh
+```
+
+**Starting state on gw:** all four interfaces are addressed and up. There is no default route, IPv4 forwarding is **off**, and `net.ipv4.conf.all.rp_filter` is `1`.
+
+## Your mission
+
+Configure **gw** so that:
+
+- It forwards between the LANs and the uplinks, with `all.rp_filter` still `1`.
+- Its own traffic to the internet leaves via isp-a.
+- Internet traffic from **staff** (192.168.1.0/24) leaves via isp-a.
+- Internet traffic from **guest** (192.168.2.0/24) leaves via isp-b.
+- staff and guest reach each other directly through gw.
+
+## Objectives
+
+- ✅ gw forwards IPv4, and `all.rp_filter` is still `1`.
+- ✅ gw's own traffic to 198.51.100.1 goes via 100.64.1.1 out eth3.
+- ✅ Traffic from staff to 198.51.100.1 goes via 100.64.1.1 out eth3.
+- ✅ Traffic from guest to 198.51.100.1 goes via 100.64.2.1 out eth4.
+- ✅ staff can ping 198.51.100.1.
+- ✅ guest can ping 198.51.100.1.
+- ✅ guest can ping staff.
+
+## Hints
+
+Terse nudges only.
+
+- **Ask before you test.** `ip route get 198.51.100.1 from 192.168.2.10 iif eth2` tells you what gw will do with guest traffic.
+- **Guest can't reach staff?** Look at what's in the table the guest rule selects. Then read `nstat -az TcpExtIPReversePathFilter`.
+- **Turning rp_filter off is not the fix.** If filtering drops your traffic, your routing doesn't match where the traffic really arrives.
+- **Names for tables** go in `/etc/iproute2/rt_tables.d/`. Numbers work too.
+- **`ip route get` works but ping doesn't?** Check forwarding.
+
+## Verify
+
+```bash
+docker exec -it clab-linux-routing-capstone-gw sysctl net.ipv4.ip_forward net.ipv4.conf.all.rp_filter
+docker exec -it clab-linux-routing-capstone-gw ip route get 198.51.100.1
+docker exec -it clab-linux-routing-capstone-gw ip route get 198.51.100.1 from 192.168.1.10 iif eth1
+docker exec -it clab-linux-routing-capstone-gw ip route get 198.51.100.1 from 192.168.2.10 iif eth2
+docker exec -it clab-linux-routing-capstone-staff ping -c 3 198.51.100.1
+docker exec -it clab-linux-routing-capstone-guest ping -c 3 198.51.100.1
+docker exec -it clab-linux-routing-capstone-guest ping -c 3 192.168.1.10
+```
+
+Kernel modules: none beyond what every Docker host has.
+
+## Tear down
+
+```bash
+containerlab destroy -t topology.clab.yml
+```
+
+## What you learned
+
+- A dual-homed site needs a default route for the gateway itself and a **policy for each LAN**.
+- Every policy table needs the **internal routes**, or internal traffic leaks to an ISP.
+- **Strict reverse-path filtering works with source-based rules.** The reverse-path check walks the same rules, so a reply to the guest LAN arriving on uplink B passes, because the guest table would send it out uplink B too.
+
+## Next
+
+Module 4 moves to the other half of the packet path: the netfilter hooks. `linux-netfilter-hooks` covers where firewalls and NAT really sit, and in which order they run.

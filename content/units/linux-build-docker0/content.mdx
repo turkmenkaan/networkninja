@@ -1,0 +1,116 @@
+# Challenge: rebuild docker0 by hand
+
+## Scenario
+
+When you install Docker on a Linux host and start a container without any network options, Docker builds a small network for it: a bridge called **`docker0`** with the address `172.17.0.1/16`, a veth pair for each container with the inside end named `eth0`, addresses handed out from `172.17.0.2` upwards, and a default route in every container pointing at `172.17.0.1`.
+
+You now know every one of those pieces. Your job: build that network from nothing on **h1**, with three namespaces standing in for three containers, and make it reach the outside world, which here is **h2**.
+
+No step-by-step this time.
+
+## Topology
+
+<ASTopology
+  nodeShape="host"
+  eyebrow="What you will build"
+  nodes={[
+    { id: "c1", name: "c1", sublabel: ["172.17.0.2/16"], col: 0, row: 0 },
+    { id: "c2", name: "c2", sublabel: ["172.17.0.3/16"], col: 0, row: 1 },
+    { id: "c3", name: "c3", sublabel: ["172.17.0.4/16"], col: 0, row: 2 },
+    { id: "docker0", name: "docker0", shape: "switch", sublabel: ["bridge", "172.17.0.1/16"], col: 1, row: 1 },
+    { id: "h1", name: "h1 routing", shape: "router", sublabel: ["eth1 10.0.0.1/24"], col: 2, row: 1 },
+    { id: "h2", name: "h2", shape: "router", sublabel: ["eth1 10.0.0.2/24"], col: 3, row: 1 },
+  ]}
+  links={[
+    { from: "c1", to: "docker0" },
+    { from: "c2", to: "docker0" },
+    { from: "c3", to: "docker0" },
+    { from: "docker0", to: "h1" },
+    { from: "h1", to: "h2", label: "10.0.0.0/24" },
+  ]}
+  groups={[
+    { nodes: ["c1", "c2", "c3", "docker0", "h1"], label: "lab node: h1" },
+    { nodes: ["h2"], label: "lab node: h2" },
+  ]}
+  legend="Containers c1-c3 on docker0 (172.17.0.0/16) inside h1. h1 reaches h2 over eth1 on 10.0.0.0/24."
+  caption={<><strong>h1 routing</strong> is h1's own routing decision between <code>docker0</code> and <code>eth1</code>, not a separate box. h1 and h2 are joined by a real lab link on <code>eth1</code>, which is already addressed. Everything else, from the bridge and the containers to forwarding and the route back, is yours to build.</>}
+/>
+
+## Deploy the lab
+
+```bash
+containerlab deploy -t topology.clab.yml
+```
+
+After about 15 seconds, open shells on both nodes:
+
+```bash
+docker exec -it clab-linux-build-docker0-h1 sh
+docker exec -it clab-linux-build-docker0-h2 sh
+```
+
+**Starting state:** h1's `eth1` has `10.0.0.1/24` and h2's has `10.0.0.2/24`. Nothing else. h1 starts with IPv4 forwarding **off**, like a freshly installed server.
+
+## Your mission
+
+On **h1**:
+
+- Create a bridge named **`docker0`** with the address **`172.17.0.1/16`**.
+- Create three "containers": network namespaces named **`c1`**, **`c2`** and **`c3`**. Each gets a veth pair whose inside end is named **`eth0`** and whose host end is plugged into `docker0`.
+- Address them like Docker would: c1 **`172.17.0.2/16`**, c2 **`172.17.0.3/16`**, c3 **`172.17.0.4/16`**, each with a default route via `172.17.0.1`.
+- Make h1 route between `docker0` and `eth1`.
+
+On **h2**:
+
+- There's no NAT yet (that's Module 4), so h2 will see the containers' real addresses. Make sure h2 can send replies back to them.
+
+Then prove it: containers reach each other, and c1 reaches h2.
+
+## Objectives
+
+- ✅ h1 has a bridge `docker0`, up, holding `172.17.0.1/16`.
+- ✅ Three container ports are attached to `docker0`.
+- ✅ c1 has a default route via `172.17.0.1`.
+- ✅ c1 can ping c3 at `172.17.0.4`.
+- ✅ h1 forwards IPv4.
+- ✅ h2 routes `172.17.0.0/16` via `10.0.0.1`.
+- ✅ c1 can ping h2 at `10.0.0.2`.
+
+## Hints
+
+Terse nudges only.
+
+- **Build one container fully, test it, then loop.** A `for i in 1 2 3` loop saves a lot of typing once the commands work.
+- **`docker0` isn't `UP`?** No port is up yet. Both ends of each veth must be up.
+- **Containers reach each other and the gateway, but not h2?** Follow the packet: does c1 have a default route, does h1 forward, and does h2 know the way back?
+- **Which one is it?** Run `tcpdump -ni eth1 icmp` on h2 while c1 pings. Requests arriving with no replies leaving means h2 has no route back.
+- **Forwarding** is a sysctl, `net.ipv4.ip_forward`.
+
+## Verify
+
+```bash
+docker exec -it clab-linux-build-docker0-h1 ip -d -br addr show docker0
+docker exec -it clab-linux-build-docker0-h1 bridge link show
+docker exec -it clab-linux-build-docker0-h1 ip netns exec c1 ping -c 3 172.17.0.4
+docker exec -it clab-linux-build-docker0-h1 sysctl net.ipv4.ip_forward
+docker exec -it clab-linux-build-docker0-h2 ip route get 172.17.0.2
+docker exec -it clab-linux-build-docker0-h1 ip netns exec c1 ping -c 3 10.0.0.2
+```
+
+Kernel modules: this lab needs only `bridge` and `veth`, which every Docker host has.
+
+## Tear down
+
+```bash
+containerlab destroy -t topology.clab.yml
+```
+
+## What you learned
+
+- Docker's default network is just a **bridge, veth pairs and namespaces**, plus a default route in each container. You can build it with `ip` alone.
+- Leaving the bridge network means **routing through the host**, which only happens with `ip_forward` on.
+- Without NAT, the far side sees the **containers' own addresses** and needs a route back. Real Docker avoids that with masquerade, which you'll build in Module 4.
+
+## Next
+
+Module 3 goes inside the routing decision. `linux-routing-tables` covers the FIB, route types, the local and main tables, and how the kernel really chooses a route.

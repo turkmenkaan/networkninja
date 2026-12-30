@@ -1,0 +1,222 @@
+# Route each LAN out its own uplink
+
+## Scenario
+
+A small office has two internet connections: a business line from **isp-a** and a cheap consumer line from **isp-b**. Everything currently uses isp-a. Management wants the **guest** Wi-Fi moved onto isp-b, so guests stop eating the business line's bandwidth, while **staff** stay on isp-a.
+
+A normal routing table can't do this: guest and staff traffic to the same internet address has the same destination. You need the kernel to choose a route by **source**. That's policy routing, and on the way you'll walk into its most famous trap.
+
+## Topology
+
+<ASTopology
+  nodeShape="router"
+  eyebrow="Lab topology"
+  nodes={[
+    { id: "staff", name: "staff", shape: "host", sublabel: ["eth1 192.168.1.10/24"], col: 0, row: 0 },
+    { id: "guest", name: "guest", shape: "host", sublabel: ["eth1 192.168.2.10/24"], col: 0, row: 1 },
+    { id: "gw", name: "gw", sublabel: ["eth1 192.168.1.1", "eth2 192.168.2.1", "eth3 100.64.1.2", "eth4 100.64.2.2"], col: 1, row: 0 },
+    { id: "ispa", name: "isp-a", sublabel: ["100.64.1.1/30", "internet 198.51.100.1"], col: 2, row: 0 },
+    { id: "ispb", name: "isp-b", sublabel: ["100.64.2.1/30", "internet 198.51.100.1"], col: 2, row: 1 },
+  ]}
+  links={[
+    { from: "staff", to: "gw", label: "staff LAN" },
+    { from: "guest", to: "gw", label: "guest LAN" },
+    { from: "gw", to: "ispa", label: "uplink A" },
+    { from: "gw", to: "ispb", label: "uplink B" },
+  ]}
+  legend="Two LANs behind one gateway with two uplinks. Both ISPs reach the same internet address, 198.51.100.1."
+  caption={<>Everything boots configured except the policy. <strong>gw</strong> forwards, filters strictly (<code>rp_filter=1</code>), and its main table's default route points at <strong>isp-a</strong>. Both ISPs hold <code>198.51.100.1</code> as "the internet" and route the office LANs back to gw (there's no NAT in this module).</>}
+/>
+
+## Deploy the lab
+
+```bash
+containerlab deploy -t topology.clab.yml
+```
+
+After about 15 seconds, open shells on **gw** and **guest**:
+
+```bash
+docker exec -it clab-linux-source-based-routing-gw sh
+docker exec -it clab-linux-source-based-routing-guest sh
+```
+
+Every step says which node a command runs on.
+
+## Step 1: Where does guest traffic go today?
+
+On **gw**, ask the kernel about a packet from guest to the internet, arriving on the guest LAN:
+
+```bash
+ip route get 198.51.100.1 from 192.168.2.10 iif eth2
+```
+
+```
+198.51.100.1 from 192.168.2.10 via 100.64.1.1 dev eth3
+    cache iif eth2
+```
+
+Out eth3, to isp-a: the main table's default route. The `from ... iif ...` form is how you ask about **forwarded** traffic without sending any.
+
+## Step 2: Create a table for isp-b
+
+A policy table needs a number, and a name makes it readable. iproute2 reads extra names from `/etc/iproute2/rt_tables.d/`. On **gw**:
+
+```bash
+mkdir -p /etc/iproute2/rt_tables.d
+echo "200 isp_b" > /etc/iproute2/rt_tables.d/lab.conf
+ip route add default via 100.64.2.1 table isp_b
+ip route show table isp_b
+```
+
+```
+default via 100.64.2.1 dev eth4
+```
+
+✅ **Objective: table isp_b has a default route via isp-b.**
+
+The table exists, but nothing uses it yet. Packets only reach a table through a rule.
+
+## Step 3: Add the rule
+
+```bash
+ip rule add from 192.168.2.0/24 lookup isp_b
+ip rule
+```
+
+```
+0:	from all lookup local
+32765:	from 192.168.2.0/24 lookup isp_b
+32766:	from all lookup main
+32767:	from all lookup default
+```
+
+The new rule landed at 32765, just above `main`. Ask the kernel again:
+
+```bash
+ip route get 198.51.100.1 from 192.168.2.10 iif eth2
+ip route get 198.51.100.1 from 192.168.1.10 iif eth1
+```
+
+```
+198.51.100.1 from 192.168.2.10 via 100.64.2.1 dev eth4 table isp_b
+    cache iif eth2
+198.51.100.1 from 192.168.1.10 via 100.64.1.1 dev eth3
+    cache iif eth1
+```
+
+Guest now leaves via isp-b, from `table isp_b`. Staff is untouched. Prove it with real traffic: reset isp-b's counters, ping from **guest**, then read them:
+
+```bash
+docker exec clab-linux-source-based-routing-isp-b nstat -n
+docker exec clab-linux-source-based-routing-guest ping -c 2 198.51.100.1
+docker exec clab-linux-source-based-routing-isp-b nstat IcmpInEchos
+```
+
+isp-b received both echo requests.
+
+✅ **Objective: gw has a rule sending 192.168.2.0/24 to table isp_b.**
+✅ **Objective: guest leaves via eth4, staff via eth3.**
+
+## Step 4: The trap
+
+Job done? On **guest**, ping a staff machine:
+
+```bash
+ping -c 2 -W 1 192.168.1.10
+```
+
+```
+2 packets transmitted, 0 received, 100% packet loss
+```
+
+Guest can't reach staff any more. Find out where the packets go:
+
+```bash
+traceroute -n -w 1 -m 4 192.168.1.10
+```
+
+```
+traceroute to 192.168.1.10 (192.168.1.10), 4 hops max, 46 byte packets
+ 1  192.168.2.1  0.015 ms  0.002 ms  0.001 ms
+ 2  100.64.2.1  0.001 ms  0.002 ms  0.003 ms
+ 3  *  *  *
+ 4  *  *  *
+```
+
+Hop 2 is **isp-b**. Traffic between two LANs in the same building is going out to the ISP. On **gw**:
+
+```bash
+ip route get 192.168.1.10 from 192.168.2.10 iif eth2
+```
+
+```
+192.168.1.10 from 192.168.2.10 via 100.64.2.1 dev eth4 table isp_b
+    cache iif eth2
+```
+
+The rule matches **everything** sourced from the guest LAN, not just internet traffic. Table isp_b holds a single route, the default, because connected routes only go into `main`. So as far as isp_b knows, the staff LAN doesn't exist.
+
+Then isp-b, which routes the office LANs back to gw, sends the packet straight back. It arrives on gw's eth4 with a source of 192.168.2.10, and gw's strict reverse-path filter drops it: replies to the guest LAN would leave by eth2, not eth4. Check the counter on **gw**:
+
+```bash
+nstat -az TcpExtIPReversePathFilter
+```
+
+With `rp_filter` off it would be worse: gw would route the packet to isp-b again, round and round, until its TTL ran out and guest got `Time to live exceeded`. Either way, the network is broken, and nothing in the logs says why.
+
+❌ **Guard objective: guest can reach staff.** This one passed at the start of the lab. It fails now.
+
+## Step 5: Fix it
+
+The policy table needs the routes for the LANs too. On **gw**:
+
+```bash
+ip route add 192.168.1.0/24 dev eth1 table isp_b
+ip route add 192.168.2.0/24 dev eth2 table isp_b
+ip route get 192.168.1.10 from 192.168.2.10 iif eth2
+```
+
+```
+192.168.1.10 from 192.168.2.10 dev eth1 table isp_b
+    cache iif eth2
+```
+
+Now the staff LAN is reached directly on eth1, still from table isp_b. On **guest**, ping staff again: it works. Internet traffic still goes to isp-b.
+
+An alternative fix is a higher-priority rule that sends internal destinations to `main` before the guest rule runs: `ip rule add to 192.168.0.0/16 lookup main priority 100`. Both work. Copying the LAN routes keeps each table self-contained; the `to` rule is shorter when you have many tables.
+
+✅ **Guard objective: guest can reach staff again.**
+
+## Verify
+
+- ✅ gw has a rule sending 192.168.2.0/24 to table isp_b.
+- ✅ Table isp_b has a default route via 100.64.2.1.
+- ✅ Guest internet traffic leaves via eth4, staff via eth3.
+- ✅ Guest can still reach staff.
+
+## Troubleshooting
+
+- **`Error: argument "isp_b" is wrong: table id value is invalid`**: the name isn't registered. Check `/etc/iproute2/rt_tables.d/lab.conf` holds `200 isp_b`.
+- **`ip rule` shows `lookup 200`**: you used the number before adding the name. It still works, but the lab's check expects the name. Delete the rule (`ip rule del from 192.168.2.0/24`), add the name, and add the rule again.
+- **Staff moved to isp-b too**: your rule is too broad. It must match `from 192.168.2.0/24` only.
+- **Rules pile up**: `ip rule add` doesn't check for duplicates, so running it twice gives you two identical rules. Remove extras with `ip rule del`.
+- **Kernel modules:** none beyond what every Docker host has. Policy routing is built into the kernel.
+
+## Tear down
+
+```bash
+containerlab destroy -t topology.clab.yml
+```
+
+## What you learned
+
+- **Policy routing** picks a routing table with **rules**; `ip rule add from <subnet> lookup <table>` routes by source.
+- Table names live in `rt_tables` files; `/etc/iproute2/rt_tables.d/` adds your own.
+- `ip route get <dst> from <src> iif <if>` asks the kernel the exact question a router answers for forwarded traffic.
+- **The trap:** a policy table only knows its own routes. With just a default route, traffic between internal networks leaks out to the ISP. With strict `rp_filter` it's dropped silently; without, it loops.
+- Fix it by giving the table the internal routes, or with a higher-priority `to <internal> lookup main` rule.
+
+## Next
+
+Time to put Module 3 together. In `linux-routing-capstone` you'll configure the same kind of site from a blank slate, with both LANs on their own uplinks and strict reverse-path filtering left on.

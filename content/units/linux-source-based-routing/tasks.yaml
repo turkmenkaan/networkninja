@@ -1,0 +1,66 @@
+# GUIDED LAB. Final state: traffic sourced from the guest LAN leaves via isp-b,
+# staff traffic still leaves via isp-a, and guest and staff can still reach
+# each other directly.
+#
+# `guest-reaches-staff` is a GUARD objective. It passes in the starting state,
+# FAILS as soon as the policy rule is added without the LAN routes (the trap in
+# Step 4), and passes again once fixed. Every other objective fails at start.
+# Path checks use `ip route get ... from <src> iif <lan>`, which asks gw's
+# kernel the exact forwarding question without sending traffic.
+# Confirmed on live deploys (Colima aarch64 and native Linux x86_64): see
+# docs/verification/linux-networking-labs.md.
+
+objectives:
+  - id: guest-rule
+    description: "gw has a routing rule: traffic from 192.168.2.0/24 looks up table isp_b."
+    display_command: "docker exec -it clab-linux-source-based-routing-gw ip rule show"
+    check:
+      node: gw
+      command: >-
+        ip -j rule show |
+        jq '{value: ([.[] | select(.src == "192.168.2.0" and .srclen == 24) | .table][0])}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "isp_b"
+    hint: "Name the table first (echo \"200 isp_b\" into /etc/iproute2/rt_tables.d/lab.conf), then `ip rule add from 192.168.2.0/24 lookup isp_b`. Without the name, the rule shows the number 200."
+
+  - id: isp-b-table-default
+    description: "Table isp_b has a default route via isp-b (100.64.2.1)."
+    display_command: "docker exec -it clab-linux-source-based-routing-gw ip route show table isp_b"
+    check:
+      node: gw
+      command: "ip -j route show table isp_b default | jq '{value: .[0].gateway}'"
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "100.64.2.1"
+    hint: "`ip route add default via 100.64.2.1 table isp_b`."
+
+  - id: each-lan-own-uplink
+    description: "gw sends internet traffic from guest out eth4 (isp-b) and from staff out eth3 (isp-a)."
+    display_command: "docker exec -it clab-linux-source-based-routing-gw ip route get 198.51.100.1 from 192.168.2.10 iif eth2"
+    check:
+      node: gw
+      command: >-
+        echo "{\"value\": \"guest=$(ip -j route get 198.51.100.1 from 192.168.2.10 iif eth2 | jq -r .[0].dev)
+        staff=$(ip -j route get 198.51.100.1 from 192.168.1.10 iif eth1 | jq -r .[0].dev)\"}"
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "guest=eth4 staff=eth3"
+    hint: "A rule that's too broad (for example `from all`) moves staff too. Match only the guest subnet."
+
+  - id: guest-reaches-staff
+    description: "Guard: guest can still ping staff (192.168.1.10) directly through gw."
+    display_command: "docker exec -it clab-linux-source-based-routing-guest ping -c 3 192.168.1.10"
+    check:
+      node: guest
+      command: >-
+        ping -c1 -W2 192.168.1.10 >/dev/null 2>&1 &&
+        echo '{"value":"reachable"}' || echo '{"value":"unreachable"}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "reachable"
+    hint: "Table isp_b only knows a default route, so guest-to-staff traffic goes to isp-b. Give isp_b the LAN routes too (or add a higher-priority rule sending LAN destinations to main)."

@@ -1,0 +1,96 @@
+# CHALLENGE LAB: blank slate. Only eth1 is addressed and h1 starts with IPv4
+# forwarding off, so every objective fails until you build the network.
+# Checks wrap iproute2's JSON in jq to produce {"value": ...}. Confirmed on
+# live deploys (Colima aarch64 and native Linux x86_64): see
+# docs/verification/linux-networking-labs.md.
+
+objectives:
+  - id: docker0-bridge
+    description: "h1 has a bridge named docker0, up, holding 172.17.0.1/16."
+    display_command: "docker exec -it clab-linux-build-docker0-h1 ip -d -br addr show docker0"
+    check:
+      node: h1
+      command: >-
+        ip -d -j addr show docker0 |
+        jq '{value: "\(.[0].linkinfo.info_kind) \(.[0].operstate) \([.[0].addr_info[] | select(.family == "inet") | "\(.local)/\(.prefixlen)"][0])"}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "bridge UP 172.17.0.1/16"
+    hint: "A bridge reports UP only once at least one attached port is up."
+
+  - id: three-containers-attached
+    description: "Three container ports are attached to docker0."
+    display_command: "docker exec -it clab-linux-build-docker0-h1 bridge link show"
+    check:
+      node: h1
+      command: "bridge -j link show | jq '{value: ([.[] | select(.master == \"docker0\")] | length)}'"
+      parse: json
+      assert:
+        path: "$.value"
+        equals: 3
+    hint: "One namespace and one veth pair per container; the host end goes on docker0."
+
+  - id: c1-default-route
+    description: "Container c1 (namespace c1) has a default route via 172.17.0.1."
+    display_command: "docker exec -it clab-linux-build-docker0-h1 ip -n c1 route"
+    check:
+      node: h1
+      command: "ip -n c1 -j route show default | jq '{value: .[0].gateway}'"
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "172.17.0.1"
+    hint: "Name the namespaces c1, c2 and c3. The checks look for those names."
+
+  - id: c1-reaches-c3
+    description: "c1 can ping c3 at 172.17.0.4 across docker0."
+    display_command: "docker exec -it clab-linux-build-docker0-h1 ip netns exec c1 ping -c 3 172.17.0.4"
+    check:
+      node: h1
+      command: >-
+        ip netns exec c1 ping -c1 -W2 172.17.0.4 >/dev/null 2>&1 &&
+        echo '{"value":"reachable"}' || echo '{"value":"unreachable"}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "reachable"
+    hint: "Docker numbers containers from .2: c1 is 172.17.0.2, c2 .3, c3 .4, all /16."
+
+  - id: h1-forwarding-on
+    description: "h1 forwards IPv4 packets between its interfaces."
+    display_command: "docker exec -it clab-linux-build-docker0-h1 sysctl net.ipv4.ip_forward"
+    check:
+      node: h1
+      command: "sysctl -n net.ipv4.ip_forward | jq '{value: .}'"
+      parse: json
+      assert:
+        path: "$.value"
+        equals: 1
+    hint: "Container traffic to h2 is not addressed to h1, so h1 must forward it."
+
+  - id: h2-route-back
+    description: "h2 knows to reach 172.17.0.0/16 via h1 (10.0.0.1)."
+    display_command: "docker exec -it clab-linux-build-docker0-h2 ip route get 172.17.0.2"
+    check:
+      node: h2
+      command: "ip -j route get 172.17.0.2 | jq '{value: .[0].gateway}'"
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "10.0.0.1"
+    hint: "There is no NAT yet, so replies go to the container's own address. h2 needs a route for it."
+
+  - id: c1-reaches-h2
+    description: "c1 can ping h2 at 10.0.0.2: out of the container, through h1, and back."
+    display_command: "docker exec -it clab-linux-build-docker0-h1 ip netns exec c1 ping -c 3 10.0.0.2"
+    check:
+      node: h1
+      command: >-
+        ip netns exec c1 ping -c1 -W2 10.0.0.2 >/dev/null 2>&1 &&
+        echo '{"value":"reachable"}' || echo '{"value":"unreachable"}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "reachable"
+    hint: "Three things must all be true: c1's default route, forwarding on h1, and h2's route back."

@@ -1,0 +1,94 @@
+# The life of a packet in Linux
+
+When something goes wrong on a Linux box, the question is almost always the same: **where did my packet go?** Was it dropped by a firewall rule, sent out the wrong interface, rewritten by NAT, or did it never arrive at all? You can only answer that if you know the route a packet takes through the kernel, and in what order things happen to it.
+
+This lesson is that route. Every module after this one zooms into one stretch of it.
+
+## The map
+
+<StateMachine
+  eyebrow="A packet's path through the Linux kernel"
+  states={[
+    { id: "nic", label: "NIC and driver", row: 0 },
+    { id: "xdp", label: "XDP", row: 1, note: "earliest hook, before the kernel builds its packet structure" },
+    { id: "tcin", label: "tc ingress", row: 2 },
+    { id: "pre", label: "netfilter: prerouting", row: 3, note: "conntrack starts here; DNAT happens here" },
+    { id: "route", label: "Routing decision", row: 4, highlight: true },
+    { id: "input", label: "netfilter: input", row: 4, lane: 1 },
+    { id: "app", label: "Local socket / app", row: 5, lane: 1 },
+    { id: "fwd", label: "netfilter: forward", row: 5 },
+    { id: "post", label: "netfilter: postrouting", row: 6 },
+    { id: "tcout", label: "tc egress and qdisc", row: 7 },
+    { id: "out", label: "Driver and NIC out", row: 8 },
+  ]}
+  transitions={[
+    { from: "nic", to: "xdp" },
+    { from: "xdp", to: "tcin" },
+    { from: "tcin", to: "pre" },
+    { from: "pre", to: "route" },
+    { from: "route", to: "input", label: "local" },
+    { from: "input", to: "app" },
+    { from: "route", to: "fwd", label: "forward" },
+    { from: "fwd", to: "post" },
+    { from: "app", to: "post", label: "reply: route, output hook" },
+    { from: "post", to: "tcout" },
+    { from: "tcout", to: "out" },
+  ]}
+  caption={<>Every arriving packet passes the same early stages, then the <strong>routing decision</strong> splits it: packets for this machine go up through <strong>input</strong> to a socket, everything else goes through <strong>forward</strong>. Locally generated packets (the side lane's reply) get their own routing decision and the <strong>output</strong> hook, then join the same exit path at <strong>postrouting</strong>.</>}
+/>
+
+Let's walk it top to bottom.
+
+## Arriving: NIC, driver and XDP
+
+A frame arrives on the network card, which copies it into memory and tells the driver. The driver is the first software to see it.
+
+**XDP** (eXpress Data Path) is a hook that runs inside the driver, before the kernel has even built its internal packet structure (the `sk_buff`). A small eBPF program attached here can drop, redirect or pass the packet at very high speed. DDoS scrubbing and fast load balancers live here. You won't program XDP in this path, but you need to know it exists: a packet dropped by XDP never appears in a firewall counter, a `tcpdump` capture, or anywhere else.
+
+## tc ingress
+
+Next comes **traffic control** (`tc`) on the ingress side. This is where you can police incoming traffic (drop anything above a rate) or classify and redirect packets with filters. Some container networking tools do their work here. You'll use `tc` in Module 6.
+
+## Netfilter prerouting and connection tracking
+
+Now the packet meets **netfilter**, the kernel framework behind `nftables` (and `iptables`). Netfilter defines five **hooks** on the packet path, and you'll see them all in Module 4. The first is **prerouting**, which every incoming packet passes through.
+
+Two important things happen around prerouting:
+
+- **Connection tracking** (conntrack) looks the packet up. Is it the first packet of a new connection, or part of one it already knows? Everything stateful, from "allow replies" firewall rules to NAT, depends on this answer.
+- **Destination NAT** (DNAT) happens here, so a port forward can rewrite the destination address *before* the routing decision. That ordering is the whole reason port forwarding works: the kernel routes the packet to the new destination, not the original one.
+
+## The routing decision
+
+This is the fork in the road, and the most important box on the map. The kernel looks up the packet's destination in its routing tables (Module 3) and asks: **is this address mine?**
+
+- **Yes:** the packet is for this machine. It goes to the **input** hook (where host firewall rules live), then up to the socket of whatever application is listening.
+- **No:** the packet is passing through. If forwarding is enabled (`net.ipv4.ip_forward = 1`), it goes to the **forward** hook. If forwarding is off, which is the default on most hosts, the packet is dropped right here, silently.
+
+That last point catches a lot of people: a Linux machine with two interfaces is not a router until you turn forwarding on.
+
+## Local delivery and local output
+
+A packet delivered locally is handed to a socket, and the application reads it. When the application replies, or starts a new connection, the reply begins its own journey: it gets a **routing decision** to choose its outgoing interface and source address, passes the **output** hook (which filters locally generated traffic), and then joins the exit path.
+
+## Leaving: postrouting, tc egress and the qdisc
+
+Whether forwarded or locally generated, every outgoing packet passes **postrouting**, the last netfilter hook. This is where **source NAT** and **masquerade** rewrite the source address, after the outgoing interface is known. Your home router's NAT happens here.
+
+Finally the packet reaches **tc egress** and the interface's **queueing discipline** (qdisc), which decides the order and pace at which packets leave. If the link is busy, packets wait in a queue; if the queue is full, they're dropped. Then the driver hands the frame to the card, and it's on the wire.
+
+## Where tcpdump sees it
+
+It's worth knowing where your favourite tool sits. `tcpdump` captures incoming packets after XDP but before tc ingress and netfilter, and outgoing packets after netfilter and tc, just before the driver. So:
+
+- A packet visible in `tcpdump` on the way in can still be dropped by a firewall rule after it.
+- A packet dropped by XDP never shows up in `tcpdump` at all.
+- On the way out, `tcpdump` shows the packet *after* SNAT, with the translated source address.
+
+## Reading the map as a debugger
+
+When a packet goes missing, walk the map and ask one question per box. Did it arrive on the interface (`tcpdump`, interface counters)? Was it rewritten or dropped in prerouting? What did the routing decision say (`ip route get`)? Did input or forward drop it? Is forwarding on? Did postrouting rewrite it? Did it leave? Every one of those questions has a command, and by the end of this path you'll know them all.
+
+## What's next
+
+The map is made of kernel objects: links, addresses, routes and neighbours. In `linux-iproute2-model` you'll meet those objects properly, and the `ip` command that reads and writes them.

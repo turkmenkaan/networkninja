@@ -1,0 +1,55 @@
+# Your kernel is already a router
+
+Open a terminal on almost any Linux machine and run `ip route`. You get a routing table. Run `sudo nft list ruleset` and you might find a firewall. Run `ip link` on a machine with Docker installed and you'll find a bridge called `docker0` and a handful of virtual cables called `veth`-something plugged into it.
+
+None of that is an add-on. The Linux kernel ships with a router, a switch, a firewall, a NAT engine, several tunnel types and a traffic shaper built in, all turned on or off with a few commands. Most of the time you never notice, because the defaults are sensible and the machine is just "a host". This path is about noticing.
+
+## Linux is everywhere a packet goes
+
+It's hard to find a modern network that doesn't run on Linux somewhere:
+
+- **Containers.** When Docker starts a container, it doesn't emulate a network. It asks the kernel for a network namespace, a veth pair and a bridge, then adds NAT rules. Kubernetes does the same, with more pieces: every pod network plugin (Flannel, Calico, Cilium) is ultimately programming the kernel of each node.
+- **Routers and firewalls.** Home routers running OpenWrt, software routers like VyOS, and countless firewall and VPN appliances are a Linux kernel with a management interface on top.
+- **Switches.** Network operating systems such as SONiC and Cumulus Linux run Linux on the switch itself. The heavy lifting happens in the switching chip, but the routes, neighbours and interfaces are modelled as ordinary Linux objects and pushed down to the hardware.
+- **Every server.** Even a plain web server is making routing decisions, keeping a neighbour table, tracking connections and queueing packets, on every packet it sends.
+
+So the skills in this path transfer directly: debugging a Kubernetes pod that can't reach a service, a VPN that drops large packets, or a Docker host whose port forward doesn't work is debugging the Linux network stack.
+
+## Data plane and control plane
+
+Network engineers split every device into two halves, and the split maps neatly onto Linux:
+
+- The **data plane** moves packets. For each packet it asks simple, fast questions: which interface does this go out of, does a rule drop it, does an address need rewriting? In Linux, the data plane is the **kernel**.
+- The **control plane** decides what the data plane should do. It runs protocols, reads configuration and computes routes. In Linux, the control plane is **userspace**: you typing `ip route add`, a DHCP client installing a default route, FRR running BGP, Docker setting up a container, or Kubernetes reconciling pod networks.
+
+The two talk through a kernel interface called **netlink**. When you type `ip route add`, the `ip` tool sends a netlink message to the kernel; when FRR learns a BGP route, it sends exactly the same kind of message. The kernel doesn't care who's asking. That is why you can inspect what FRR, Docker or Kubernetes did with the same few commands you'll learn in this path: they all end up as the same kernel objects.
+
+## What the kernel gives you
+
+Here's the toolbox, roughly in the order this path explores it:
+
+| Building block | What it does | Module |
+|----------------|--------------|--------|
+| Links and addresses | Physical and virtual interfaces, and the IPs on them | 1 |
+| Network namespaces | Separate, complete network stacks on one machine | 2 |
+| veth pairs and bridges | Virtual cables and virtual switches | 2 |
+| Routing tables and rules | Where each packet goes, including policy routing | 3 |
+| Netfilter and conntrack | Filtering, NAT and connection tracking | 4 |
+| Tunnels and overlays | VLANs, bonds, VXLAN, WireGuard, GRE | 5 |
+| Queueing disciplines | Shaping, policing and emulating bad links | 6 |
+
+Each of these is a kernel feature you can create, inspect and delete from a shell. You don't need special hardware, and you don't need a lab full of routers: two containers and a few commands are enough to build all of it.
+
+## How this path works
+
+The labs run on **your own kernel**. Containerlab starts lightweight Alpine Linux containers, and every one of them shares the kernel of your Docker host. When a lab asks you to create a bridge or a VXLAN tunnel inside a container, the real Linux kernel creates it. Nothing is simulated.
+
+That has one practical consequence: a few features depend on kernel modules that not every Docker setup includes. Each lab's troubleshooting section names the modules it relies on, so you can tell a missing feature apart from a mistake in your commands.
+
+You'll work almost entirely with the modern `iproute2` tools (`ip`, `bridge`, `ss`, `tc`) and with `nft` for netfilter. If you learned networking on `ifconfig`, `route` and `iptables`, don't worry: the next two lessons map the old commands onto the new ones.
+
+If you took the Network+ Hands-On Labs path, you've already used Linux bridges, VLAN trunks and an nftables gateway as tools. This path goes one level down, to what the kernel is actually doing when you use them.
+
+## What's next
+
+Before you configure anything, you need a map. In `linux-packet-path` you'll follow a single packet through the kernel, from the moment it arrives on a network card to the moment it reaches an application or leaves again, and see where every later module plugs in.

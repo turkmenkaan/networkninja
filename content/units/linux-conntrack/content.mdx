@@ -1,0 +1,91 @@
+# Connection tracking: how a firewall remembers
+
+A web browser opens a connection to a server. The request leaves through your firewall, and a moment later the server's reply arrives from the outside. Your firewall drops all unsolicited inbound traffic, so why does the reply get in?
+
+Because the kernel remembers that you started this conversation. That memory is **connection tracking** (conntrack), and it's what makes a firewall **stateful**. It's also what makes NAT possible at all.
+
+## The connection table
+
+When conntrack is active, the kernel records every flow passing through: TCP connections, but also UDP exchanges and ICMP pings. Each entry holds two **tuples**: the original direction, and the reply direction the kernel expects to see.
+
+```bash
+$ conntrack -L
+tcp      6 116 TIME_WAIT src=10.7.0.2 dst=10.7.0.1 sport=41118 dport=80 src=10.7.0.1 dst=10.7.0.2 sport=80 dport=41118 [ASSURED] mark=0 use=1
+icmp     1 26 src=10.7.0.2 dst=10.7.0.1 type=8 code=0 id=54 src=10.7.0.1 dst=10.7.0.2 type=0 code=0 id=54 mark=0 use=1
+```
+
+Reading the TCP line: protocol `tcp` (number 6), **116** seconds until the entry expires, TCP state `TIME_WAIT`, then the original tuple (from 10.7.0.2 port 41118 to 10.7.0.1 port 80) and the expected reply tuple (the same, reversed). `[ASSURED]` means traffic has been seen in both directions, so the entry won't be evicted early when the table fills up.
+
+Even ICMP gets an entry: the echo request and its expected echo reply, matched by the ping's `id`. UDP has no connections at all, but conntrack invents them anyway: a packet one way followed by one back counts as a flow.
+
+## Watching it live
+
+`conntrack -E` prints every event as it happens. Here's one short HTTP request followed by a ping:
+
+```
+    [NEW] tcp      6 120 SYN_SENT src=10.7.0.2 dst=10.7.0.1 sport=41118 dport=80 [UNREPLIED] src=10.7.0.1 dst=10.7.0.2 sport=80 dport=41118
+ [UPDATE] tcp      6 60 SYN_RECV src=10.7.0.2 dst=10.7.0.1 sport=41118 dport=80 src=10.7.0.1 dst=10.7.0.2 sport=80 dport=41118
+ [UPDATE] tcp      6 432000 ESTABLISHED src=10.7.0.2 dst=10.7.0.1 sport=41118 dport=80 src=10.7.0.1 dst=10.7.0.2 sport=80 dport=41118 [ASSURED]
+ [UPDATE] tcp      6 60 CLOSE_WAIT ...
+ [UPDATE] tcp      6 30 LAST_ACK ...
+ [UPDATE] tcp      6 120 TIME_WAIT ...
+    [NEW] icmp     1 30 src=10.7.0.2 dst=10.7.0.1 type=8 code=0 id=54 [UNREPLIED] src=10.7.0.1 dst=10.7.0.2 type=0 code=0 id=54
+ [UPDATE] icmp     1 30 src=10.7.0.2 dst=10.7.0.1 type=8 code=0 id=54 src=10.7.0.1 dst=10.7.0.2 type=0 code=0 id=54
+```
+
+The TCP entry follows the handshake and teardown, and its timer changes with the state: 120 seconds while the SYN waits for an answer, **432000 seconds (5 days)** once established, then shorter timers as the connection closes. `[UNREPLIED]` disappears as soon as a reply is seen.
+
+## The states firewalls match
+
+The TCP states above are conntrack's internal bookkeeping. Firewall rules match a simpler classification, `ct state`:
+
+| `ct state` | Meaning |
+|-----------|---------|
+| `new` | The first packet of a flow conntrack hasn't seen before |
+| `established` | Part of a flow that has seen traffic in both directions (or is the reply direction of one) |
+| `related` | A new flow that belongs to an existing one, such as an ICMP error about a TCP connection |
+| `invalid` | Doesn't fit any known flow: a stray ACK, a malformed packet |
+
+Which is why almost every stateful ruleset starts the same way:
+
+```
+ct state established,related accept
+ct state invalid drop
+```
+
+After those two lines, the rest of the chain only ever sees **new** flows, and you write rules about who may *start* a conversation. Replies take care of themselves.
+
+## Why NAT needs conntrack
+
+NAT rewrites addresses, and it has to rewrite every packet of a connection consistently, in both directions. The kernel only makes the NAT decision for the **first** packet of a flow. It stores the result in the conntrack entry, as a reply tuple that no longer mirrors the original:
+
+```
+tcp      6 117 TIME_WAIT src=192.168.1.10 dst=203.0.113.10 sport=36092 dport=80 src=203.0.113.10 dst=203.0.113.2 sport=80 dport=36092 [ASSURED]
+```
+
+The original direction comes from `192.168.1.10`. The reply is expected at `203.0.113.2`, the gateway's public address. That asymmetry *is* the masquerade. When a reply arrives for 203.0.113.2, conntrack finds this entry and rewrites the destination back to 192.168.1.10. Without the table, the gateway would have no idea who the reply belongs to.
+
+`conntrack -L -n` lists only source-NATed flows; `conntrack -L -g` lists only destination-NATed ones.
+
+## Timeouts and limits
+
+Every protocol state has a timeout, readable as sysctls:
+
+```bash
+$ sysctl net.netfilter.nf_conntrack_tcp_timeout_established net.netfilter.nf_conntrack_udp_timeout net.netfilter.nf_conntrack_icmp_timeout
+net.netfilter.nf_conntrack_tcp_timeout_established = 432000
+net.netfilter.nf_conntrack_udp_timeout = 30
+net.netfilter.nf_conntrack_icmp_timeout = 30
+```
+
+The table also has a maximum size, `net.netfilter.nf_conntrack_max` (65536 on both hosts used to build these labs; the default depends on how much memory the host has). When a busy NAT gateway or load balancer fills it, new connections are dropped and the kernel logs `nf_conntrack: table full, dropping packet`. It's a classic production outage, fixed by raising the limit or shortening timeouts. `conntrack -C` shows the current count and `conntrack -S` shows per-CPU statistics, including `drop` and `early_drop`.
+
+> In this path's labs, `nf_conntrack_max` can be read but not changed: writing it from inside a container returns `Permission denied`, because the limit belongs to the host. That's why the "table full" failure is taught here rather than staged in a lab.
+
+## Conntrack only runs when needed
+
+One subtlety, visible in any fresh namespace. Run `conntrack -L` before any firewall or NAT rule is loaded and the table stays empty, even with traffic flowing. Modern kernels only start tracking in a network namespace once something needs it: a rule matching `ct state`, a NAT rule, and so on. Load one, and entries start appearing. (In this path's lab nodes, Docker's small DNS table counts as such a rule, so tracking is already on when they boot.)
+
+## What's next
+
+Time to use it. In `linux-stateful-firewall` you'll build a default-drop nftables firewall for a router and the server behind it, and trace packets through it rule by rule.

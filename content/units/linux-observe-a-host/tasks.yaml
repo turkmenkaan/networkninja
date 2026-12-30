@@ -1,0 +1,84 @@
+# OBSERVATION LAB: the hosts boot fully configured, so every objective should
+# pass as soon as the lab is up. Each one is something the tour asks you to find.
+#
+# Checks wrap iproute2's native JSON (`ip -j`) in jq to produce {"value": ...},
+# the same shape the other Linux-based labs use. Every path below was confirmed
+# against a live deploy (iproute2 6.15.0 on alpine:3.22): see
+# docs/verification/linux-networking-labs.md.
+
+objectives:
+  - id: h1-eth1-address
+    description: "h1's lab interface eth1 holds 10.0.0.1/24."
+    display_command: "docker exec -it clab-linux-observe-a-host-h1 ip -br addr show eth1"
+    check:
+      node: h1
+      command: >-
+        ip -j addr show eth1 |
+        jq '{value: ([.[0].addr_info[] | select(.family == "inet") | "\(.local)/\(.prefixlen)"][0])}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "10.0.0.1/24"
+    hint: "Read the inet line, not the fe80:: link-local one. eth0 is containerlab's management interface, not part of the lab."
+
+  - id: h1-no-default-route
+    description: "h1 has no default route: the lab removed containerlab's management default at boot."
+    display_command: "docker exec -it clab-linux-observe-a-host-h1 ip route"
+    check:
+      node: h1
+      command: "ip -j route show default | jq '{value: length}'"
+      parse: json
+      assert:
+        path: "$.value"
+        equals: 0
+    hint: "If you see 'default via 172.x.x.1 dev eth0', the lab's boot script did not finish. Check `docker logs clab-linux-observe-a-host-h1`."
+
+  - id: h1-route-to-h2-lan
+    description: "Asked about 10.20.0.1, h1's kernel picks next hop 10.0.0.2 (h2) out of eth1."
+    display_command: "docker exec -it clab-linux-observe-a-host-h1 ip route get 10.20.0.1"
+    check:
+      node: h1
+      command: "ip -j route get 10.20.0.1 | jq '{value: \"\\(.[0].gateway) dev \\(.[0].dev)\"}'"
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "10.0.0.2 dev eth1"
+    hint: "`ip route get` asks the kernel what it would do with a packet. Look for the `via` and `dev` words."
+
+  - id: h2-lan-address-is-local
+    description: "On h2, 10.20.0.1 sits in the local table: h2 delivers packets for it to itself."
+    display_command: "docker exec -it clab-linux-observe-a-host-h2 ip route show table local"
+    check:
+      node: h2
+      command: "ip -j route show table local 10.20.0.1 | jq '{value: .[0].type}'"
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "local"
+    hint: "The local table holds every address the host owns. It is separate from the main table that `ip route` shows by default."
+
+  - id: h1-reaches-h2-lan
+    description: "h1 can ping 10.20.0.1 through h2, out its lab interface."
+    display_command: "docker exec -it clab-linux-observe-a-host-h1 ping -c 3 -I eth1 10.20.0.1"
+    check:
+      node: h1
+      command: >-
+        ping -c1 -W2 -I eth1 10.20.0.1 >/dev/null 2>&1 &&
+        echo '{"value":"reachable"}' || echo '{"value":"unreachable"}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "reachable"
+    hint: "`-I eth1` forces the ping out the lab interface, so a working answer proves the lab path, not the management network."
+
+  - id: h2-iperf3-listening
+    description: "h2 has a TCP listener on port 5201 (the iperf3 server)."
+    display_command: "docker exec -it clab-linux-observe-a-host-h2 ss -tlnp"
+    check:
+      node: h2
+      command: "ss -Htln 'sport = :5201' | wc -l | jq '{value: .}'"
+      parse: json
+      assert:
+        path: "$.value"
+        greater_than: 0
+    hint: "In `ss`, -t is TCP, -l listening sockets only, -n numeric ports, -p the owning process."

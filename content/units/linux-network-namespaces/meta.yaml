@@ -1,0 +1,12 @@
+id: linux-network-namespaces
+type: lesson
+title: "Network Namespaces: One Kernel, Many Network Stacks"
+summary: "What a network namespace isolates, how containers are built on them, and the commands for creating, entering and inspecting them."
+path: linux-networking
+module: linux-namespaces-and-virtual-links
+difficulty: intermediate
+estimated_minutes: 12
+prerequisites: [linux-observe-a-host]
+tags: [linux, namespaces, containers]
+status: published
+version: 1

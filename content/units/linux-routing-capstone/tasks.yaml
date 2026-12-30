@@ -1,0 +1,93 @@
+# CHALLENGE LAB: blank slate on gw. Every objective fails at start: forwarding
+# is off and gw has no routes beyond its connected subnets. Strict rp_filter
+# (all=1) is part of the starting state and must still be on at the end.
+# Path checks use `ip route get ... from <src> iif <lan>` on gw.
+# Confirmed on live deploys (Colima aarch64 and native Linux x86_64): see
+# docs/verification/linux-networking-labs.md.
+
+objectives:
+  - id: forwarding-on-rp-strict
+    description: "gw forwards IPv4, and strict reverse-path filtering is still on (all=1)."
+    display_command: "docker exec -it clab-linux-routing-capstone-gw sysctl net.ipv4.ip_forward net.ipv4.conf.all.rp_filter"
+    check:
+      node: gw
+      command: >-
+        echo "{\"value\": \"fwd=$(sysctl -n net.ipv4.ip_forward) rp=$(sysctl -n net.ipv4.conf.all.rp_filter)\"}"
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "fwd=1 rp=1"
+    hint: "Turning rp_filter off is not the fix. Routing that matches the traffic is."
+
+  - id: gw-own-default-isp-a
+    description: "gw's own traffic to the internet leaves via isp-a (100.64.1.1, eth3)."
+    display_command: "docker exec -it clab-linux-routing-capstone-gw ip route get 198.51.100.1"
+    check:
+      node: gw
+      command: "ip -j route get 198.51.100.1 | jq '{value: \"\\(.[0].gateway) dev \\(.[0].dev)\"}'"
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "100.64.1.1 dev eth3"
+    hint: "Traffic gw generates itself isn't sourced from a LAN, so it falls through to the main table."
+
+  - id: staff-via-isp-a
+    description: "Internet traffic from staff (192.168.1.0/24) leaves via isp-a."
+    display_command: "docker exec -it clab-linux-routing-capstone-gw ip route get 198.51.100.1 from 192.168.1.10 iif eth1"
+    check:
+      node: gw
+      command: "ip -j route get 198.51.100.1 from 192.168.1.10 iif eth1 | jq '{value: \"\\(.[0].gateway) dev \\(.[0].dev)\"}'"
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "100.64.1.1 dev eth3"
+
+  - id: guest-via-isp-b
+    description: "Internet traffic from guest (192.168.2.0/24) leaves via isp-b."
+    display_command: "docker exec -it clab-linux-routing-capstone-gw ip route get 198.51.100.1 from 192.168.2.10 iif eth2"
+    check:
+      node: gw
+      command: "ip -j route get 198.51.100.1 from 192.168.2.10 iif eth2 | jq '{value: \"\\(.[0].gateway) dev \\(.[0].dev)\"}'"
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "100.64.2.1 dev eth4"
+
+  - id: staff-reaches-internet
+    description: "staff can ping 198.51.100.1."
+    display_command: "docker exec -it clab-linux-routing-capstone-staff ping -c 3 198.51.100.1"
+    check:
+      node: staff
+      command: >-
+        ping -c1 -W2 198.51.100.1 >/dev/null 2>&1 &&
+        echo '{"value":"reachable"}' || echo '{"value":"unreachable"}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "reachable"
+
+  - id: guest-reaches-internet
+    description: "guest can ping 198.51.100.1."
+    display_command: "docker exec -it clab-linux-routing-capstone-guest ping -c 3 198.51.100.1"
+    check:
+      node: guest
+      command: >-
+        ping -c1 -W2 198.51.100.1 >/dev/null 2>&1 &&
+        echo '{"value":"reachable"}' || echo '{"value":"unreachable"}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "reachable"
+
+  - id: guest-reaches-staff
+    description: "guest can ping staff (192.168.1.10): internal traffic stays internal."
+    display_command: "docker exec -it clab-linux-routing-capstone-guest ping -c 3 192.168.1.10"
+    check:
+      node: guest
+      command: >-
+        ping -c1 -W2 192.168.1.10 >/dev/null 2>&1 &&
+        echo '{"value":"reachable"}' || echo '{"value":"unreachable"}'
+      parse: json
+      assert:
+        path: "$.value"
+        equals: "reachable"

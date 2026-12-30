@@ -1,0 +1,25 @@
+id: linux-source-based-routing
+type: lab
+title: "Route Each LAN Out Its Own Uplink"
+summary: "Send guest traffic out a second ISP with ip rule and a second routing table, hit the classic policy-routing trap, and fix it."
+path: linux-networking
+module: linux-kernel-routing
+difficulty: intermediate
+estimated_minutes: 35
+prerequisites: [linux-policy-routing, lab-environment-setup]
+tags: [linux, lab, policy-routing, ip-rule, multi-homing]
+mode: guided
+
+# Ignored in Tier 1; consumed by the Tier 2 runner for scheduling/sizing.
+runtime:
+  nodes: 5
+  est_ram_mb: 320
+  images: [alpine]
+  est_boot_seconds: 15
+
+# Keep in agreement with paths/linux-networking.yaml. Published after real
+# containerlab deploys (Colima aarch64 and native Linux x86_64) in which the
+# objectives failed on the starting state and passed on the solution:
+# see docs/verification/linux-networking-labs.md.
+status: published
+version: 1

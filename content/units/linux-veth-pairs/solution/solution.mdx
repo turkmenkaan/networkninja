@@ -1,0 +1,32 @@
+# Solution: wire two namespaces with a veth pair
+
+The full solution is `solution/host/solution.sh`. Run it on a fresh lab with:
+
+```bash
+docker exec -i clab-linux-veth-pairs-host sh < solution/host/solution.sh
+```
+
+```bash
+ip netns add red
+ip netns add blue
+
+ip link add veth-red netns red type veth peer name veth-blue netns blue
+
+ip -n red  addr add 10.0.0.1/24 dev veth-red
+ip -n blue addr add 10.0.0.2/24 dev veth-blue
+ip -n red  link set lo up
+ip -n blue link set lo up
+ip -n red  link set veth-red up
+ip -n blue link set veth-blue up
+
+sleep 2
+ip netns exec red ping -c 2 10.0.0.2
+ip netns exec red ping -6 -c 2 -I veth-red ff02::1
+```
+
+## Why each piece matters
+
+- **The veth in one command.** `netns red` and `netns blue` put each end straight into its namespace. The longer form works too: `ip link add veth-red type veth peer name veth-blue`, then `ip link set veth-red netns red` and `ip link set veth-blue netns blue`. Moving an interface into a namespace removes its addresses, so add the addresses afterwards.
+- **Both ends up.** A veth only carries traffic, and only reports `UP`, when both ends are up.
+- **Loopback.** The checks require red's `lo` to be up. Without it a namespace cannot reach its own addresses.
+- **The IPv6 ping.** It creates blue's neighbour entry for red's link-local address. The `sleep 2` gives duplicate address detection time to finish first.
